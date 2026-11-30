@@ -2,8 +2,10 @@
 
 ## State
 
-- `feat/deterministic-cbor` is at `118e829` plus this file.
-  - `118e829` keeps the F4 citation of the `code 1` row in `plans/json-scan.md` (from `9170ead` and `d3b15b8`, which the user chose to keep) and corrects it: the text is 493,062 bytes, and the row chains dependent scans and changes the first steps and the inlining together, so it carries per-string latency and does not isolate code size. Reviewed and approved; no build reads the file.
+- `feat/deterministic-cbor` is at `fec3659` plus this file.
+  - `fec3659` fixes both CBOR findings and is reviewed (approved) with signoff `ok: ready`. `cbor.serialize` stays the default write (indefinite-length maps, declaration order), as the user decided; its doc comment and the README say it is not the deterministic encoding, and a test pins both encodings. A string literal (`*const [N:0]u8`) is CBOR text again, as on `main`, through the CBOR-only trait `writes_literals_as_text`; `[N]u8`, a pointer to one and a by-value `[N:0]u8` stay byte strings.
+  - Known gap, accepted by the user: MessagePack, BSON and the binary format still write a literal as bytes, as on `main`, so it does not read back into a `[]const u8` field under the strict bytes/text reads.
+  - Full `python3 tests/mutants.py` (about 4 hours): mutants 88 (`cbor.zig` max_string_len), 106 (`json.zig` skipWhitespace) and 274 (`cbor.zig` trusted_text UTF-8) survive, on `0d0c7df` as well. They are guards without a killing test.
 - JSON parse cost of the diagnostics work: none found. Three rounds pinned to core 3 (`taskset -c 3 zig build bench-json -Doptimize=ReleaseFast`, order rotated) of `2d9901b`, the branch tip and the tip with `peekValueKind` marked `inline`. Raw times moved by up to 30% with the `std.json` control, so ratios are taken against the control in the same run. Tip over base, medians: `parse zerde` 0.93 small, 1.00 medium, 0.95 large. `inline` was 0.99 to 1.08 of the tip, so it was not kept. Raw output: `tmp/bench/diag/`.
 - Wire benchmark check: rounds 2 (old first) and 3 (new first) of `bench-bson` and `bench-toml` on `zerde-bench-old` and `zerde-bench-new` are done. Raw output: `tmp/bench/focus/`; ratios: `python3 tmp/bench/normalized.py tmp/bench/focus`.
   - toml large roundtrip: 0.831, 0.996, 1.023. No regression.
