@@ -2,8 +2,8 @@
 //!
 //! The write path writes arrays with definite lengths and, by default, structs as indefinite maps
 //! in declaration order. `WriteConfig.deterministic` selects the core deterministic encoding of
-//! RFC 8949 §4.2.1 instead. Text fields are CBOR text strings, `[N]u8` and `zerde.ByteString` are
-//! byte strings, and a tagged union is a one-entry map (see `typed.zig`).
+//! RFC 8949 §4.2.1 instead. Text fields and string literals are CBOR text strings, `[N]u8` and
+//! `zerde.ByteString` are byte strings, and a tagged union is a one-entry map (see `typed.zig`).
 //!
 //! The read path accepts any well-formed CBOR (RFC 8949 §5.3) whatever the encoder chose:
 //! non-minimal heads, half, single and double floats for one value, unsorted maps and
@@ -278,6 +278,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         /// A tagged union is a one-entry map, and a struct field may have an integer key.
         pub const supports_unions = true;
         pub const supports_integer_keys = true;
+        /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
+        pub const writes_literals_as_text = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -2717,6 +2719,8 @@ pub const ValueWriter = struct {
     }
 };
 
+/// The default write: indefinite-length maps, fields in declaration order. It is not the deterministic encoding;
+/// for bytes that can be hashed, signed or compared, call `serializeWith(writer, value, .{}, .{ .deterministic = true })`.
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {
     try serializeWith(writer, value, .{}, .{});
 }

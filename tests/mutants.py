@@ -844,7 +844,9 @@ MUTANTS = [
     ("cbor.zig", ".number => if (header.major == 7) .float else .integer,", ".number => .integer,"),
     ("typed.zig", "    d.location.offset = at;", "    d.location.offset = null;"),
     ("typed.zig", "if (!deserializer.valueAt(at).tagged) return;", "_ = deserializer.valueAt(at).tagged;"),
+    ("typed.zig", "if (array.sentinel()) |end| end == 0 else false", "true"),
     ("cbor.zig", "const tagged = first.major == 6;", "const tagged = first.major == 5;"),
+    ("cbor.zig", "        /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.\n        pub const writes_literals_as_text = true;\n", ""),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

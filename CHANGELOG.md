@@ -8,7 +8,7 @@
 - An integer field rejects a float with a whole value (`1.0`, `1e2`, CBOR `0xf93c00`) in CBOR, JSON and MessagePack with `error.UnexpectedType`. JSON accepts such numbers with `ReadConfig.integral_numbers`.
 - A float field rejects a finite number too large for its type (JSON `1e999`, a CBOR or MessagePack double read into `f32`) with `error.FloatOutOfRange`. It no longer rounds to infinity.
 - CBOR, MessagePack and BSON read a byte field (`[N]u8`, `zerde.ByteString`) only from a byte string, and a text field only from text. Other types give `error.UnexpectedType`.
-- CBOR writes a `[N]u8` field as a byte string, as MessagePack, BSON and the binary format do. It was a text string.
+- CBOR writes a `[N]u8` field as a byte string, as MessagePack, BSON and the binary format do. It was a text string. A string literal (`*const [N:0]u8`) is still written as text.
 - The CBOR reader rejects:
   - text that is not UTF-8 (`error.InvalidUtf8`);
   - a map that repeats a key at any depth, with keys compared as RFC 8949 §5.6.1 defines (`error.DuplicateField`);

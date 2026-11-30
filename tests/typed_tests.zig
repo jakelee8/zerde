@@ -87,6 +87,48 @@ test "ByteString is refused when the input holds text, and a text field when it 
     try expectCborError(Fixed, error.UnexpectedType, &.{ 0xa1, 0x63, 't', 'a', 'g', 0x62, 'h', 'i' });
 }
 
+test "a CBOR string literal is text like a slice, and u8 arrays are byte strings" {
+    try expectCborBytes(&.{ 0x63, 'a', 'b', 'c' }, "abc", .{}, .{});
+    try expectCborBytes(&.{ 0x63, 'a', 'b', 'c' }, "abc", .{}, .{ .deterministic = true });
+    const s: []const u8 = "abc";
+    try expectCborBytes(&.{ 0x63, 'a', 'b', 'c' }, s, .{}, .{});
+
+    const arr = [3]u8{ 'a', 'b', 'c' };
+    try expectCborBytes(&.{ 0x43, 'a', 'b', 'c' }, arr, .{}, .{});
+    try expectCborBytes(&.{ 0x43, 'a', 'b', 'c' }, &arr, .{}, .{});
+    const sentinel: [3:0]u8 = .{ 'a', 'b', 'c' };
+    try expectCborBytes(&.{ 0x43, 'a', 'b', 'c' }, sentinel, .{}, .{});
+
+    try std.testing.expectError(error.InvalidUtf8, writeCbor("\xff", .{}, .{}));
+}
+
+test "a CBOR string literal field writes as text in a resumable write" {
+    const Lit = struct { name: *const [3:0]u8 };
+    try expectCborBytes(&.{ 0xbf, 0x64, 'n', 'a', 'm', 'e', 0x63, 'a', 'b', 'c', 0xff }, Lit{ .name = "abc" }, .{}, .{});
+    try expectWindows(zerde.cbor, Lit, .{ .name = "abc" }, .{}, .{});
+}
+
+test "a CBOR string literal reads back as text" {
+    const Named = struct { name: *const [3:0]u8 };
+    var out = try writeCbor(Named{ .name = "abc" }, .{}, .{});
+    defer out.deinit();
+    const decoded = try zerde.parseSlice(zerde.cbor, struct { name: []const u8 }, allocator, out.written());
+    defer zerde.free(allocator, decoded);
+    try std.testing.expectEqualStrings("abc", decoded.name);
+    try cborRoundTrip([]const u8, "abc", .{});
+    try cborRoundTrip([3]u8, .{ 'a', 'b', 'c' }, .{});
+}
+
+test "MessagePack keeps writing a string literal as its u8 array" {
+    var literal: std.Io.Writer.Allocating = .init(allocator);
+    defer literal.deinit();
+    try zerde.serialize(zerde.msgpack, &literal.writer, "abc");
+    var array: std.Io.Writer.Allocating = .init(allocator);
+    defer array.deinit();
+    try zerde.serialize(zerde.msgpack, &array.writer, [3]u8{ 'a', 'b', 'c' });
+    try std.testing.expectEqualSlices(u8, array.written(), literal.written());
+}
+
 test "ByteString nests in arrays, optionals and unions" {
     const Holder = struct { items: []const zerde.ByteString, maybe: ?zerde.ByteString };
     const items = [_]zerde.ByteString{ .{ .bytes = "\x00" }, .{ .bytes = "\xff\xfe" } };
@@ -552,6 +594,19 @@ test "mixed keys of every order sort the same however they are declared" {
     defer backward.deinit();
     try std.testing.expectEqualSlices(u8, forward.written(), backward.written());
     try std.testing.expectEqualSlices(u8, &.{ 0xa2, 0x02, 0x02, 0x21, 0x01 }, forward.written());
+}
+
+test "cbor serialize writes the default encoding, and deterministic sorts with definite lengths" {
+    const Pair = struct { b: u8, a: u8 };
+    const value: Pair = .{ .b = 1, .a = 2 };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.cbor.serialize(&out.writer, value);
+    try std.testing.expectEqualSlices(u8, &.{ 0xbf, 0x61, 'b', 0x01, 0x61, 'a', 0x02, 0xff }, out.written());
+    out.clearRetainingCapacity();
+    try zerde.serialize(zerde.cbor, &out.writer, value);
+    try std.testing.expectEqualSlices(u8, &.{ 0xbf, 0x61, 'b', 0x01, 0x61, 'a', 0x02, 0xff }, out.written());
+    try expectCborBytes(&.{ 0xa2, 0x61, 'a', 0x02, 0x61, 'b', 0x01 }, value, .{}, .{ .deterministic = true });
 }
 
 // ---- 9. any well-formed input is read; output stays deterministic ------------------------------------

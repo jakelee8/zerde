@@ -322,6 +322,14 @@ fn keyRoom(comptime key: meta.FieldKey) usize {
     };
 }
 
+/// Whether `Child` is a `u8` array ending in a 0 sentinel: what a string literal points at.
+fn isTextLiteral(comptime Child: type) bool {
+    return switch (@typeInfo(Child)) {
+        .array => |array| array.child == u8 and if (array.sentinel()) |end| end == 0 else false,
+        else => false,
+    };
+}
+
 /// Writes a string, byte string or `Raw`: whole, or for a resumable write as far as the window goes, which is
 /// `error.WindowFull` with `rc.leaf` saying where to go on.
 fn emitText(serializer: anytype, rc: anytype, comptime kind: enum { string, bytes, bytes_inline, raw }, bytes: []const u8) !void {
@@ -495,7 +503,13 @@ fn serializeValue(
 
                 try serializeItems(serializer, info.child, value, cfg, Format, order_policy, rc);
             },
-            .one => try serializeValue(serializer, value.*, cfg, Format, order_policy, rc),
+            .one => {
+                if (comptime @hasDecl(SerializerType, "writes_literals_as_text") and isTextLiteral(info.child)) {
+                    try emitText(serializer, rc, .string, value);
+                    return;
+                }
+                try serializeValue(serializer, value.*, cfg, Format, order_policy, rc);
+            },
             else => @compileError("zerde cannot serialize pointer type " ++ @typeName(T)),
         },
         .@"struct" => |info| {
