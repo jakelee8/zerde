@@ -55,6 +55,8 @@ pub fn RawScan(comptime depth: usize) type {
         cap: usize,
         /// The items still to read in each open container of the item (a map counts its keys and values).
         remaining: [depth]u64 = undefined,
+        /// Whether each open container is a map, so that the head read at an even `remaining` in it is a key.
+        maps: [depth]bool = undefined,
         open: usize = 0,
         /// Bytes of the string being copied that have not come yet.
         body: u64 = 0,
@@ -97,8 +99,14 @@ pub fn Reader(comptime Config: type) type {
         items: usize = 0,
         open: usize = 0,
         cfg: Config,
+        /// The kinds of map key and of simple value the config allows, one bit each (`cbor.allowedKinds`).
+        key_kinds: u16 = cbor.all_kinds,
+        simple_kinds: u16 = cbor.all_kinds,
 
         const Self = @This();
+
+        const restricts_keys = meta.hasField(Config, "allowed_key_kinds");
+        const restricts_simple = meta.hasField(Config, "allowed_simple_values");
 
         pub const supports_unions = true;
         pub const supports_integer_keys = true;
@@ -108,7 +116,11 @@ pub fn Reader(comptime Config: type) type {
             comptime {
                 if (!meta.hasField(Config, "mode") or cfg.mode != cbor.Mode.strict) @compileError("a resumable read reads strict CBOR: set mode = .strict");
             }
-            return .{ .cfg = cfg };
+            return .{
+                .cfg = cfg,
+                .key_kinds = cbor.allowedKinds(Config, cfg, "allowed_key_kinds", cbor.MapKeyKind),
+                .simple_kinds = cbor.allowedKinds(Config, cfg, "allowed_simple_values", cbor.SimpleKind),
+            };
         }
 
         pub fn maxDepth(self: *const Self) usize {
@@ -234,11 +246,12 @@ pub fn Reader(comptime Config: type) type {
 
         /// Takes a null, after `peekKind` said that is what is in front.
         pub fn readNull(self: *Self) !void {
-            _ = try self.takeHead();
+            try self.checkSimple(try self.takeHead());
         }
 
         pub fn readBool(self: *Self) !bool {
             const header = try self.takeHead();
+            try self.checkSimple(header);
             if (header.major != 7) return error.UnexpectedType;
             return switch (header.ai) {
                 20 => false,
@@ -266,6 +279,26 @@ pub fn Reader(comptime Config: type) type {
         /// Refuses what the config says to in a float, as the whole-input reader does.
         fn checkFloat(self: *Self, header: Header) !void {
             try cbor.checkFloatHeader(Config, self.cfg, header);
+        }
+
+        /// Refuses a simple value that `allowed_simple_values` does not list, as the whole-input reader does.
+        fn checkSimple(self: *const Self, header: Header) !void {
+            if (restricts_simple) try cbor.checkSimpleHeader(self.simple_kinds, header);
+        }
+
+        /// Refuses a map key whose kind `allowed_key_kinds` does not list (`error.UnexpectedType`), as the whole-input
+        /// reader does. `header` is not a tag: a strict read has none.
+        fn checkKeyHeader(self: *const Self, header: Header) !void {
+            if (restricts_keys and (self.key_kinds >> @intFromEnum(cbor.keyKindOf(header))) & 1 == 0) return error.UnexpectedType;
+        }
+
+        /// Checks the kind of the key in front, which is not taken, before the typed read takes it. A tag is
+        /// `error.UnexpectedTag`, as it is from `peekKind`.
+        pub fn checkKey(self: *Self) !void {
+            if (!restricts_keys) return;
+            const header = (try self.peekHead()).header;
+            if (header.major == 6) return error.UnexpectedTag;
+            try self.checkKeyHeader(header);
         }
 
         /// `count` items of at least `per` bytes each cannot fit in what the stream may still hold, nor in what
@@ -364,9 +397,13 @@ pub fn Reader(comptime Config: type) type {
                 const header = try self.commitHead(peeked);
                 @memcpy(out, self.head_bytes[0..self.head_len]);
                 scan.filled += self.head_len;
+                if (restricts_keys and scan.open > 0 and scan.maps[scan.open - 1] and scan.remaining[scan.open - 1] % 2 == 0) try self.checkKeyHeader(header);
                 switch (header.major) {
                     0, 1 => {},
-                    7 => try self.checkFloat(header),
+                    7 => {
+                        try self.checkFloat(header);
+                        try self.checkSimple(header);
+                    },
                     2, 3 => {
                         const len = try self.stringLen(header, std.math.maxInt(usize));
                         if (len > 0) {
@@ -380,6 +417,7 @@ pub fn Reader(comptime Config: type) type {
                         if (self.open >= self.maxDepth()) return error.CborNestingTooDeep;
                         if (count > 0) {
                             scan.remaining[scan.open] = count * per;
+                            scan.maps[scan.open] = header.major == 5;
                             scan.open += 1;
                             self.open += 1;
                             continue;

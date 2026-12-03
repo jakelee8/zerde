@@ -200,6 +200,7 @@ const Key = union(enum) { text: []const u8, integer: i128, long, other: u8 };
 /// The next key, as the whole-input reader takes a union's or a struct's.
 fn shortKey(deserializer: anytype, comptime cap: usize, comptime check_text: bool, rc: anytype) anyerror!Key {
     if (!rc.leaf.started) {
+        try deserializer.checkKey();
         switch (try deserializer.peekKind()) {
             .string => {},
             .number => return switch (try deserializer.readNumber()) {
@@ -568,6 +569,7 @@ pub fn sortedMap(
     const entries = @as([*]Item, @ptrCast(@alignCast(level.items.?)))[0..level.count];
     while (level.index < level.count) {
         if (level.phase == 1) {
+            if (!rc.leaf.started) try deserializer.checkKey();
             const key = try text(3, allocator, deserializer, .{}, rc);
             if (level.index > 0) try sorted.checkNext(level.prev, key);
             level.prev = key;

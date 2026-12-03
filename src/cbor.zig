@@ -15,7 +15,8 @@
 //!   * nesting is bounded at `max_nesting`, so a hostile input cannot exhaust the stack;
 //!   * a length cannot claim more items than the rest of the input holds;
 //!   * a tag other than 55799 (self-described CBOR, RFC 8949 §3.4.6) is `error.UnexpectedTag` when
-//!     a typed value would be read through it. A skipped value may carry any tag.
+//!     a typed value would be read through it. A skipped value may carry any tag, unless
+//!     `ReadConfig.allowed_tags` restricts tags.
 //!
 //! Output is deterministic whatever the input form was: reading never changes how a value is written.
 
@@ -42,6 +43,17 @@ const self_described_tag = 55799;
 /// One CBOR data item kept as its bytes; see `typed.RawOf`.
 pub const Raw = typed.RawOf(.cbor);
 
+/// What a map key is, for `ReadConfig.allowed_key_kinds`. The kind of a key is the kind of its item after any
+/// tag 55799 (self-described CBOR); a key that carries another tag is `tagged`, whatever it holds. `simple` is a
+/// simple value (false, true, null, undefined and the unassigned values); `float` is a half, single or double.
+///
+/// This is not the private `KeyKind`, which classifies a recorded key for the repeated-key check.
+pub const MapKeyKind = enum { unsigned, negative, bytes, text, array, map, tagged, simple, float };
+
+/// A simple value (major type 7 other than a float), for `ReadConfig.allowed_simple_values`. `unassigned` is
+/// the values 0-19 and 32-255. A float is not a simple value.
+pub const SimpleKind = enum { boolean, null_value, undefined_value, unassigned };
+
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
@@ -53,6 +65,22 @@ pub const ReadConfig = struct {
     /// makes it a value distinct from 0.0 and `Mode.strict` takes it, so the default reads it; a profile that keeps no negative zero
     /// turns this on, and writes with `WriteConfig.normalize_negative_zero`.
     refuse_negative_zero: bool = false,
+    /// The only tag numbers a read accepts; `null` accepts what a read accepts by default. Any other tag is
+    /// `error.UnexpectedTag`, wherever it is: in a skipped value, a map key, a `Raw` item, a `cbor.PullReader`
+    /// event or a typed field. An empty list refuses every tag, 55799 included. The list only narrows: a typed field
+    /// still refuses every tag but 55799 in lenient mode and every tag in strict mode, so a number in the list is
+    /// accepted only where a tag is accepted without the list (a skipped value, a key or a `Raw` item).
+    allowed_tags: ?[]const u64 = null,
+    /// The only kinds of map key a read accepts; `null` accepts every kind. A key of another kind is
+    /// `error.UnexpectedType`, whatever the schema declares: with `.text` alone an integer key is refused even
+    /// where it names a declared integer field. It applies to every map: a struct, a union, a `SortedMap`, a
+    /// dynamic `Value`, a skipped value, a `Raw` item and the pull reader. The list only narrows: a position that
+    /// reads only some kinds of key still reads only those.
+    allowed_key_kinds: ?[]const MapKeyKind = null,
+    /// The only simple values a read accepts (floats are not simple values); `null` accepts every one. Any other is
+    /// `error.UnexpectedToken`, wherever it is: in a skipped value, a map key, a `Raw` item, a `cbor.PullReader`
+    /// event or a typed `null` or `bool`.
+    allowed_simple_values: ?[]const SimpleKind = null,
     /// Which encodings are accepted; see `Mode`.
     mode: Mode = .lenient,
     /// Do not check that text is UTF-8: for an item that is known to be valid already, such as one
@@ -521,6 +549,9 @@ pub fn CborDeserializer(comptime Config: type) type {
         can_borrow_strings: bool,
         strict: bool = false,
         trusted_text: bool = false,
+        /// The kinds of map key (`MapKeyKind`) and of simple value (`SimpleKind`) the config allows, one bit each.
+        key_kinds: u16 = all_kinds,
+        simple_kinds: u16 = all_kinds,
         /// A word the caller keeps with the deserializer, for decode hooks to read (`PullReader.userData`).
         user_data: usize = 0,
         /// `canonicalItem` writes the deterministic encoding (preferred floats; no tags) instead of
@@ -558,6 +589,9 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// items: both are decided when it is compiled, so the default read carries no check for either on each head.
         const may_be_strict = meta.hasField(Config, "mode");
         const counts_items = meta.hasField(Config, "max_items");
+        const restricts_tags = meta.hasField(Config, "allowed_tags");
+        const restricts_keys = meta.hasField(Config, "allowed_key_kinds");
+        const restricts_simple = meta.hasField(Config, "allowed_simple_values");
 
         /// Whether the keys of a map are guaranteed to ascend, so each repeats or follows the one before (a strict read).
         pub fn keysAscend(self: *Self) bool {
@@ -582,6 +616,8 @@ pub fn CborDeserializer(comptime Config: type) type {
                 .owns_input = false,
                 .can_borrow_strings = effectiveBorrowStrings(cfg),
                 .strict = readOption(cfg, "mode", Mode.lenient) == .strict,
+                .key_kinds = allowedKinds(Config, cfg, "allowed_key_kinds", MapKeyKind),
+                .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
                 .trusted_text = readOption(cfg, "trusted_text", false),
                 .max_depth = limit(cfg, "max_depth", max_nesting),
                 .max_items = limit(cfg, "max_items", std.math.maxInt(usize)),
@@ -597,6 +633,8 @@ pub fn CborDeserializer(comptime Config: type) type {
                 .owns_input = true,
                 .can_borrow_strings = false,
                 .strict = readOption(cfg, "mode", Mode.lenient) == .strict,
+                .key_kinds = allowedKinds(Config, cfg, "allowed_key_kinds", MapKeyKind),
+                .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
                 .max_depth = limit(cfg, "max_depth", max_nesting),
                 .max_items = limit(cfg, "max_items", std.math.maxInt(usize)),
                 .max_string_len = limit(cfg, "max_string_len", std.math.maxInt(usize)),
@@ -648,12 +686,14 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         pub fn readNull(self: *Self) !void {
             const header = try self.readHeader();
+            try self.checkSimple(header);
             if (header.major != 7) return error.UnexpectedType;
             if (header.ai != 22) return error.UnexpectedType;
         }
 
         pub fn readBool(self: *Self) !bool {
             const header = try self.readHeader();
+            try self.checkSimple(header);
             if (header.major != 7) return error.UnexpectedType;
             return switch (header.ai) {
                 20 => false,
@@ -812,6 +852,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const start = self.index;
             const header = try self.readHeader();
             if (header.major != 3) return error.UnexpectedType;
+            try self.checkKeyKind(header, start);
             const token = try self.finishString(allocator, header);
             errdefer token.deinit(allocator);
             try self.orderFrameKey(start);
@@ -866,6 +907,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const header = try self.readHeader();
             switch (header.major) {
                 3 => {
+                    try self.checkKeyKind(header, start);
                     const key = try self.shortAfter(header, cap, buffer);
                     try self.orderFrameKey(start);
                     return switch (key) {
@@ -874,6 +916,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     };
                 },
                 0, 1 => {
+                    try self.checkKeyKind(header, start);
                     try self.orderFrameKey(start);
                     return .{ .integer = if (header.major == 0) header.value else -@as(i128, header.value) - 1 };
                 },
@@ -904,6 +947,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const header = try self.nextHead();
             switch (header.major) {
                 3 => {
+                    try self.checkKeyKind(header, start);
                     if (!header.indefinite) {
                         // A field name the type declares is UTF-8 already, so a key that matches one needs no
                         // validation; any other key is checked before it is recorded.
@@ -932,6 +976,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return .unknown;
                 },
                 0, 1 => {
+                    try self.checkKeyKind(header, start);
                     const value: i128 = if (header.major == 0) header.value else -@as(i128, header.value) - 1;
                     if (typed.matchStructFieldIndexInteger(T, cfg, value)) |index| return .{ .field_index = index };
                     if (refused) return .unknown;
@@ -1043,6 +1088,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 self.items += 1;
                 if (self.items > self.max_items) return error.TooManyItems;
             }
+            if (restricts_tags and header.major == 6) try checkTagHeader(Config, self.cfg, header);
             if (self.isStrict()) {
                 if (header.major == 6) return error.UnexpectedTag;
                 if (header.indefinite or !isShortestHead(header)) return error.NonDeterministicEncoding;
@@ -1163,7 +1209,10 @@ pub fn CborDeserializer(comptime Config: type) type {
 
             switch (header.major) {
                 0, 1 => {},
-                7 => try self.checkFloat(header),
+                7 => {
+                    try self.checkFloat(header);
+                    try self.checkSimple(header);
+                },
                 2, 3 => try self.skipString(header),
                 4 => {
                     if (depth >= self.max_depth) return error.CborNestingTooDeep;
@@ -1203,6 +1252,20 @@ pub fn CborDeserializer(comptime Config: type) type {
             try checkFloatHeader(Config, self.cfg, header);
         }
 
+        /// Refuses a simple value that `allowed_simple_values` does not list; see `checkSimpleHeader`.
+        fn checkSimple(self: *const Self, header: Header) !void {
+            if (restricts_simple) try checkSimpleHeader(self.simple_kinds, header);
+        }
+
+        /// Refuses a map key whose kind `allowed_key_kinds` does not list. `header` is the key's first head, with
+        /// `start` its offset: a tag is walked from `start` to the item it carries (`keyKindAt`). A caller that has
+        /// read through tag 55799 already passes the head of the item.
+        fn checkKeyKind(self: *const Self, header: Header, start: usize) !void {
+            if (!restricts_keys) return;
+            const kind = if (header.major == 6) try keyKindAt(self.input, start) else keyKindOf(header);
+            if (!kindAllowed(self.key_kinds, kind)) return error.UnexpectedType;
+        }
+
         /// A strict read needs each key of a map to sort after the one before it by its encoded bytes
         /// (RFC 8949 §4.2.1), which also rules out a repeated key: one data item has one deterministic
         /// encoding. `order` is the last key and what the map has of the zeros 0.0 and -0.0, which are
@@ -1239,7 +1302,9 @@ pub fn CborDeserializer(comptime Config: type) type {
         fn recordKeyItem(self: *Self, depth: usize) anyerror!void {
             const start = self.index;
             const header = try self.nextHead();
+            try self.checkKeyKind(header, start);
             try self.checkFloat(header);
+            if (header.major == 7) try self.checkSimple(header);
             if (self.isStrict()) {
                 // A deterministic encoding has one form for each key, so equal keys are neighbours (`checkKeyOrder`)
                 // and nothing is recorded. The one equal pair of different forms is 0.0 and -0.0 (RFC 8949 section
@@ -1492,6 +1557,95 @@ pub fn checkFloatHeader(comptime Config: type, cfg: Config, header: Header) !voi
     if (comptime meta.hasField(Config, "refuse_negative_zero")) {
         if (cfg.refuse_negative_zero and isNegativeZero(header)) return error.NegativeZero;
     }
+}
+
+/// The bits of every kind: what a mask is before a config narrows it.
+pub const all_kinds: u16 = 0xffff;
+
+/// The mask of the kinds `cfg.<name>` lists (a `MapKeyKind` or `SimpleKind` list), or every kind when the config
+/// has no such field or it is null. A reader builds it once, so a check is one bit test.
+pub fn allowedKinds(comptime Config: type, cfg: Config, comptime name: []const u8, comptime Kind: type) u16 {
+    if (comptime !meta.hasField(Config, name)) return all_kinds;
+    const list = @field(cfg, name);
+    switch (comptime @typeInfo(@TypeOf(list))) {
+        .null => return all_kinds,
+        .optional => return if (list) |some| kindsOf(Kind, some) else all_kinds,
+        else => return kindsOf(Kind, list),
+    }
+}
+
+fn kindsOf(comptime Kind: type, list: anytype) u16 {
+    var mask: u16 = 0;
+    if (comptime @typeInfo(@TypeOf(list)).pointer.size == .slice) {
+        for (list) |kind| mask |= @as(u16, 1) << @intFromEnum(@as(Kind, kind));
+    } else {
+        inline for (list) |kind| mask |= @as(u16, 1) << @intFromEnum(@as(Kind, kind));
+    }
+    return mask;
+}
+
+fn kindAllowed(mask: u16, kind: anytype) bool {
+    return (mask >> @intFromEnum(kind)) & 1 != 0;
+}
+
+/// The kind of a map key whose first head is `header`, which is not a tag.
+pub fn keyKindOf(header: Header) MapKeyKind {
+    return switch (header.major) {
+        0 => .unsigned,
+        1 => .negative,
+        2 => .bytes,
+        3 => .text,
+        4 => .array,
+        5 => .map,
+        else => switch (header.ai) {
+            25, 26, 27 => .float,
+            else => .simple,
+        },
+    };
+}
+
+/// The kind of the map key at `start`, which begins with a tag: the kind of the item after any run of tag 55799,
+/// or `.tagged` when the key carries another tag.
+fn keyKindAt(input: []const u8, start: usize) !MapKeyKind {
+    var cursor = start;
+    while (true) {
+        const header = try parseHeader(input, &cursor);
+        if (header.major != 6) return keyKindOf(header);
+        if (header.value != self_described_tag) return .tagged;
+    }
+}
+
+/// Whether a read with `cfg` accepts the tag `header`: a tag number that `allowed_tags` lists, or any when it has none.
+fn checkTagHeader(comptime Config: type, cfg: Config, header: Header) !void {
+    const list = cfg.allowed_tags;
+    switch (comptime @typeInfo(@TypeOf(list))) {
+        .null => return,
+        .optional => if (list) |some| return tagListed(some, header.value) else return,
+        else => return tagListed(list, header.value),
+    }
+}
+
+fn tagListed(list: anytype, tag: u64) !void {
+    if (comptime @typeInfo(@TypeOf(list)).pointer.size == .slice) {
+        for (list) |allowed| if (allowed == tag) return;
+    } else {
+        inline for (list) |allowed| if (@as(u64, allowed) == tag) return;
+    }
+    return error.UnexpectedTag;
+}
+
+/// What a read refuses in the simple value whose head is `header` (a float is not one): a kind that `mask`, built by
+/// `allowedKinds` from `allowed_simple_values`, does not hold is `error.UnexpectedToken`. One check for every reader of CBOR.
+pub fn checkSimpleHeader(mask: u16, header: Header) !void {
+    if (header.major != 7) return;
+    const kind: SimpleKind = switch (header.ai) {
+        25, 26, 27 => return,
+        20, 21 => .boolean,
+        22 => .null_value,
+        23 => .undefined_value,
+        else => .unassigned,
+    };
+    if (!kindAllowed(mask, kind)) return error.UnexpectedToken;
 }
 
 fn keyFloatBits(ai: u8, value: u64) u64 {
