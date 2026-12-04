@@ -3833,6 +3833,11 @@ test "trusted_text skips the UTF-8 check on read, in both formats, and nothing e
     }
     const aliased = try zerde.cbor.parseSliceAliasedWith(Text, allocator, &cbor_plain, .{}, .{ .trusted_text = true });
     try std.testing.expectEqualSlices(u8, &.{ 'a', 0xff }, aliased.s);
+    // A read from a stream copies the input and still skips the check.
+    var stream: std.Io.Reader = .fixed(&cbor_plain);
+    const streamed = try zerde.cbor.deserializeWith(Text, allocator, &stream, .{}, .{ .trusted_text = true });
+    defer zerde.free(allocator, streamed);
+    try std.testing.expectEqualSlices(u8, &.{ 'a', 0xff }, streamed.s);
     // Strict mode still refuses the other things it refuses, and a text key is read too.
     try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.parseSliceWith(Text, allocator, &.{ 0xbf, 0x61, 's', 0x61, 'a', 0xff }, .{}, .{ .trusted_text = true, .mode = .strict }));
     const skipped = try zerde.cbor.parseSliceWith(Text, allocator, &.{ 0xa2, 0x61, 's', 0x61, 'a', 0x62, 'x', 0xff, 0x00 }, .{}, .{ .trusted_text = true });

@@ -616,7 +616,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             return build(allocator, input, cfg, true);
         }
 
-        /// An owned input is freed with the deserializer, never lent out as strings, and its text is always checked.
+        /// An owned input is freed with the deserializer and never lent out as strings.
         fn build(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool) Self {
             return .{
                 .input = input,
@@ -627,7 +627,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 .strict = readOption(cfg, "mode", Mode.lenient) == .strict,
                 .key_kinds = allowedKinds(Config, cfg, "allowed_key_kinds", MapKeyKind),
                 .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
-                .trusted_text = !owns_input and readOption(cfg, "trusted_text", false),
+                .trusted_text = readOption(cfg, "trusted_text", false),
                 .max_depth = limit(cfg, "max_depth", max_nesting),
                 .max_items = limit(cfg, "max_items", std.math.maxInt(usize)),
                 .max_string_len = limit(cfg, "max_string_len", std.math.maxInt(usize)),
