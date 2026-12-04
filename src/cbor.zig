@@ -1306,10 +1306,16 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         /// Reads one map key of any type and records it. A key that is an array, map or tagged item
         /// is skipped, which checks the maps inside it too, then recorded in canonical form so two
-        /// spellings of one key are the same key.
+        /// spellings of one key are the same key. A lenient read takes the key through tag 55799, as
+        /// `lookupKey` does, so a key and the same key behind that tag are one key; a strict read refused
+        /// the tag in `nextHead`.
         fn recordKeyItem(self: *Self, depth: usize) anyerror!void {
-            const start = self.index;
-            const header = try self.nextHead();
+            var start = self.index;
+            var header = try self.nextHead();
+            while (header.major == 6 and header.value == self_described_tag) {
+                start = self.index;
+                header = try self.nextHead();
+            }
             try self.checkKeyKind(header, start);
             try self.checkFloat(header);
             if (header.major == 7) try self.checkSimple(header);
