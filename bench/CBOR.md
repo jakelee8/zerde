@@ -28,6 +28,26 @@ Current scenarios:
 
 The current large case produces a canonical CBOR document of about `76.22 MiB`, with write outputs of about `76.22 MiB` for `zerde` and `75.28 MiB` for `zbor`.
 
+## 2026-12-03 - 83369b3
+
+Changes since previous run: the `allowed_tags`, `allowed_key_kinds` and `allowed_simple_values` read options. They change only the reader: `nextHead`, `skipItem`, `recordKeyItem`, `readNull`, `readBool`, the key reads and the resumable reader.
+
+Base is `93da791`; tip is `83369b3`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, AVX-512, shared), Zig `0.17.1`. Command: `taskset -c 3 zig build bench-cbor -Doptimize=ReleaseFast`, three rounds with the order rotated (base, tip / tip, base / base, tip).
+
+| Scenario | Row | Base ns/op (3 runs) | Tip ns/op (3 runs) |
+| --- | --- | ---: | ---: |
+| small | parse zerde | 2,568 / 2,563 / 2,565 | 2,545 / 2,598 / 2,539 |
+| medium | parse zerde | 769,260 / 747,664 / 750,454 | 766,655 / 752,468 / 739,148 |
+| large | parse zerde | 73.93M / 74.12M / 74.12M | 75.26M / 74.43M / 73.20M |
+| small | write zerde | 1,013 / 1,061 / 1,024 | 1,073 / 1,145 / 1,117 |
+| medium | write zerde | 315,098 / 318,913 / 313,827 | 321,551 / 327,394 / 322,335 |
+| large | write zerde | 31.09M / 31.25M / 31.52M | 42.56M / 32.04M / 31.99M |
+
+Notes:
+
+- `parse zerde` does not move: tip medians are 0.99 to 1.00 of the base for small and medium and 1.00 for large, which is inside the spread of the runs. The first large tip run (`parse zbor` 613M against 418M to 430M elsewhere) was disturbed by the machine, and so was its `write zerde`.
+- `write zerde` is 2% to 10% slower on tip in the full run, and 1% to 4% in a run of small and medium only, though no write code changed. The write functions in the two binaries have the same size and the same instructions; they differ only in the names of generic instances and in the addresses of the data they read (checked with `objdump`). The reader functions differ in size, so the write code and its data sit at other addresses. The `zbor` rows, whose code did not change either, move by up to 7% between the same builds, so a ratio against them does not isolate the cause. A base build with no-op padding in `skipItem` moves `write zerde` by -2% to +1% (`tmp/bench/write/`). No change of the options' code can remove a placement effect, so none was made.
+
 ## 2026-11-26 - f785b34
 
 Changes since previous run: diagnostics carry a detail (expected and found kind, bounds, range, field names), and in a diagnostic parse the field path is recorded as an error unwinds instead of pushed and popped around every field and element. The `parse zerde diag` row (`parseSliceWithDiagnostics`, borrowed strings) first appears in this log here; the base `2d9901b` already times it, so both sides have the row.
