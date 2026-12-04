@@ -1368,7 +1368,8 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         /// Appends the canonical form of the well-formed item at `index` to `key_bytes`: shortest
         /// heads, definite lengths, every float as a double with RFC 8949 section 5.6.1 equality
-        /// (zeros equal, NaNs by significand), and map entries sorted by their canonical keys.
+        /// (zeros equal, NaNs by significand), map entries sorted by their canonical keys, and, for a
+        /// key record, tag 55799 dropped at any depth, as a lenient read drops it.
         /// `skipItem` has already bounded the nesting and refused repeated keys.
         fn canonicalItem(self: *Self) anyerror!void {
             const header = try parseHeader(self.input, &self.index);
@@ -1393,7 +1394,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 5 => try self.canonicalMap(header),
                 6 => {
                     if (self.canon_det) return error.UnexpectedTag;
-                    try self.appendHead(6, header.value);
+                    if (header.value != self_described_tag) try self.appendHead(6, header.value);
                     try self.canonicalItem();
                 },
                 else => switch (header.ai) {

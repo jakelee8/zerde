@@ -906,6 +906,7 @@ MUTANTS = [
     ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                start = self.index;", "if (header.major == 6 and header.value == self_described_tag) {\n                start = self.index;"),
     ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                start = self.index;", "while (header.major == 6 and header.value == 0) {\n                start = self.index;"),
     ("cbor.zig", "                start = self.index;\n                header = try self.nextHead();\n            }\n            try self.checkKeyKind(header, start);", "                start = start;\n                header = try self.nextHead();\n            }\n            try self.checkKeyKind(header, start);"),
+    ("cbor.zig", "if (header.value != self_described_tag) try self.appendHead(6, header.value);", "try self.appendHead(6, header.value);"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
