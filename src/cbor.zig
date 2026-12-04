@@ -944,7 +944,14 @@ pub fn CborDeserializer(comptime Config: type) type {
             // A key no field declares is an error where unknown members are denied and nothing collects them,
             // so it is neither checked nor recorded: the typed layer refuses it next.
             const refused = comptime meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null;
-            const header = try self.nextHead();
+            // A lenient read takes a key through tag 55799, as a union's key is; a strict read refused the tag in
+            // `nextHead`. A key with another tag is unknown and recorded whole, from the head after the 55799 tags.
+            var key_start = start;
+            var header = try self.nextHead();
+            while (header.major == 6 and header.value == self_described_tag) {
+                key_start = self.index;
+                header = try self.nextHead();
+            }
             switch (header.major) {
                 3 => {
                     try self.checkKeyKind(header, start);
@@ -984,7 +991,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return .unknown;
                 },
                 else => {
-                    self.index = start;
+                    self.index = key_start;
                     self.uncountItem();
                     try self.recordKeyItem(self.stack_len);
                     return .unknown;
@@ -998,7 +1005,8 @@ pub fn CborDeserializer(comptime Config: type) type {
             const saved = self.index;
             defer self.index = saved;
             self.index = self.last_key[0];
-            const header = try parseHeader(self.input, &self.index);
+            var header = try parseHeader(self.input, &self.index);
+            while (header.major == 6 and header.value == self_described_tag) header = try parseHeader(self.input, &self.index);
             if (header.major != 3) return error.UnexpectedType;
             return self.finishString(allocator, header);
         }

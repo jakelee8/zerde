@@ -899,6 +899,10 @@ MUTANTS = [
     ("chunk.zig", ".simple_kinds = cbor.allowedKinds(Config, cfg, \"allowed_simple_values\", cbor.SimpleKind),", ".simple_kinds = cbor.all_kinds,"),
     ("typed_resume.zig", "        try deserializer.checkKey();\n        switch (try deserializer.peekKind()) {", "        switch (try deserializer.peekKind()) {"),
     ("typed_resume.zig", "if (!rc.leaf.started) try deserializer.checkKey();", "_ = 0;"),
+    ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                key_start = self.index;", "if (header.major == 6 and header.value == self_described_tag) {\n                key_start = self.index;"),
+    ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                key_start = self.index;", "while (header.major == 6 and header.value == 0) {\n                key_start = self.index;"),
+    ("cbor.zig", "                key_start = self.index;\n                header = try self.nextHead();", "                key_start = start;\n                header = try self.nextHead();"),
+    ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) header = try parseHeader(self.input, &self.index);\n            if (header.major != 3) return error.UnexpectedType;", "while (header.major == 6 and header.value == 0) header = try parseHeader(self.input, &self.index);\n            if (header.major != 3) return error.UnexpectedType;"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

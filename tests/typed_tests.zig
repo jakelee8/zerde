@@ -706,6 +706,29 @@ test "a tag other than self-described CBOR is not read through" {
     try std.testing.expectEqual(@as(?u8, 7), skipped.a);
 }
 
+test "a lenient struct read takes a key through tag 55799, as a union read does" {
+    const text_key = try zerde.cbor.parseSlice(Probe, allocator, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
+    try std.testing.expectEqual(@as(?u8, 5), text_key.a);
+    const twice = try zerde.cbor.parseSlice(Probe, allocator, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x06 });
+    try std.testing.expectEqual(@as(?u8, 6), twice.a);
+    const Labelled = struct {
+        a: ?u8 = null,
+        pub const serde = .{ .fields = .{ .a = .{ .key = 1 } } };
+    };
+    const integer_key = try zerde.cbor.parseSlice(Labelled, allocator, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x01, 0x07 });
+    try std.testing.expectEqual(@as(?u8, 7), integer_key.a);
+    // The key is the one it wraps, so it repeats an untagged key of the same text or bytes.
+    try expectCborError(Probe, error.DuplicateField, &.{ 0xa2, 0x61, 'a', 0x01, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x02 });
+    try expectCborError(Probe, error.DuplicateField, &.{ 0xa2, 0x61, 'x', 0x01, 0xd9, 0xd9, 0xf7, 0x61, 'x', 0x02 });
+    try expectCborError(Probe, error.DuplicateField, &.{ 0xa2, 0x41, 0x00, 0x01, 0xd9, 0xd9, 0xf7, 0x41, 0x00, 0x02 });
+    // An unknown key behind the tag goes to the extras under its text.
+    const extras = try zerde.cbor.parseSlice(WithExtras, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x64, 'n', 'a', 'm', 'e', 0x61, 'n', 0xd9, 0xd9, 0xf7, 0x61, 'z', 0x02 });
+    defer zerde.free(allocator, extras);
+    try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'z', 0x02 }, extras.rest.bytes);
+    // A strict read refuses the tag.
+    try expectStrict(Probe, error.UnexpectedTag, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
+}
+
 // ---- duplicate map keys ----------------------------------------------------------------------------
 
 test "CBOR refuses a map with a repeated key, known or not" {
