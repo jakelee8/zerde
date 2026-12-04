@@ -289,7 +289,7 @@ pub fn Reader(comptime Config: type) type {
         /// Refuses a map key whose kind `allowed_key_kinds` does not list (`error.UnexpectedType`), as the whole-input
         /// reader does. `header` is not a tag: a strict read has none.
         fn checkKeyHeader(self: *const Self, header: Header) !void {
-            if (restricts_keys and (self.key_kinds >> @intFromEnum(cbor.keyKindOf(header))) & 1 == 0) return error.UnexpectedType;
+            if (restricts_keys and (self.key_kinds >> @backingInt(cbor.keyKindOf(header))) & 1 == 0) return error.UnexpectedType;
         }
 
         /// Checks the kind of the key in front, which is not taken, before the typed read takes it. A tag is

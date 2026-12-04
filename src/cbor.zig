@@ -1577,15 +1577,15 @@ pub fn allowedKinds(comptime Config: type, cfg: Config, comptime name: []const u
 fn kindsOf(comptime Kind: type, list: anytype) u16 {
     var mask: u16 = 0;
     if (comptime @typeInfo(@TypeOf(list)).pointer.size == .slice) {
-        for (list) |kind| mask |= @as(u16, 1) << @intFromEnum(@as(Kind, kind));
+        for (list) |kind| mask |= @as(u16, 1) << @backingInt(@as(Kind, kind));
     } else {
-        inline for (list) |kind| mask |= @as(u16, 1) << @intFromEnum(@as(Kind, kind));
+        inline for (list) |kind| mask |= @as(u16, 1) << @backingInt(@as(Kind, kind));
     }
     return mask;
 }
 
 fn kindAllowed(mask: u16, kind: anytype) bool {
-    return (mask >> @intFromEnum(kind)) & 1 != 0;
+    return (mask >> @backingInt(kind)) & 1 != 0;
 }
 
 /// The kind of a map key whose first head is `header`, which is not a tag.
