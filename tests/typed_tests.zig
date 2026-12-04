@@ -736,6 +736,9 @@ test "a lenient struct read takes a key through tag 55799, as a union read does"
     const extras = try zerde.cbor.parseSlice(WithExtras, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x64, 'n', 'a', 'm', 'e', 0x61, 'n', 0xd9, 0xd9, 0xf7, 0x61, 'z', 0x02 });
     defer zerde.free(allocator, extras);
     try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'z', 0x02 }, extras.rest.bytes);
+    const extras_twice = try zerde.cbor.parseSlice(WithExtras, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x64, 'n', 'a', 'm', 'e', 0x61, 'n', 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0x61, 'z', 0x02 });
+    defer zerde.free(allocator, extras_twice);
+    try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'z', 0x02 }, extras_twice.rest.bytes);
     // A strict read refuses the tag.
     try expectStrict(Probe, error.UnexpectedTag, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
 }
@@ -3830,6 +3833,11 @@ test "trusted_text skips the UTF-8 check on read, in both formats, and nothing e
     }
     const aliased = try zerde.cbor.parseSliceAliasedWith(Text, allocator, &cbor_plain, .{}, .{ .trusted_text = true });
     try std.testing.expectEqualSlices(u8, &.{ 'a', 0xff }, aliased.s);
+    // A read from a stream copies the input and still skips the check.
+    var stream: std.Io.Reader = .fixed(&cbor_plain);
+    const streamed = try zerde.cbor.deserializeWith(Text, allocator, &stream, .{}, .{ .trusted_text = true });
+    defer zerde.free(allocator, streamed);
+    try std.testing.expectEqualSlices(u8, &.{ 'a', 0xff }, streamed.s);
     // Strict mode still refuses the other things it refuses, and a text key is read too.
     try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.parseSliceWith(Text, allocator, &.{ 0xbf, 0x61, 's', 0x61, 'a', 0xff }, .{}, .{ .trusted_text = true, .mode = .strict }));
     const skipped = try zerde.cbor.parseSliceWith(Text, allocator, &.{ 0xa2, 0x61, 's', 0x61, 'a', 0x62, 'x', 0xff, 0x00 }, .{}, .{ .trusted_text = true });

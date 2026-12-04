@@ -314,6 +314,33 @@ fn reserveRoom(rc: anytype, comptime n: usize) !void {
     if (comptime @TypeOf(rc) != NoResume) try rc.reserve(n);
 }
 
+/// The frame of the container being written: the state's own in a resumable write, else `local`, which goes with the call.
+fn enterLevel(rc: anytype, local: *Level) error{ResumeTooDeep}!*Level {
+    if (comptime @TypeOf(rc) == NoResume) return local;
+    return rc.enter();
+}
+
+fn leaveLevel(rc: anytype) void {
+    if (comptime @TypeOf(rc) != NoResume) rc.leave();
+}
+
+/// Opens a struct or a map of `count` members, which the format is told when it can use the number.
+fn beginMembers(serializer: anytype, comptime T: type, count: usize) !void {
+    if (@hasDecl(@TypeOf(serializer.*), "beginStructSized")) {
+        try serializer.beginStructSized(T, count);
+    } else {
+        try serializer.beginStruct(T);
+    }
+}
+
+/// The format's own write of a whole array or slice (`serializeSequence`), when it has one: whether it wrote the value.
+fn writeSequence(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype, comptime resumable: bool) !bool {
+    const SerializerType = @TypeOf(serializer.*);
+    if (comptime !@hasDecl(SerializerType, "serializeSequence")) return false;
+    if (comptime resumable) @compileError("a resumable write cannot use the sequence fast path of " ++ @typeName(SerializerType));
+    return serializer.serializeSequence(T, value, cfg);
+}
+
 /// The room a struct field's or union variant's key can take on the wire: the escaped name, or a number.
 fn keyRoom(comptime key: meta.FieldKey) usize {
     return atomic_room + switch (key) {
@@ -449,15 +476,11 @@ fn serializeValue(
                         }
                     } else {
                         var local: Level = .{};
-                        const level: *Level = if (comptime resumable) try rc.enter() else &local;
-                        defer if (comptime resumable) rc.leave();
+                        const level = try enterLevel(rc, &local);
+                        defer leaveLevel(rc);
                         if (level.phase == 0) {
                             try reserveRoom(rc, keyRoom(key));
-                            if (@hasDecl(SerializerType, "beginStructSized")) {
-                                try serializer.beginStructSized(T, 1);
-                            } else {
-                                try serializer.beginStruct(T);
-                            }
+                            try beginMembers(serializer, T, 1);
                             switch (comptime key) {
                                 .text => |name| _ = try serializer.beginStructField(T, name, Payload),
                                 .integer => |number| _ = try serializer.beginStructFieldInteger(T, number, Payload),
@@ -482,10 +505,7 @@ fn serializeValue(
                 return;
             }
 
-            if (@hasDecl(SerializerType, "serializeSequence")) {
-                if (resumable) @compileError("a resumable write cannot use the sequence fast path of " ++ @typeName(SerializerType));
-                if (try serializer.serializeSequence(T, value, cfg)) return;
-            }
+            if (try writeSequence(serializer, T, value, cfg, resumable)) return;
 
             try serializeItems(serializer, info.child, value[0..], cfg, Format, order_policy, rc);
         },
@@ -496,10 +516,7 @@ fn serializeValue(
                     return;
                 }
 
-                if (@hasDecl(SerializerType, "serializeSequence")) {
-                    if (resumable) @compileError("a resumable write cannot use the sequence fast path of " ++ @typeName(SerializerType));
-                    if (try serializer.serializeSequence(T, value, cfg)) return;
-                }
+                if (try writeSequence(serializer, T, value, cfg, resumable)) return;
 
                 try serializeItems(serializer, info.child, value, cfg, Format, order_policy, rc);
             },
@@ -527,16 +544,12 @@ fn serializeValue(
             if (comptime isSortedMap(T)) {
                 if (!@hasDecl(SerializerType, "beginMapEntry")) @compileError("format " ++ @typeName(SerializerType) ++ " cannot write a sorted map: " ++ @typeName(T));
                 var local: Level = .{};
-                const level: *Level = if (comptime resumable) try rc.enter() else &local;
-                defer if (comptime resumable) rc.leave();
+                const level = try enterLevel(rc, &local);
+                defer leaveLevel(rc);
                 // The entries are written as they are, in order, and refused if they are not: what goes out is in key order.
                 if (!level.entered) {
                     try reserveRoom(rc, atomic_room);
-                    if (@hasDecl(SerializerType, "beginStructSized")) {
-                        try serializer.beginStructSized(T, value.entries.len);
-                    } else {
-                        try serializer.beginStruct(T);
-                    }
+                    try beginMembers(serializer, T, value.entries.len);
                     level.entered = true;
                 }
                 // An entry is its key (a text, which a window may end inside), its value, and the tokens around them: `phase` is the
@@ -585,8 +598,8 @@ fn serializeValue(
             const extras_bytes: []const u8 = if (comptime extras_name) |name| extrasBytes(@field(value, name)) else &.{};
 
             var local: Level = .{};
-            const level: *Level = if (comptime resumable) try rc.enter() else &local;
-            defer if (comptime resumable) rc.leave();
+            const level = try enterLevel(rc, &local);
+            defer leaveLevel(rc);
 
             // TOML uses two passes so scalars appear before nested tables; JSON stays at one pass.
             const pass_count = comptime SerializerType.structPassCount(T);
@@ -694,10 +707,9 @@ fn serializeItems(
     comptime order_policy: meta.FieldOrderPolicy,
     rc: anytype,
 ) anyerror!void {
-    const resumable = comptime @TypeOf(rc) != NoResume;
     var local: Level = .{};
-    const level: *Level = if (comptime resumable) try rc.enter() else &local;
-    defer if (comptime resumable) rc.leave();
+    const level = try enterLevel(rc, &local);
+    defer leaveLevel(rc);
     if (!level.entered) {
         try reserveRoom(rc, atomic_room);
         try serializer.beginArray(Child, items.len);
@@ -781,7 +793,7 @@ fn declaredKeys(comptime T: type, comptime info: std.builtin.Type.Struct, compti
 }
 
 /// Whether a user type declares the wire hook `name`: `zerdeDecode`, `zerdeEncode` or `zerdeFree`.
-fn hasHook(comptime T: type, comptime name: []const u8) bool {
+pub fn hasHook(comptime T: type, comptime name: []const u8) bool {
     return switch (@typeInfo(T)) {
         .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, name),
         else => false,
@@ -797,7 +809,7 @@ fn emitByteString(serializer: anytype, bytes: []const u8) !void {
     }
 }
 
-fn isNestedOptional(comptime T: type) bool {
+pub fn isNestedOptional(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .optional => |info| @typeInfo(info.child) == .optional,
         else => false,
@@ -927,6 +939,16 @@ pub fn deserializeResumable(
 /// Marks a read that is not resumable: every resume step compiles to nothing.
 pub const NoRead = struct {};
 
+/// The frame of the optional, union or field value being read: the state's own in a resumable read, else `local`, which goes with the call.
+fn enterRead(rc: anytype, local: *ReadLevel) *ReadLevel {
+    if (comptime @TypeOf(rc) == NoRead) return local;
+    return rc.enter();
+}
+
+fn leaveRead(rc: anytype) void {
+    if (comptime @TypeOf(rc) != NoRead) rc.leave();
+}
+
 /// What a resumable read keeps for one open container, optional or union between calls. The walk goes down the same
 /// path again at each call, and each level skips what it has done and goes on from here; what the numbers mean is
 /// said where each is used (`typed_resume.zig`).
@@ -983,7 +1005,7 @@ pub fn deserializeValue(
         const decoded = try T.zerdeDecode(allocator, &reader);
         // The hook reads one whole item, no less; what it built is released before the error.
         if (!reader.done) {
-            freeTypedPartial(T, allocator, decoded, @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings());
+            freeTypedPartial(T, allocator, decoded, borrowsStrings(deserializer));
             return error.HookIncomplete;
         }
         dest.* = decoded;
@@ -1043,8 +1065,8 @@ fn deserializeOptional(
         @compileError("a nested optional is only supported as a struct field, where an absent field and null differ: " ++ @typeName(T));
     }
     var local: ReadLevel = .{};
-    const level: *ReadLevel = if (comptime @TypeOf(rc) != NoRead) rc.enter() else &local;
-    defer if (comptime @TypeOf(rc) != NoRead) rc.leave();
+    const level = enterRead(rc, &local);
+    defer leaveRead(rc);
     const first = level.phase == 0;
     if (first) {
         if (try readNullIfPresent(deserializer)) {
@@ -1080,11 +1102,9 @@ fn deserializeUnion(
     if (!@hasDecl(DeserializerType, "supports_unions")) {
         @compileError("format " ++ @typeName(DeserializerType) ++ " does not support unions: " ++ @typeName(T));
     }
-    const borrowed_strings = @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings();
+    const borrowed_strings = borrowsStrings(deserializer);
     const integer_keys = comptime unionHasIntegerKeys(T, info, cfg);
-    if (integer_keys and !@hasDecl(DeserializerType, "supports_integer_keys")) {
-        @compileError("format " ++ @typeName(DeserializerType) ++ " does not support integer keys: " ++ @typeName(T));
-    }
+    assertIntegerKeys(T, DeserializerType, integer_keys);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.unionValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
     switch (try deserializer.peekKind()) {
@@ -1096,37 +1116,15 @@ fn deserializeUnion(
                     .text => |bytes| bytes,
                     .long => return error.InvalidEnumTag,
                 };
-                inline for (info.field_names, info.field_types) |variant, FieldType| {
-                    if (FieldType == void and variantHasText(T, variant, cfg, name)) {
-                        dest.* = try s.unionVoid(T, variant);
-                        return;
-                    }
-                }
-                return error.InvalidEnumTag;
+                return readVoidVariant(s, T, info, dest, cfg, .{ .text = name });
             }
             const token = try deserializer.readString(allocator);
             defer token.deinit(allocator);
-            inline for (info.field_names, info.field_types) |name, FieldType| {
-                if (FieldType == void and variantHasText(T, name, cfg, token.bytes)) {
-                    dest.* = try s.unionVoid(T, name);
-                    return;
-                }
-            }
-            return error.InvalidEnumTag;
+            return readVoidVariant(s, T, info, dest, cfg, .{ .text = token.bytes });
         },
         .number => {
             if (!integer_keys) return error.UnexpectedType;
-            const number = switch (try deserializer.readNumber()) {
-                .integer => |n| n,
-                .float => return error.UnexpectedType,
-            };
-            inline for (info.field_names, info.field_types) |name, FieldType| {
-                if (FieldType == void and variantHasInteger(T, name, cfg, number)) {
-                    dest.* = try s.unionVoid(T, name);
-                    return;
-                }
-            }
-            return error.InvalidEnumTag;
+            return readVoidVariant(s, T, info, dest, cfg, .{ .integer = try readIntegerToken(deserializer) });
         },
         .object => {
             try deserializer.beginObject();
@@ -1139,11 +1137,7 @@ fn deserializeUnion(
 
             var matched = false;
             inline for (info.field_names, info.field_types) |name, FieldType| {
-                const matches = switch (key.value) {
-                    .text => |bytes| variantHasText(T, name, cfg, bytes),
-                    .integer => |number| variantHasInteger(T, name, cfg, number),
-                    .long => false,
-                };
+                const matches = variantIs(T, name, cfg, key.value);
                 if (FieldType != void and matches) {
                     matched = true;
                     try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
@@ -1182,16 +1176,7 @@ pub const ObjectKeyShort = union(enum) {
 /// The length in bytes of the longest text key of a union's variants, or of an enum's names, which a key
 /// is compared with.
 pub fn longestVariantName(comptime T: type, comptime info: std.builtin.Type.Union, comptime cfg: anytype) usize {
-    comptime {
-        var longest: usize = 0;
-        for (info.field_names) |name| {
-            switch (meta.effectiveFieldKey(T, name, cfg)) {
-                .text => |text| longest = @max(longest, text.len),
-                .integer => {},
-            }
-        }
-        return longest;
-    }
+    return longestTextKey(T, info.field_names, cfg);
 }
 
 pub fn longestEnumName(comptime info: std.builtin.Type.Enum) usize {
@@ -1204,9 +1189,13 @@ pub fn longestEnumName(comptime info: std.builtin.Type.Enum) usize {
 
 /// The length in bytes of the longest text key of a struct's fields.
 pub fn longestFieldName(comptime T: type, comptime cfg: anytype) usize {
+    return longestTextKey(T, @typeInfo(T).@"struct".field_names, cfg);
+}
+
+fn longestTextKey(comptime T: type, comptime names: anytype, comptime cfg: anytype) usize {
     comptime {
         var longest: usize = 0;
-        for (@typeInfo(T).@"struct".field_names) |name| {
+        for (names) |name| {
             switch (meta.effectiveFieldKey(T, name, cfg)) {
                 .text => |text| longest = @max(longest, text.len),
                 .integer => {},
@@ -1237,10 +1226,20 @@ fn nextUnionKey(deserializer: anytype, allocator: Allocator, comptime cap: usize
 }
 
 pub fn unionHasIntegerKeys(comptime T: type, comptime info: std.builtin.Type.Union, comptime cfg: anytype) bool {
-    inline for (info.field_names) |name| {
+    return anyIntegerKey(T, info.field_names, cfg);
+}
+
+fn anyIntegerKey(comptime T: type, comptime names: anytype, comptime cfg: anytype) bool {
+    inline for (names) |name| {
         if (meta.effectiveFieldKey(T, name, cfg) == .integer) return true;
     }
     return false;
+}
+
+fn assertIntegerKeys(comptime T: type, comptime DeserializerType: type, comptime needed: bool) void {
+    if (needed and !@hasDecl(DeserializerType, "supports_integer_keys")) {
+        @compileError("format " ++ @typeName(DeserializerType) ++ " does not support integer keys: " ++ @typeName(T));
+    }
 }
 
 pub fn variantHasText(comptime T: type, comptime name: []const u8, comptime cfg: anytype, bytes: []const u8) bool {
@@ -1255,6 +1254,33 @@ pub fn variantHasInteger(comptime T: type, comptime name: []const u8, comptime c
         .text => false,
         .integer => |key| key == number,
     };
+}
+
+/// Whether the key names variant `name`, by its text or its integer; a key of another kind names none.
+pub fn variantIs(comptime T: type, comptime name: []const u8, comptime cfg: anytype, key: anytype) bool {
+    return switch (key) {
+        .text => |bytes| variantHasText(T, name, cfg, bytes),
+        .integer => |number| variantHasInteger(T, name, cfg, number),
+        else => false,
+    };
+}
+
+/// A union read as a variant that has no payload, which `key` names: `error.InvalidEnumTag` when no such variant does.
+pub fn readVoidVariant(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Union,
+    dest: *@TypeOf(s).Of(T),
+    comptime cfg: anytype,
+    key: ObjectKeyShort,
+) anyerror!void {
+    inline for (info.field_names, info.field_types) |name, FieldType| {
+        if (FieldType == void and variantIs(T, name, cfg, key)) {
+            dest.* = try s.unionVoid(T, name);
+            return;
+        }
+    }
+    return error.InvalidEnumTag;
 }
 
 /// An integer of type `T` from the deserializer, by its own `readInt` or through the common number token.
@@ -1294,6 +1320,28 @@ pub fn readsStrict(deserializer: anytype) bool {
     return deserializer.isStrict();
 }
 
+/// Whether `deserializer` hands out slices of its input, which a read then neither copies nor frees.
+fn borrowsStrings(deserializer: anytype) bool {
+    return @hasDecl(@TypeOf(deserializer.*), "borrowStrings") and deserializer.borrowStrings();
+}
+
+/// The integer of the next number; a float is not one, whatever its value.
+pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
+    return switch (try deserializer.readNumber()) {
+        .integer => |n| n,
+        .float => error.UnexpectedType,
+    };
+}
+
+/// An enum read from a number: its tag. A strict read takes only the form the writer uses, which is the name for an enum written as
+/// its name.
+pub fn enumFromNumber(comptime T: type, comptime cfg: anytype, deserializer: anytype) anyerror!T {
+    if (comptime meta.effectiveEnumRepr(T, cfg) == .name) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
+    const raw_tag = try readIntegerToken(deserializer);
+    const cast_tag = std.math.cast(@typeInfo(T).@"enum".tag_type, raw_tag) orelse return error.InvalidEnumTag;
+    return std.enums.fromInt(T, cast_tag) orelse error.InvalidEnumTag;
+}
+
 fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype, rc: anytype) anyerror!T {
     const DeserializerType = @TypeOf(deserializer.*);
     if (@hasDecl(DeserializerType, "readEnumTag")) {
@@ -1317,17 +1365,7 @@ fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype
             defer token.deinit(allocator);
             break :blk std.meta.stringToEnum(T, token.bytes) orelse error.InvalidEnumTag;
         },
-        .number => blk: {
-            // A strict read takes only the form the writer uses: the name, for an enum written as its name.
-            if (comptime meta.effectiveEnumRepr(T, cfg) == .name) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
-            const raw_tag = switch (try deserializer.readNumber()) {
-                .integer => |n| n,
-                .float => return error.UnexpectedType,
-            };
-            const tag_type = @typeInfo(T).@"enum".tag_type;
-            const cast_tag = std.math.cast(tag_type, raw_tag) orelse return error.InvalidEnumTag;
-            break :blk std.enums.fromInt(T, cast_tag) orelse error.InvalidEnumTag;
-        },
+        .number => try enumFromNumber(T, cfg, deserializer),
         else => error.UnexpectedType,
     };
 }
@@ -1345,7 +1383,7 @@ fn deserializeArray(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const borrowed_strings = @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings();
+    const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.array(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
     if (info.child == u8) {
@@ -1411,7 +1449,7 @@ fn deserializePointer(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const borrowed_strings = @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings();
+    const borrowed_strings = borrowsStrings(deserializer);
     const Out = @TypeOf(s).Of;
 
     switch (info.size) {
@@ -1539,7 +1577,7 @@ fn readByteSlice(allocator: Allocator, deserializer: anytype, comptime bounds: m
         try readByteToken(allocator, deserializer);
     errdefer token.deinit(allocator);
     try checkLength(bounds, token.bytes.len);
-    if (@hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings()) return token.bytes;
+    if (borrowsStrings(deserializer)) return token.bytes;
     if (token.allocated) return token.bytes;
     return allocator.dupe(u8, token.bytes);
 }
@@ -1555,7 +1593,7 @@ fn readRawSlice(comptime Sink: type, comptime T: type, allocator: Allocator, des
     try checkLength(bounds, token.bytes.len);
     // A read into fixed regions keeps what the reader holds apart from the output: the validator's block comes from there.
     if (comptime bounds.validate != null) try runValidate(Sink, bounds, if (comptime @hasDecl(Sink, "fixed_regions")) deserializer.allocator else allocator, token.bytes);
-    if (@hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings()) return token.bytes;
+    if (borrowsStrings(deserializer)) return token.bytes;
     return allocator.dupe(u8, token.bytes);
 }
 
@@ -1577,6 +1615,30 @@ pub fn runValidate(comptime Sink: type, comptime bounds: meta.Bounds, allocator:
     try validate(fixed.allocator(), bytes);
 }
 
+/// The value of the declared field `field_index`, named by the input: `error.DuplicateField` when it was named before.
+fn readNamedField(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Struct,
+    field_index: usize,
+    seen: *[info.field_names.len]bool,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    rc: anytype,
+) anyerror!void {
+    inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
+        if (field_index == i) {
+            if (seen[i]) return duplicateField(field_name, diagnostics, track_diagnostics);
+            try deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            seen[i] = true;
+        }
+    }
+}
+
 fn deserializeStruct(
     s: anytype,
     comptime T: type,
@@ -1592,7 +1654,7 @@ fn deserializeStruct(
     if (info.is_tuple) return error.UnsupportedType;
 
     const DeserializerType = @TypeOf(deserializer.*);
-    const borrowed_strings = @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings();
+    const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.structValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
     if (@hasDecl(DeserializerType, "beginStructOrdered")) {
         try deserializer.beginStructOrdered(T);
@@ -1614,9 +1676,7 @@ fn deserializeStruct(
         return;
     }
 
-    if (comptime structHasIntegerKeys(T, info, cfg) and !@hasDecl(DeserializerType, "supports_integer_keys")) {
-        @compileError("format " ++ @typeName(DeserializerType) ++ " does not support integer keys: " ++ @typeName(T));
-    }
+    assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));
 
     if (comptime meta.effectiveDeclaredInOrder(T, cfg) and @hasDecl(DeserializerType, "keyEncoder")) {
         assertDeclaredOrder(T, cfg, DeserializerType.keyEncoder);
@@ -1648,15 +1708,7 @@ fn deserializeStruct(
                         try deserializer.skipValue(allocator);
                     }
                 },
-                .field_index => |field_index| {
-                    inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
-                        if (field_index == i) {
-                            if (seen[i]) return duplicateField(field_name, diagnostics, track_diagnostics);
-                            try deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
-                            seen[i] = true;
-                        }
-                    }
-                },
+                .field_index => |field_index| try readNamedField(s, T, info, field_index, &seen, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc),
             }
         }
 
@@ -1670,13 +1722,7 @@ fn deserializeStruct(
         defer object_field.deinit(allocator);
 
         if (matchStructFieldIndexInfo(T, info, cfg, object_field.bytes)) |field_index| {
-            inline for (info.field_names, info.field_types, 0..) |struct_field_name, field_type, i| {
-                if (field_index == i) {
-                    if (seen[i]) return duplicateField(struct_field_name, diagnostics, track_diagnostics);
-                    try deserializeStructField(s, T, struct_field_name, field_type, &@field(dest.*, struct_field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
-                    seen[i] = true;
-                }
-            }
+            try readNamedField(s, T, info, field_index, &seen, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
         } else {
             if (comptime extras_name != null) {
                 try deserializer.captureExtra(allocator, object_field.bytes);
@@ -1714,7 +1760,7 @@ fn deserializeSortedMap(
     const DeserializerType = @TypeOf(deserializer.*);
     const Entry = T.Entry;
     const Out = @TypeOf(s).Of;
-    const borrowed_strings = @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings();
+    const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.sortedMap(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
     try deserializer.beginObject();
     var items: std.ArrayList(Out(Entry)) = .empty;
@@ -1794,10 +1840,8 @@ fn mergeStruct(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const borrowed_strings = @hasDecl(DeserializerType, "borrowStrings") and deserializer.borrowStrings();
-    if (comptime structHasIntegerKeys(T, info, cfg) and !@hasDecl(DeserializerType, "supports_integer_keys")) {
-        @compileError("format " ++ @typeName(DeserializerType) ++ " does not support integer keys: " ++ @typeName(T));
-    }
+    const borrowed_strings = borrowsStrings(deserializer);
+    assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));
     try deserializer.beginObject();
     // The fields before `cursor` have a value: read, or resolved as absent.
     var cursor: usize = 0;
@@ -1902,8 +1946,8 @@ pub fn deserializeStructField(
     if (comptime isNestedOptional(FieldType)) {
         const Inner = @typeInfo(FieldType).optional.child;
         var local: ReadLevel = .{};
-        const level: *ReadLevel = if (comptime @TypeOf(rc) != NoRead) rc.enter() else &local;
-        defer if (comptime @TypeOf(rc) != NoRead) rc.leave();
+        const level = enterRead(rc, &local);
+        defer leaveRead(rc);
         const inner = s.someDest(FieldType, dest, level.phase == 0);
         level.phase = 1;
         try deserializeFieldValue(s, Inner, inner, allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, bounds, rc);
@@ -1913,8 +1957,8 @@ pub fn deserializeStructField(
     if (comptime @typeInfo(FieldType) == .optional and meta.effectiveOptionalPolicy(T, field_name, cfg) == .absent) {
         // An explicit null is refused where the value begins, once: a resumable read does not look again.
         var local: ReadLevel = .{};
-        const level: *ReadLevel = if (comptime @TypeOf(rc) != NoRead) rc.enter() else &local;
-        defer if (comptime @TypeOf(rc) != NoRead) rc.leave();
+        const level = enterRead(rc, &local);
+        defer leaveRead(rc);
         if (level.phase == 0) {
             if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, field_name, deserializer, diagnostics, track_diagnostics);
             level.phase = 1;
@@ -1969,10 +2013,7 @@ pub fn fillField(
 }
 
 fn structHasIntegerKeys(comptime T: type, comptime info: std.builtin.Type.Struct, comptime cfg: anytype) bool {
-    inline for (info.field_names) |field_name| {
-        if (meta.effectiveFieldKey(T, field_name, cfg) == .integer) return true;
-    }
-    return false;
+    return anyIntegerKey(T, info.field_names, cfg);
 }
 
 /// One element of an array field: read as the field's `elem` bounds say, if it has any.

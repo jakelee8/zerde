@@ -609,32 +609,25 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
+            return build(allocator, input, cfg, false);
+        }
+
+        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config) Self {
+            return build(allocator, input, cfg, true);
+        }
+
+        /// An owned input is freed with the deserializer and never lent out as strings.
+        fn build(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool) Self {
             return .{
                 .input = input,
                 .cfg = cfg,
                 .allocator = allocator,
-                .owns_input = false,
-                .can_borrow_strings = effectiveBorrowStrings(cfg),
+                .owns_input = owns_input,
+                .can_borrow_strings = !owns_input and readOption(cfg, "borrow_strings", false),
                 .strict = readOption(cfg, "mode", Mode.lenient) == .strict,
                 .key_kinds = allowedKinds(Config, cfg, "allowed_key_kinds", MapKeyKind),
                 .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
                 .trusted_text = readOption(cfg, "trusted_text", false),
-                .max_depth = limit(cfg, "max_depth", max_nesting),
-                .max_items = limit(cfg, "max_items", std.math.maxInt(usize)),
-                .max_string_len = limit(cfg, "max_string_len", std.math.maxInt(usize)),
-            };
-        }
-
-        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config) Self {
-            return .{
-                .input = input,
-                .cfg = cfg,
-                .allocator = allocator,
-                .owns_input = true,
-                .can_borrow_strings = false,
-                .strict = readOption(cfg, "mode", Mode.lenient) == .strict,
-                .key_kinds = allowedKinds(Config, cfg, "allowed_key_kinds", MapKeyKind),
-                .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
                 .max_depth = limit(cfg, "max_depth", max_nesting),
                 .max_items = limit(cfg, "max_items", std.math.maxInt(usize)),
                 .max_string_len = limit(cfg, "max_string_len", std.math.maxInt(usize)),
@@ -687,8 +680,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         pub fn readNull(self: *Self) !void {
             const header = try self.readHeader();
             try self.checkSimple(header);
-            if (header.major != 7) return error.UnexpectedType;
-            if (header.ai != 22) return error.UnexpectedType;
+            if (header.major != 7 or header.ai != 22) return error.UnexpectedType;
         }
 
         pub fn readBool(self: *Self) !bool {
@@ -708,17 +700,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         pub fn readNumber(self: *Self) !Number {
             const header = try self.readHeader();
             try self.checkFloat(header);
-            return switch (header.major) {
-                0 => .{ .integer = @as(i128, @intCast(header.value)) },
-                1 => .{ .integer = -@as(i128, @intCast(header.value)) - 1 },
-                7 => switch (header.ai) {
-                    25 => .{ .float = @as(f64, @floatCast(@as(f16, @bitCast(@as(u16, @intCast(header.value)))))) },
-                    26 => .{ .float = @as(f64, @floatCast(@as(f32, @bitCast(@as(u32, @intCast(header.value)))))) },
-                    27 => .{ .float = @as(f64, @bitCast(header.value)) },
-                    else => error.UnexpectedType,
-                },
-                else => error.UnexpectedType,
-            };
+            return headerNumber(header);
         }
 
         /// A text string, definite or in chunks. Only a text string: a byte string is
@@ -743,18 +725,20 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// `readString` for a field with a `max_len`: a string longer than `max` is refused as it
         /// is read, so chunks are not joined into memory the bound exists to deny.
         pub fn readStringMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
-            const saved = self.max_string_len;
-            defer self.max_string_len = saved;
-            if (max < saved) self.max_string_len = max;
-            return self.readString(allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
+            return self.readMax(allocator, max, Self.readString);
         }
 
         /// `readByteToken` for a field with a `max_len`; see `readStringMax`.
         pub fn readByteTokenMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
+            return self.readMax(allocator, max, Self.readBytes);
+        }
+
+        /// `read` with `max_string_len` lowered to `max` when that is lower: the field's bound is `error.LengthOutOfBounds`.
+        fn readMax(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {
             const saved = self.max_string_len;
             defer self.max_string_len = saved;
             if (max < saved) self.max_string_len = max;
-            return self.readBytes(allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
+            return read(self, allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
         }
 
         pub const raw_format: typed.RawFormat = .cbor;
@@ -790,13 +774,9 @@ pub fn CborDeserializer(comptime Config: type) type {
             if (frame.kind != .array) return error.InvalidCborState;
 
             if (frame.indefinite) {
-                if (self.index >= self.input.len) return error.UnexpectedEndOfInput;
-                if (self.input[self.index] == 0xff) {
-                    self.index += 1;
-                    _ = self.pop();
-                    return false;
-                }
-                return true;
+                if (try moreItems(self.input, &self.index)) return true;
+                _ = self.pop();
+                return false;
             }
 
             if (frame.remaining == 0) {
@@ -852,7 +832,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const start = self.index;
             const header = try self.readHeader();
             if (header.major != 3) return error.UnexpectedType;
-            try self.checkKeyKind(header, start);
+            try self.checkKeyKind(header);
             const token = try self.finishString(allocator, header);
             errdefer token.deinit(allocator);
             try self.orderFrameKey(start);
@@ -869,21 +849,11 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         fn shortAfter(self: *Self, header: Header, comptime cap: usize, buffer: *[cap]u8) !typed.ShortText {
-            if (!header.indefinite) {
-                if (header.value > self.max_string_len) return error.StringTooLong;
-                const raw = try self.takeBytes(header.value);
-                if (!self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;
-                return .{ .text = raw };
-            }
+            if (!header.indefinite) return .{ .text = try self.takeString(header) };
             var length: usize = 0;
             var total: usize = 0;
             var long = false;
-            while (true) {
-                if (self.index >= self.input.len) return error.UnexpectedEndOfInput;
-                if (self.input[self.index] == 0xff) {
-                    self.index += 1;
-                    break;
-                }
+            while (try moreItems(self.input, &self.index)) {
                 const chunk = try parseHeader(self.input, &self.index);
                 if (chunk.major != 3 or chunk.indefinite) return error.InvalidStringChunk;
                 if (chunk.value > self.max_string_len - total) return error.StringTooLong;
@@ -907,7 +877,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const header = try self.readHeader();
             switch (header.major) {
                 3 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     const key = try self.shortAfter(header, cap, buffer);
                     try self.orderFrameKey(start);
                     return switch (key) {
@@ -916,7 +886,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     };
                 },
                 0, 1 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     try self.orderFrameKey(start);
                     return .{ .integer = if (header.major == 0) header.value else -@as(i128, header.value) - 1 };
                 },
@@ -944,22 +914,16 @@ pub fn CborDeserializer(comptime Config: type) type {
             // A key no field declares is an error where unknown members are denied and nothing collects them,
             // so it is neither checked nor recorded: the typed layer refuses it next.
             const refused = comptime meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null;
-            // A lenient read takes a key through tag 55799, as a union's key is; a strict read refused the tag in
-            // `nextHead`. A key with another tag is unknown and recorded whole, from the head after the 55799 tags.
+            // A key with a tag other than 55799 is unknown and recorded whole, from the head after the 55799 tags.
             var key_start = start;
-            var header = try self.nextHead();
-            while (header.major == 6 and header.value == self_described_tag) {
-                key_start = self.index;
-                header = try self.nextHead();
-            }
+            const header = try self.nextKeyHead(&key_start);
             switch (header.major) {
                 3 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     if (!header.indefinite) {
                         // A field name the type declares is UTF-8 already, so a key that matches one needs no
                         // validation; any other key is checked before it is recorded.
-                        if (header.value > self.max_string_len) return error.StringTooLong;
-                        const raw = try self.takeBytes(header.value);
+                        const raw = try self.takeSized(header);
                         if (typed.matchStructFieldIndex(T, cfg, raw)) |index| return .{ .field_index = index };
                         if (refused) return .unknown;
                         if (!self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;
@@ -983,7 +947,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return .unknown;
                 },
                 0, 1 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     const value: i128 = if (header.major == 0) header.value else -@as(i128, header.value) - 1;
                     if (typed.matchStructFieldIndexInteger(T, cfg, value)) |index| return .{ .field_index = index };
                     if (refused) return .unknown;
@@ -1005,8 +969,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const saved = self.index;
             defer self.index = saved;
             self.index = self.last_key[0];
-            var header = try parseHeader(self.input, &self.index);
-            while (header.major == 6 and header.value == self_described_tag) header = try parseHeader(self.input, &self.index);
+            const header = try parseKeyHead(self.input, &self.index);
             if (header.major != 3) return error.UnexpectedType;
             return self.finishString(allocator, header);
         }
@@ -1073,14 +1036,10 @@ pub fn CborDeserializer(comptime Config: type) type {
             if (frame.kind != .object) return error.InvalidCborState;
 
             if (frame.indefinite) {
-                if (self.index >= self.input.len) return error.UnexpectedEndOfInput;
-                if (self.input[self.index] != 0xff) return false;
-                self.index += 1;
-            } else {
-                if (frame.remaining != 0) {
-                    frame.remaining -= 1;
-                    return false;
-                }
+                if (try moreItems(self.input, &self.index)) return false;
+            } else if (frame.remaining != 0) {
+                frame.remaining -= 1;
+                return false;
             }
 
             const finished = self.pop();
@@ -1099,9 +1058,8 @@ pub fn CborDeserializer(comptime Config: type) type {
             if (restricts_tags and header.major == 6) try checkTagHeader(Config, self.cfg, header);
             if (self.isStrict()) {
                 if (header.major == 6) return error.UnexpectedTag;
-                if (header.indefinite or !isShortestHead(header)) return error.NonDeterministicEncoding;
-                if (header.major == 7 and !isPreferredFloat(header)) return error.NonDeterministicEncoding;
-                if (header.major == 7 and header.ai >= 25 and header.ai <= 27 and floatValue(header) == 0) self.zero_float = true;
+                try checkDeterministicHead(header);
+                if (isFloatZero(header)) self.zero_float = true;
             }
             return header;
         }
@@ -1146,19 +1104,26 @@ pub fn CborDeserializer(comptime Config: type) type {
             return raw;
         }
 
+        /// The bytes of the definite string whose head is `header`, within `max_string_len`.
+        fn takeSized(self: *Self, header: Header) ![]const u8 {
+            if (header.value > self.max_string_len) return error.StringTooLong;
+            return self.takeBytes(header.value);
+        }
+
+        /// `takeSized`, and for a text string its UTF-8 check unless `trusted_text`.
+        fn takeString(self: *Self, header: Header) ![]const u8 {
+            const raw = try self.takeSized(header);
+            if (header.major == 3 and !self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;
+            return raw;
+        }
+
         /// The content of the string whose head is `header`: borrowed from the input when it is
         /// one definite chunk, else joined from the chunks of an indefinite one: they are measured and
         /// checked first, then copied once into an allocation of exactly their length. Each chunk of an
         /// indefinite string is a definite string of the same type (RFC 8949 §3.2.3), and a text
         /// chunk is valid UTF-8 on its own, so a code point cannot straddle two chunks.
         fn finishString(self: *Self, allocator: Allocator, header: Header) !StringToken {
-            const is_text = header.major == 3;
-            if (!header.indefinite) {
-                if (header.value > self.max_string_len) return error.StringTooLong;
-                const raw = try self.takeBytes(header.value);
-                if (is_text and !self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;
-                return .{ .bytes = raw, .allocated = false };
-            }
+            if (!header.indefinite) return .{ .bytes = try self.takeString(header), .allocated = false };
 
             const start = self.index;
             const total = try self.measureChunks(header.major);
@@ -1182,12 +1147,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// counted, and the index after its break.
         fn measureChunks(self: *Self, major: u8) !usize {
             var total: usize = 0;
-            while (true) {
-                if (self.index >= self.input.len) return error.UnexpectedEndOfInput;
-                if (self.input[self.index] == 0xff) {
-                    self.index += 1;
-                    return total;
-                }
+            while (try moreItems(self.input, &self.index)) {
                 const chunk = try parseHeader(self.input, &self.index);
                 if (chunk.major != major or chunk.indefinite) return error.InvalidStringChunk;
                 if (chunk.value > self.max_string_len - total) return error.StringTooLong;
@@ -1195,17 +1155,12 @@ pub fn CborDeserializer(comptime Config: type) type {
                 if (major == 3 and !self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;
                 total += raw.len;
             }
+            return total;
         }
 
         /// Checks the string whose head is `header`, and keeps nothing: no buffer for the chunks of an indefinite one.
         fn skipString(self: *Self, header: Header) !void {
-            if (header.indefinite) {
-                _ = try self.measureChunks(header.major);
-                return;
-            }
-            if (header.value > self.max_string_len) return error.StringTooLong;
-            const raw = try self.takeBytes(header.value);
-            if (header.major == 3 and !self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;
+            if (header.indefinite) _ = try self.measureChunks(header.major) else _ = try self.takeString(header);
         }
 
         /// Skips one data item, checking that it is well-formed and that every map in it has
@@ -1225,7 +1180,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 4 => {
                     if (depth >= self.max_depth) return error.CborNestingTooDeep;
                     if (header.indefinite) {
-                        while (try self.moreItems()) try self.skipItem(depth + 1);
+                        while (try moreItems(self.input, &self.index)) try self.skipItem(depth + 1);
                     } else {
                         for (0..try self.boundedCount(header.value, 1)) |_| try self.skipItem(depth + 1);
                     }
@@ -1237,7 +1192,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     var order: KeyOrder = .{};
                     if (header.indefinite) {
                         // A strict read has refused an indefinite map already, so no order to check.
-                        while (try self.moreItems()) {
+                        while (try moreItems(self.input, &self.index)) {
                             try self.recordKeyItem(depth + 1);
                             try self.skipItem(depth + 1);
                         }
@@ -1265,13 +1220,10 @@ pub fn CborDeserializer(comptime Config: type) type {
             if (restricts_simple) try checkSimpleHeader(self.simple_kinds, header);
         }
 
-        /// Refuses a map key whose kind `allowed_key_kinds` does not list. `header` is the key's first head, with
-        /// `start` its offset: a tag is walked from `start` to the item it carries (`keyKindAt`). A caller that has
-        /// read through tag 55799 already passes the head of the item.
-        fn checkKeyKind(self: *const Self, header: Header, start: usize) !void {
-            if (!restricts_keys) return;
-            const kind = if (header.major == 6) try keyKindAt(self.input, start) else keyKindOf(header);
-            if (!kindAllowed(self.key_kinds, kind)) return error.UnexpectedType;
+        /// Refuses a map key whose kind `allowed_key_kinds` does not list. `header` is the key's first head after
+        /// any tag 55799 (`nextKeyHead`), so a tag there is another tag.
+        fn checkKeyKind(self: *const Self, header: Header) !void {
+            if (restricts_keys) try checkKeyKindHeader(self.key_kinds, header);
         }
 
         /// A strict read needs each key of a map to sort after the one before it by its encoded bytes
@@ -1281,11 +1233,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         fn checkKeyOrder(self: *Self, order: *KeyOrder, start: usize) !void {
             if (!self.isStrict()) return;
             const key = self.input[start..self.index];
-            if (order.end != 0) {
-                const before = self.input[order.start..order.end];
-                if (std.mem.eql(u8, before, key)) return error.DuplicateField;
-                if (!std.mem.lessThan(u8, before, key)) return error.NonDeterministicEncoding;
-            }
+            if (order.end != 0) try requireAscending(self.input[order.start..order.end], key, true);
             order.start = start;
             order.end = self.index;
             // The preferred form of a zero is the half float (`isPreferredFloat`).
@@ -1296,27 +1244,25 @@ pub fn CborDeserializer(comptime Config: type) type {
             try self.checkKeyOrder(&self.current().order, start);
         }
 
-        /// Whether an indefinite-length container has another item, consuming its break if not.
-        fn moreItems(self: *Self) !bool {
-            if (self.index >= self.input.len) return error.UnexpectedEndOfInput;
-            if (self.input[self.index] != 0xff) return true;
-            self.index += 1;
-            return false;
+        /// The first head of a map key. A lenient read takes the key through tag 55799, so a key and the same key
+        /// behind that tag are one key; a strict read refused the tag in `nextHead`. `start` moves to the head returned.
+        fn nextKeyHead(self: *Self, start: *usize) !Header {
+            var header = try self.nextHead();
+            while (header.major == 6 and header.value == self_described_tag) {
+                start.* = self.index;
+                header = try self.nextHead();
+            }
+            return header;
         }
 
         /// Reads one map key of any type and records it. A key that is an array, map or tagged item
         /// is skipped, which checks the maps inside it too, then recorded in canonical form so two
-        /// spellings of one key are the same key. A lenient read takes the key through tag 55799, as
-        /// `lookupKey` does, so a key and the same key behind that tag are one key; a strict read refused
-        /// the tag in `nextHead`.
+        /// spellings of one key are the same key. The key is read through tag 55799 (`nextKeyHead`), as
+        /// `lookupKey` reads it.
         fn recordKeyItem(self: *Self, depth: usize) anyerror!void {
             var start = self.index;
-            var header = try self.nextHead();
-            while (header.major == 6 and header.value == self_described_tag) {
-                start = self.index;
-                header = try self.nextHead();
-            }
-            try self.checkKeyKind(header, start);
+            const header = try self.nextKeyHead(&start);
+            try self.checkKeyKind(header);
             try self.checkFloat(header);
             if (header.major == 7) try self.checkSimple(header);
             if (self.isStrict()) {
@@ -1347,7 +1293,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return self.recordString(if (header.major == 3) .text else .bytes, token);
                 },
                 7 => switch (header.ai) {
-                    25, 26, 27 => .{ .kind = .float, .a = keyFloatBits(header.ai, header.value) },
+                    25, 26, 27 => .{ .kind = .float, .a = keyFloatBits(header) },
                     else => .{ .kind = .simple, .a = if (header.ai == 24) header.value else header.ai },
                 },
                 else => blk: {
@@ -1391,7 +1337,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     const start = self.key_bytes.items.len;
                     var count: u64 = 0;
                     if (header.indefinite) {
-                        while (try self.moreItems()) : (count += 1) try self.canonicalItem();
+                        while (try moreItems(self.input, &self.index)) : (count += 1) try self.canonicalItem();
                     } else {
                         while (count < header.value) : (count += 1) try self.canonicalItem();
                     }
@@ -1408,7 +1354,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     } else {
                         try self.key_bytes.append(self.allocator, 0xfb);
                         var be: [8]u8 = undefined;
-                        std.mem.writeInt(u64, &be, keyFloatBits(header.ai, header.value), .big);
+                        std.mem.writeInt(u64, &be, keyFloatBits(header), .big);
                         try self.key_bytes.appendSlice(self.allocator, &be);
                     },
                     else => try self.appendHead(7, header.value),
@@ -1421,7 +1367,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             defer entries.deinit(self.allocator);
             const start = self.key_bytes.items.len;
             if (header.indefinite) {
-                while (try self.moreItems()) try self.canonicalEntry(&entries);
+                while (try moreItems(self.input, &self.index)) try self.canonicalEntry(&entries);
             } else {
                 var count: u64 = 0;
                 while (count < header.value) : (count += 1) try self.canonicalEntry(&entries);
@@ -1606,7 +1552,7 @@ pub fn kindAllowed(mask: u16, kind: anytype) bool {
     return (mask >> @backingInt(kind)) & 1 != 0;
 }
 
-/// The kind of a map key whose first head is `header`, which is not a tag.
+/// The kind of a map key whose first head, after any tag 55799, is `header`.
 pub fn keyKindOf(header: Header) MapKeyKind {
     return switch (header.major) {
         0 => .unsigned,
@@ -1615,6 +1561,7 @@ pub fn keyKindOf(header: Header) MapKeyKind {
         3 => .text,
         4 => .array,
         5 => .map,
+        6 => .tagged,
         else => switch (header.ai) {
             25, 26, 27 => .float,
             else => .simple,
@@ -1622,15 +1569,11 @@ pub fn keyKindOf(header: Header) MapKeyKind {
     };
 }
 
-/// The kind of the map key at `start`, which begins with a tag: the kind of the item after any run of tag 55799,
-/// or `.tagged` when the key carries another tag.
-fn keyKindAt(input: []const u8, start: usize) !MapKeyKind {
-    var cursor = start;
-    while (true) {
-        const header = try parseHeader(input, &cursor);
-        if (header.major != 6) return keyKindOf(header);
-        if (header.value != self_described_tag) return .tagged;
-    }
+/// The head at `cursor` after any run of tag 55799, with `cursor` moved past it.
+fn parseKeyHead(input: []const u8, cursor: *usize) !Header {
+    var header = try parseHeader(input, cursor);
+    while (header.major == 6 and header.value == self_described_tag) header = try parseHeader(input, cursor);
+    return header;
 }
 
 /// Whether a read with `cfg` accepts the tag `header`: a tag number that `allowed_tags` lists, or any when it has none.
@@ -1667,27 +1610,23 @@ pub fn checkSimpleHeader(mask: u16, header: Header) !void {
     if (!kindAllowed(mask, kind)) return error.UnexpectedToken;
 }
 
-fn keyFloatBits(ai: u8, value: u64) u64 {
-    const sig_bits: u6 = switch (ai) {
+fn keyFloatBits(header: Header) u64 {
+    const sig_bits: u6 = switch (header.ai) {
         25 => 10,
         26 => 23,
         else => 52,
     };
-    const exp_bits: u6 = switch (ai) {
+    const exp_bits: u6 = switch (header.ai) {
         25 => 5,
         26 => 8,
         else => 11,
     };
-    const significand = value & ((@as(u64, 1) << sig_bits) - 1);
-    const exponent = (value >> sig_bits) & ((@as(u64, 1) << exp_bits) - 1);
+    const significand = header.value & ((@as(u64, 1) << sig_bits) - 1);
+    const exponent = (header.value >> sig_bits) & ((@as(u64, 1) << exp_bits) - 1);
     if (exponent == (@as(u64, 1) << exp_bits) - 1 and significand != 0) {
         return (@as(u64, 0x7ff) << 52) | (significand << (52 - sig_bits));
     }
-    const wide: f64 = switch (ai) {
-        25 => @floatCast(@as(f16, @bitCast(@as(u16, @intCast(value))))),
-        26 => @floatCast(@as(f32, @bitCast(@as(u32, @intCast(value))))),
-        else => @bitCast(value),
-    };
+    const wide = floatValue(header);
     return if (wide == 0) 0 else @bitCast(wide);
 }
 
@@ -1728,12 +1667,7 @@ fn skipTrusted(input: []const u8, index: *usize, depth: usize) !void {
         0, 1, 7 => {},
         2, 3 => {
             if (header.indefinite) {
-                while (true) {
-                    if (index.* >= input.len) return error.UnexpectedEndOfInput;
-                    if (input[index.*] == 0xff) {
-                        index.* += 1;
-                        break;
-                    }
+                while (try moreItems(input, index)) {
                     const chunk = try parseHeader(input, index);
                     if (chunk.value > input.len - index.*) return error.UnexpectedEndOfInput;
                     index.* += @intCast(chunk.value);
@@ -1746,12 +1680,7 @@ fn skipTrusted(input: []const u8, index: *usize, depth: usize) !void {
         else => {
             const per: u64 = if (header.major == 5) 2 else 1;
             if (header.indefinite) {
-                while (true) {
-                    if (index.* >= input.len) return error.UnexpectedEndOfInput;
-                    if (input[index.*] == 0xff) {
-                        index.* += 1;
-                        break;
-                    }
+                while (try moreItems(input, index)) {
                     var step: u64 = 0;
                     while (step < per) : (step += 1) try skipTrusted(input, index, depth + 1);
                 }
@@ -1801,20 +1730,14 @@ fn checkItem(input: []const u8, index: *usize, depth: usize, deterministic: bool
         header = try parseHeader(input, index);
     }
     if (deterministic) {
-        if (header.indefinite or !isShortestHead(header)) return error.NonDeterministicEncoding;
-        if (header.major == 7 and !isPreferredFloat(header)) return error.NonDeterministicEncoding;
-        if (header.major == 7 and header.ai >= 25 and header.ai <= 27 and floatValue(header) == 0) zero.* = true;
+        try checkDeterministicHead(header);
+        if (isFloatZero(header)) zero.* = true;
     }
     if (refuse_zero and isNegativeZero(header)) return error.NegativeZero;
     switch (header.major) {
         0, 1, 7 => {},
         2, 3 => if (header.indefinite) {
-            while (true) {
-                if (index.* >= input.len) return error.UnexpectedEndOfInput;
-                if (input[index.*] == 0xff) {
-                    index.* += 1;
-                    break;
-                }
+            while (try moreItems(input, index)) {
                 const chunk = try parseHeader(input, index);
                 if (chunk.major != header.major or chunk.indefinite) return error.InvalidStringChunk;
                 try checkString(input, index, chunk, check != .read_trusted);
@@ -1824,12 +1747,7 @@ fn checkItem(input: []const u8, index: *usize, depth: usize, deterministic: bool
             if (depth >= max_nesting) return error.CborNestingTooDeep;
             const per: u64 = if (header.major == 5) 2 else 1;
             if (header.indefinite) {
-                while (true) {
-                    if (index.* >= input.len) return error.UnexpectedEndOfInput;
-                    if (input[index.*] == 0xff) {
-                        index.* += 1;
-                        break;
-                    }
+                while (try moreItems(input, index)) {
                     var step: u64 = 0;
                     while (step < per) : (step += 1) try checkItem(input, index, depth + 1, deterministic, refuse_zero, zero, check);
                 }
@@ -1844,11 +1762,7 @@ fn checkItem(input: []const u8, index: *usize, depth: usize, deterministic: bool
                     if (per == 2) {
                         if (deterministic) {
                             const key = input[key_start..index.*];
-                            if (order.end != 0) {
-                                const before = input[order.start..order.end];
-                                if (check != .write and std.mem.eql(u8, before, key)) return error.DuplicateField;
-                                if (!std.mem.lessThan(u8, before, key)) return error.NonDeterministicEncoding;
-                            }
+                            if (order.end != 0) try requireAscending(input[order.start..order.end], key, check != .write);
                             order.start = key_start;
                             order.end = index.*;
                             if (key_zero) try noteZeroKey(&order, key);
@@ -2070,7 +1984,7 @@ const CanonicalWriter = struct {
                 4, 5 => return error.UnexpectedType,
                 6 => return error.UnexpectedTag,
                 // 0.0 and -0.0 are one key (RFC 8949 section 5.6.1) and are written differently, so not always neighbours.
-                7 => if (key_head.ai >= 25 and key_head.ai <= 27 and floatValue(key_head) == 0) {
+                7 => if (isFloatZero(key_head)) {
                     signs |= if (std.math.signbit(floatValue(key_head))) 2 else 1;
                     if (signs == 3) return error.DuplicateField;
                 },
@@ -2614,11 +2528,7 @@ pub const Encoder = struct {
     fn acceptKey(self: *Encoder, frame: *Frame, len: usize) !void {
         const start = frame.keys + frame.prev_len;
         const key = self.key_buf[start..][0..len];
-        if (frame.prev_len != 0) {
-            const before = self.key_buf[frame.keys..][0..frame.prev_len];
-            if (std.mem.eql(u8, before, key)) return error.DuplicateField;
-            if (!std.mem.lessThan(u8, before, key)) return error.NonDeterministicEncoding;
-        }
+        if (frame.prev_len != 0) try requireAscending(self.key_buf[frame.keys..][0..frame.prev_len], key, true);
         try self.writer.writeAll(key);
         std.mem.copyForwards(u8, self.key_buf[frame.keys..][0..len], key);
         frame.prev_len = len;
@@ -2964,7 +2874,7 @@ pub fn parseSliceAliasedWith(
     return value;
 }
 
-fn headerKind(header: Header) !ValueKind {
+pub fn headerKind(header: Header) !ValueKind {
     return switch (header.major) {
         0, 1 => .number,
         2 => .bytes,
@@ -3173,7 +3083,7 @@ fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
     return (ReadConfig{}).max_input_bytes;
 }
 
-fn readOption(cfg: anytype, comptime name: []const u8, default: anytype) @TypeOf(default) {
+pub fn readOption(cfg: anytype, comptime name: []const u8, default: anytype) @TypeOf(default) {
     if (comptime meta.hasField(@TypeOf(cfg), name)) return @field(cfg, name);
     return default;
 }
@@ -3225,9 +3135,42 @@ pub fn isPreferredFloat(header: Header) bool {
     }
 }
 
-fn effectiveBorrowStrings(cfg: anytype) bool {
-    if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
-    return false;
+/// Refuses what the deterministic encoding does not allow in a head that is not a tag: an indefinite length, a head longer
+/// than its value needs, and a float that is not in its preferred form. One check for every reader of CBOR.
+pub fn checkDeterministicHead(header: Header) !void {
+    if (header.indefinite or !isShortestHead(header)) return error.NonDeterministicEncoding;
+    if (header.major == 7 and !isPreferredFloat(header)) return error.NonDeterministicEncoding;
+}
+
+/// Whether a head is a float of any width that is a zero, of either sign.
+fn isFloatZero(header: Header) bool {
+    return header.major == 7 and header.ai >= 25 and header.ai <= 27 and floatValue(header) == 0;
+}
+
+/// The number a head holds: an integer, or a float of any width widened to a double.
+pub fn headerNumber(header: Header) !Number {
+    return switch (header.major) {
+        0 => .{ .integer = @as(i128, @intCast(header.value)) },
+        1 => .{ .integer = -@as(i128, @intCast(header.value)) - 1 },
+        7 => switch (header.ai) {
+            25, 26, 27 => .{ .float = floatValue(header) },
+            else => error.UnexpectedType,
+        },
+        else => error.UnexpectedType,
+    };
+}
+
+/// Refuses a map key that does not sort strictly after `before`, the key ahead of it (RFC 8949 §4.2.1): a repeat is
+/// `error.DuplicateField` when `report_repeat`, else `error.NonDeterministicEncoding` like any other misorder.
+fn requireAscending(before: []const u8, key: []const u8, report_repeat: bool) !void {
+    if (report_repeat and std.mem.eql(u8, before, key)) return error.DuplicateField;
+    if (!std.mem.lessThan(u8, before, key)) return error.NonDeterministicEncoding;
+}
+
+/// Refuses a map key whose kind `mask`, built by `allowedKinds` from `allowed_key_kinds`, does not list
+/// (`error.UnexpectedType`). `header` is the key's first head after any tag 55799. One check for every reader of CBOR.
+pub fn checkKeyKindHeader(mask: u16, header: Header) !void {
+    if (!kindAllowed(mask, keyKindOf(header))) return error.UnexpectedType;
 }
 
 test "serialize and parse struct to cbor" {

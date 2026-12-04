@@ -28,11 +28,6 @@ pub const NeedMore = error{NeedMore};
 /// The most bytes of a head: the initial byte and eight of length or value.
 const head_max = 9;
 
-fn optionOf(cfg: anytype, comptime name: []const u8, default: anytype) @TypeOf(default) {
-    if (comptime meta.hasField(@TypeOf(cfg), name)) return @field(cfg, name);
-    return default;
-}
-
 /// The bytes of a head the initial byte `initial` says it has.
 fn headRoom(initial: u8) usize {
     return 1 + @as(usize, switch (initial & 0x1f) {
@@ -73,6 +68,11 @@ pub fn RawScan(comptime depth: usize) type {
                 self.buf = try self.allocator.realloc(self.buf, grown);
             }
             return self.buf[self.filled..][0..n];
+        }
+
+        /// Whether the next head is a key: the innermost open container is a map with an even count left.
+        fn atKey(self: *const Self) bool {
+            return self.open > 0 and self.maps[self.open - 1] and self.remaining[self.open - 1] % 2 == 0;
         }
 
         /// The item's bytes, in an allocation of exactly their length.
@@ -124,19 +124,19 @@ pub fn Reader(comptime Config: type) type {
         }
 
         pub fn maxDepth(self: *const Self) usize {
-            return optionOf(self.cfg, "max_depth", cbor.max_nesting);
+            return cbor.readOption(self.cfg, "max_depth", cbor.max_nesting);
         }
 
         pub fn maxItems(self: *const Self) usize {
-            return optionOf(self.cfg, "max_items", std.math.maxInt(usize));
+            return cbor.readOption(self.cfg, "max_items", std.math.maxInt(usize));
         }
 
         pub fn maxStringLen(self: *const Self) usize {
-            return optionOf(self.cfg, "max_string_len", std.math.maxInt(usize));
+            return cbor.readOption(self.cfg, "max_string_len", std.math.maxInt(usize));
         }
 
         pub fn maxInputBytes(self: *const Self) usize {
-            return optionOf(self.cfg, "max_input_bytes", (cbor.ReadConfig{}).max_input_bytes);
+            return cbor.readOption(self.cfg, "max_input_bytes", (cbor.ReadConfig{}).max_input_bytes);
         }
 
         /// The bytes the stream may still hold: what `max_input_bytes` allows past the bytes taken.
@@ -145,7 +145,7 @@ pub fn Reader(comptime Config: type) type {
         }
 
         pub fn trustedText(self: *const Self) bool {
-            return optionOf(self.cfg, "trusted_text", false);
+            return cbor.readOption(self.cfg, "trusted_text", false);
         }
 
         pub fn keysAscend(_: *const Self) bool {
@@ -189,16 +189,14 @@ pub fn Reader(comptime Config: type) type {
                 self.index = self.chunk.len;
                 return error.NeedMore;
             }
-            var cursor: usize = 0;
-            if (self.pending_len == 0) {
-                const header = try cbor.parseHeader(rest[0..need], &cursor);
-                return .{ .header = header, .len = need };
-            }
             var joined: [head_max]u8 = undefined;
-            @memcpy(joined[0..self.pending_len], self.pending[0..self.pending_len]);
-            @memcpy(joined[self.pending_len..need], rest[0 .. need - self.pending_len]);
-            const header = try cbor.parseHeader(joined[0..need], &cursor);
-            return .{ .header = header, .len = need };
+            const bytes = if (self.pending_len == 0) rest[0..need] else blk: {
+                @memcpy(joined[0..self.pending_len], self.pending[0..self.pending_len]);
+                @memcpy(joined[self.pending_len..need], rest[0 .. need - self.pending_len]);
+                break :blk joined[0..need];
+            };
+            var cursor: usize = 0;
+            return .{ .header = try cbor.parseHeader(bytes, &cursor), .len = need };
         }
 
         /// Takes the head `peekHead` found: counts it against `max_items` and refuses what the deterministic
@@ -223,8 +221,7 @@ pub fn Reader(comptime Config: type) type {
         fn refuseHead(self: *const Self, header: Header, items: usize) !void {
             if (items > self.maxItems()) return error.TooManyItems;
             if (header.major == 6) return error.UnexpectedTag;
-            if (header.indefinite or !cbor.isShortestHead(header)) return error.NonDeterministicEncoding;
-            if (header.major == 7 and !cbor.isPreferredFloat(header)) return error.NonDeterministicEncoding;
+            try cbor.checkDeterministicHead(header);
         }
 
         fn takeHead(self: *Self) !Header {
@@ -234,20 +231,8 @@ pub fn Reader(comptime Config: type) type {
         /// The kind of the item in front, which is not taken. A tag is `error.UnexpectedTag`: a strict read has none.
         pub fn peekKind(self: *Self) !ValueKind {
             const header = (try self.peekHead()).header;
-            return switch (header.major) {
-                0, 1 => .number,
-                2 => .bytes,
-                3 => .string,
-                4 => .array,
-                5 => .object,
-                6 => error.UnexpectedTag,
-                else => switch (header.ai) {
-                    20, 21 => .bool,
-                    22 => .null,
-                    25, 26, 27 => .number,
-                    else => error.UnexpectedToken,
-                },
-            };
+            if (header.major == 6) return error.UnexpectedTag;
+            return cbor.headerKind(header);
         }
 
         /// Takes a null, after `peekKind` said that is what is in front.
@@ -269,17 +254,7 @@ pub fn Reader(comptime Config: type) type {
         pub fn readNumber(self: *Self) !Number {
             const header = try self.takeHead();
             try self.checkFloat(header);
-            return switch (header.major) {
-                0 => .{ .integer = @as(i128, @intCast(header.value)) },
-                1 => .{ .integer = -@as(i128, @intCast(header.value)) - 1 },
-                7 => switch (header.ai) {
-                    25 => .{ .float = @as(f64, @floatCast(@as(f16, @bitCast(@as(u16, @intCast(header.value)))))) },
-                    26 => .{ .float = @as(f64, @floatCast(@as(f32, @bitCast(@as(u32, @intCast(header.value)))))) },
-                    27 => .{ .float = @as(f64, @bitCast(header.value)) },
-                    else => error.UnexpectedType,
-                },
-                else => error.UnexpectedType,
-            };
+            return cbor.headerNumber(header);
         }
 
         /// Refuses what the config says to in a float, as the whole-input reader does.
@@ -292,19 +267,13 @@ pub fn Reader(comptime Config: type) type {
             if (restricts_simple) try cbor.checkSimpleHeader(self.simple_kinds, header);
         }
 
-        /// Refuses a map key whose kind `allowed_key_kinds` does not list (`error.UnexpectedType`), as the whole-input
-        /// reader does. `header` is not a tag: a strict read has none.
-        fn checkKeyHeader(self: *const Self, header: Header) !void {
-            if (restricts_keys and !cbor.kindAllowed(self.key_kinds, cbor.keyKindOf(header))) return error.UnexpectedType;
-        }
-
         /// Checks the key in front, which is not taken, before the typed read takes it: the checks of its head
         /// (`refuseHead`, as taking it would make) and then its kind, in the order of the whole-input reader.
         pub fn checkKey(self: *Self) !void {
             if (!restricts_keys) return;
             const header = (try self.peekHead()).header;
             try self.refuseHead(header, self.items + 1);
-            try self.checkKeyHeader(header);
+            try cbor.checkKeyKindHeader(self.key_kinds, header);
         }
 
         /// `count` items of at least `per` bytes each cannot fit in what the stream may still hold, nor in what
@@ -403,7 +372,7 @@ pub fn Reader(comptime Config: type) type {
                 const header = try self.commitHead(peeked);
                 @memcpy(out, self.head_bytes[0..self.head_len]);
                 scan.filled += self.head_len;
-                if (restricts_keys and scan.open > 0 and scan.maps[scan.open - 1] and scan.remaining[scan.open - 1] % 2 == 0) try self.checkKeyHeader(header);
+                if (restricts_keys and scan.atKey()) try cbor.checkKeyKindHeader(self.key_kinds, header);
                 switch (header.major) {
                     0, 1 => {},
                     7 => {

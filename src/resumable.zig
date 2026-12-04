@@ -170,7 +170,7 @@ fn mostFrames(comptime T: type, comptime cfg: anytype, comptime path: []const ty
                     break :blk @max(wrapFrames(T.Value), mostFrames(T.Value, cfg, inner));
                 }
                 for (info.field_names, info.field_types) |name, FieldType| {
-                    const nested = @typeInfo(FieldType) == .optional and @typeInfo(@typeInfo(FieldType).optional.child) == .optional;
+                    const nested = typed.isNestedOptional(FieldType);
                     const absent = @typeInfo(FieldType) == .optional and meta.effectiveOptionalPolicy(T, name, cfg) == .absent;
                     const own: usize = if (nested or absent) 1 else 0;
                     most = @max(most, @max(own + wrapFrames(FieldType), mostFrames(FieldType, cfg, inner)));
@@ -279,20 +279,18 @@ fn checkRenderable(stored: []const u8, comptime text_bytes: bool) !void {
             2, 3 => {
                 if (text_bytes and header.major == 2 and !bulk.validUtf8(stored[at..][0..@intCast(header.value)])) return error.InvalidUtf8;
                 at += @intCast(header.value);
-                itemRead(left[0..depth], map[0..depth], key[0..depth]);
             },
             4, 5 => {
                 left[depth] = header.value;
                 map[depth] = header.major == 5;
                 key[depth] = true;
                 depth += 1;
+                continue;
             },
-            7 => {
-                if (header.ai >= 25 and header.ai <= 27 and !std.math.isFinite(cbor.floatValue(header))) return error.NonFiniteFloat;
-                itemRead(left[0..depth], map[0..depth], key[0..depth]);
-            },
-            else => itemRead(left[0..depth], map[0..depth], key[0..depth]),
+            7 => if (header.ai >= 25 and header.ai <= 27 and !std.math.isFinite(cbor.floatValue(header))) return error.NonFiniteFloat,
+            else => {},
         }
+        itemRead(left[0..depth], map[0..depth], key[0..depth]);
     }
 }
 
