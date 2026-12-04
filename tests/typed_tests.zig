@@ -11001,3 +11001,34 @@ test "the pull reader takes a key behind tag 55799 as a repeat of the key withou
     // Different keys are read, tagged or not.
     try expectPullProfile(.{}, null, &.{ 0xa2, 0x61, 'a', 0x01, 0xd9, 0xd9, 0xf7, 0x61, 'b', 0x02 });
 }
+
+test "a Raw item with two faults: the resumable read reports its head, length or limit fault, the whole read the key-order or repeated-key fault before it" {
+    const raw = [_]u8{ 0xa1, 0x63, 'r', 'a', 'w' };
+    const strict_text = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
+    const strict_booleans = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.boolean} };
+    const strict_zero = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Keys out of order, then an integer key the list refuses (R1); keys out of order, then a null the list refuses (R2);
+    // keys out of order, then -0.0 (R3); a repeated key, then an integer key the list refuses (R4).
+    const r1 = raw ++ [_]u8{ 0xa3, 0x61, 'b', 0x00, 0x61, 'a', 0x00, 0x00, 0x00 };
+    const r2 = raw ++ [_]u8{ 0xa2, 0x61, 'b', 0x00, 0x61, 'a', 0xf6 };
+    const r3 = raw ++ [_]u8{ 0xa2, 0x61, 'b', 0x00, 0x61, 'a', 0xf9, 0x80, 0x00 };
+    const r4 = raw ++ [_]u8{ 0xa3, 0x61, 'a', 0x00, 0x61, 'a', 0x00, 0x00, 0x00 };
+    const wholes = [_]anyerror{
+        wholeOutcome(ProfileBoxed, .{}, strict_text, arena, &r1).err,
+        wholeOutcome(ProfileBoxed, .{}, strict_booleans, arena, &r2).err,
+        wholeOutcome(ProfileBoxed, .{}, strict_zero, arena, &r3).err,
+        wholeOutcome(ProfileBoxed, .{}, strict_text, arena, &r4).err,
+    };
+    try std.testing.expectEqual(error.NonDeterministicEncoding, wholes[0]);
+    try std.testing.expectEqual(error.NonDeterministicEncoding, wholes[1]);
+    try std.testing.expectEqual(error.NonDeterministicEncoding, wholes[2]);
+    try std.testing.expectEqual(error.DuplicateField, wholes[3]);
+    // The resumable read refuses all four too, at every cut, with the fault its scan meets first.
+    for (0..r1.len + 1) |cut| try std.testing.expectEqual(error.UnexpectedType, chunkedOutcome(ProfileBoxed, .{}, strict_text, arena, &r1, &.{cut}).err);
+    for (0..r2.len + 1) |cut| try std.testing.expectEqual(error.UnexpectedToken, chunkedOutcome(ProfileBoxed, .{}, strict_booleans, arena, &r2, &.{cut}).err);
+    for (0..r3.len + 1) |cut| try std.testing.expectEqual(error.NegativeZero, chunkedOutcome(ProfileBoxed, .{}, strict_zero, arena, &r3, &.{cut}).err);
+    for (0..r4.len + 1) |cut| try std.testing.expectEqual(error.UnexpectedType, chunkedOutcome(ProfileBoxed, .{}, strict_text, arena, &r4, &.{cut}).err);
+}
