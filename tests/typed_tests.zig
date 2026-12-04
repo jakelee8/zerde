@@ -10939,3 +10939,22 @@ test "a resumable read takes an undefined or unassigned simple key as a key of a
         try expectSameAtEveryCut(ProfileLabels, plain, input.items);
     }
 }
+
+test "a struct key that a profile option refuses is an unknown field to the resumable read, where the whole read reports the option's error" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const nulls = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.null_value} };
+    const text_or_map = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .text, .map } };
+    // A boolean key under a list without booleans; a map key whose own key (an integer) the list refuses.
+    const whole_a = wholeOutcome(ProfileText, .{}, nulls, arena, &.{ 0xa1, 0xf4, 0x01 });
+    try std.testing.expectEqual(error.UnexpectedToken, whole_a.err);
+    const whole_b = wholeOutcome(ProfileText, .{}, text_or_map, arena, &.{ 0xa1, 0xa1, 0x01, 0x01, 0x01 });
+    try std.testing.expectEqual(error.UnexpectedType, whole_b.err);
+    for (0..6) |cut| {
+        const a = chunkedOutcome(ProfileText, .{}, nulls, arena, &.{ 0xa1, 0xf4, 0x01 }, &.{@min(cut, 3)});
+        try std.testing.expectEqual(error.UnknownField, a.err);
+        const b = chunkedOutcome(ProfileText, .{}, text_or_map, arena, &.{ 0xa1, 0xa1, 0x01, 0x01, 0x01 }, &.{cut});
+        try std.testing.expectEqual(error.UnknownField, b.err);
+    }
+}
