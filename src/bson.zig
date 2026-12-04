@@ -449,27 +449,27 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
             _ = allocator;
             if (!try self.startKey()) return null;
-            const tag = try self.readTag();
-            const key = try self.readCString();
-            self.pending_type = tag;
-            return .{
-                .bytes = key,
-                .allocated = false,
-            };
+            return .{ .bytes = try self.readKey(), .allocated = false };
         }
 
         /// The next key of a struct's document, matched to one of `T`'s fields; one that names no field is `.unknown`.
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !typed.ObjectFieldLookup {
             if (!try self.startKey()) return .end;
-            const tag = try self.readTag();
-            const key = try self.readCString();
-            self.pending_type = tag;
+            const key = try self.readKey();
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
             if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
                 try self.repeats.add(self.allocator, key);
             }
             return .unknown;
+        }
+
+        /// Reads the type byte and the key of the next element, and keeps the type for its value.
+        fn readKey(self: *Self) ![]const u8 {
+            const tag = try self.readTag();
+            const key = try self.readCString();
+            self.pending_type = tag;
+            return key;
         }
 
         /// Whether the document being read has another element: false at its terminator, with the document closed.
@@ -489,7 +489,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub fn skipValue(self: *Self, allocator: Allocator) !void {
             _ = allocator;
             const tag = self.takePendingType() orelse return error.InvalidBsonState;
-            try self.skipPayload(tag, self.stack_len);
+            try self.skipElement(@intFromEnum(tag), self.stack_len);
         }
 
         fn takePendingType(self: *Self) ?BsonType {
@@ -584,11 +584,6 @@ pub fn BsonDeserializer(comptime Config: type) type {
             }
             self.index += @sizeOf(T);
             return value;
-        }
-
-        /// Steps over the payload of a member the typed walk did not read, with `depth` containers open around it.
-        fn skipPayload(self: *Self, tag: BsonType, depth: usize) !void {
-            try self.skipElement(@intFromEnum(tag), depth);
         }
 
         /// Steps over the payload of an element of type `tag`, any BSON type, with `depth` containers open around it. A

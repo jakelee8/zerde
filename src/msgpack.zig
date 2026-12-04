@@ -435,27 +435,12 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
 
         /// The next key of a `SortedMap`, not recorded: the sorted map checks its own keys.
         pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
-            const frame = self.current();
-            if (frame.kind != .object) return error.InvalidMsgpackState;
-            if (frame.remaining == 0) {
-                try self.repeats.close(frame.keys);
-                _ = self.pop();
-                return null;
-            }
-            frame.remaining -= 1;
+            if (!try self.startKey()) return null;
             return try self.readString(allocator);
         }
 
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !ObjectFieldLookup {
-            const frame = self.current();
-            if (frame.kind != .object) return error.InvalidMsgpackState;
-            if (frame.remaining == 0) {
-                try self.repeats.close(frame.keys);
-                _ = self.pop();
-                return .end;
-            }
-
-            frame.remaining -= 1;
+            if (!try self.startKey()) return .end;
             const key = try self.readBorrowedString();
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
@@ -463,6 +448,19 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 try self.repeats.add(self.allocator, .{ .bytes = key, .text = true });
             }
             return .unknown;
+        }
+
+        /// Whether the map being read has another key: false when its keys are used up, with the map closed.
+        fn startKey(self: *Self) !bool {
+            const frame = self.current();
+            if (frame.kind != .object) return error.InvalidMsgpackState;
+            if (frame.remaining == 0) {
+                try self.repeats.close(frame.keys);
+                _ = self.pop();
+                return false;
+            }
+            frame.remaining -= 1;
+            return true;
         }
 
         pub fn skipValue(self: *Self, allocator: Allocator) !void {
@@ -917,7 +915,6 @@ fn castIntValue(comptime T: type, raw: i128) !T {
         else => error.UnsupportedType,
     };
 }
-
 
 fn encodeFieldName(comptime name: []const u8) [fieldNameEncodedLen(name)]u8 {
     var buffer: [fieldNameEncodedLen(name)]u8 = undefined;

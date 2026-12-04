@@ -196,6 +196,12 @@ pub fn spanOf(base: usize, bytes: []const u8) Error!Span {
     return .{ .offset = @intCast(offset), .len = @intCast(bytes.len) };
 }
 
+/// The span of the wire items of a list: it counts elements, not bytes.
+fn listSpan(base: usize, items: anytype) Error!Span {
+    const bytes = try spanOf(base, std.mem.sliceAsBytes(items));
+    return .{ .offset = bytes.offset, .len = @intCast(items.len) };
+}
+
 /// The ranges of memory a span may point into, and what its offsets are relative to.
 pub const Memory = struct {
     base: usize,
@@ -255,15 +261,10 @@ pub fn toWire(comptime T: type, allocator: Allocator, base: usize, value: T) (Al
         .list => blk: {
             const Elem = @typeInfo(T).pointer.child;
             // The typed array of a scalar already has the wire layout: point at it.
-            if (comptime isScalarList(Elem)) {
-                const bytes = try spanOf(base, std.mem.sliceAsBytes(value));
-                break :blk .{ .offset = bytes.offset, .len = @intCast(value.len) };
-            }
+            if (comptime isScalarList(Elem)) break :blk try listSpan(base, value);
             const items = try allocator.alloc(Wire(Elem), value.len);
             for (value, items) |item, *slot| slot.* = try toWire(Elem, allocator, base, item);
-            // The span of a list counts elements, not bytes.
-            const bytes = try spanOf(base, std.mem.sliceAsBytes(items));
-            break :blk .{ .offset = bytes.offset, .len = @intCast(value.len) };
+            break :blk try listSpan(base, items);
         },
         .array => blk: {
             var out: Wire(T) = undefined;
@@ -377,8 +378,7 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
         },
         .int, .float, .byte_array => wire,
         .text => try memory.bytesOf(wire),
-        .byte_string => .{ .bytes = try memory.bytesOf(wire) },
-        .raw => .{ .bytes = try memory.bytesOf(wire) },
+        .byte_string, .raw => .{ .bytes = try memory.bytesOf(wire) },
         .list => blk: {
             try enter(limited, counts);
             defer leave(limited, counts);
@@ -565,8 +565,7 @@ pub const WireSink = struct {
 
     /// The span of a list counts elements, not bytes.
     pub fn list(self: WireSink, comptime T: type, items: []Wire(@typeInfo(T).pointer.child)) !Span {
-        const bytes = try spanOf(self.base, std.mem.sliceAsBytes(items));
-        return .{ .offset = bytes.offset, .len = @intCast(items.len) };
+        return listSpan(self.base, items);
     }
 
     /// Makes `dest` the present optional and gives its value to read into; with `init` false it is present already.
@@ -792,9 +791,8 @@ fn tighter(a: ?u64, b: ?u64) ?u64 {
 }
 
 /// What a field's own `max_len` and the config's limit allow, or null for no bound.
-fn fieldLimit(max_len: usize, limit: ?u64) ?u64 {
-    const own: ?u64 = if (max_len == (meta.Bounds{}).max_len) null else max_len;
-    return tighter(own, limit);
+fn fieldLimit(comptime bounds: meta.Bounds, limit: ?u64) ?u64 {
+    return tighter(ownBound(bounds), limit);
 }
 
 /// A resource a decode takes: `fixed` bytes (or instances) that do not depend on how many items the
@@ -843,14 +841,10 @@ const Cost = struct {
     list_align: u64 = 0,
 
     fn plus(a: Cost, b: Cost) Cost {
-        return .{
-            .lists = a.lists.plus(b.lists),
-            .text = a.text.plus(b.text),
-            .scratch = @max(a.scratch, b.scratch),
-            .validate = @max(a.validate, b.validate),
-            .list_size = @max(a.list_size, b.list_size),
-            .list_align = @max(a.list_align, b.list_align),
-        };
+        var out = a.most(b);
+        out.lists = a.lists.plus(b.lists);
+        out.text = a.text.plus(b.text);
+        return out;
     }
 
     fn times(a: Cost, n: u64) Cost {
@@ -1218,17 +1212,13 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
     if (depth > limits.max_depth) return .{};
     return switch (comptime reflect.kindOf(T)) {
         .bool, .int, .float, .byte_array, .@"enum", .@"packed", .hook, .none => .{},
-        .text => blk: {
+        .text, .byte_string => blk: {
             // A strict read has only definite strings, which it never rewrites: they are spans of the input.
             if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};
-            // A string with an escape or in chunks is measured first and written once, exactly sized.
-            const n: u64 = bound(@typeName(T), fieldLimit(bounds.max_len, limits.max_string_len), "a string");
-            break :blk .{ .text = .{ .fixed = n } };
-        },
-        .byte_string => blk: {
-            if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};
-            // The bytes only: base64 is decoded from the input, or from the unescaped text a chunk at a time.
-            const n: u64 = bound(@typeName(T), fieldLimit(bounds.max_len, limits.max_string_len), "a byte string");
+            // A string with an escape or in chunks is measured first and written once, exactly sized. A byte string is
+            // its bytes only: base64 is decoded from the input, or from the unescaped text a chunk at a time.
+            const what = comptime if (reflect.kindOf(T) == .text) "a string" else "a byte string";
+            const n: u64 = bound(@typeName(T), fieldLimit(bounds, limits.max_string_len), what);
             break :blk .{ .text = .{ .fixed = n } };
         },
         .raw => blk: {
@@ -1239,11 +1229,11 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             if (limits.strict) {
                 // A resumable read copies it, whole, into the output.
                 if (!limits.copy) break :blk .{ .validate = validate };
-                break :blk .{ .text = .{ .fixed = bound(@typeName(T), fieldLimit(bounds.max_len, limits.max_string_len), "a raw item") }, .validate = validate };
+                break :blk .{ .text = .{ .fixed = bound(@typeName(T), fieldLimit(bounds, limits.max_string_len), "a raw item") }, .validate = validate };
             }
             // Checking a raw item records its map keys (`cbor.itemScratch`), and JSON records each member's name and decodes the
             // strings it checks into the reader's memory (`json.itemScratch`); the bound is for either format.
-            const n: u64 = bound(@typeName(T), fieldLimit(bounds.max_len, limits.max_string_len), "a raw item");
+            const n: u64 = bound(@typeName(T), fieldLimit(bounds, limits.max_string_len), "a raw item");
             // The item is itself a container, below the `depth` that hold it.
             const levels = @min(limits.max_depth -| (depth + 1), n / 4 + 1);
             break :blk .{ .scratch = @max(cbor.itemScratch(n, levels), json.itemScratch(n)), .validate = validate };
