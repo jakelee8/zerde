@@ -8,7 +8,7 @@
 //! caller feeds the next chunk and makes the same call again.
 //!
 //! What it holds is fixed: the head buffer, the limits and three counters, and a `RawScan` of at most `max_depth`
-//! words while a `Raw` item is read. A chunk is never copied whole: the bytes of a string or a `Raw` go where the
+//! counts and map flags while a `Raw` item is read. A chunk is never copied whole: the bytes of a string or a `Raw` go where the
 //! caller says, once.
 
 const std = @import("std");

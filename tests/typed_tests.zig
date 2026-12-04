@@ -10462,6 +10462,11 @@ test "allowed_tags only narrows: a listed tag is read where a tag is read withou
     try expectProfile(ProfileText, described, null, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
     try expectProfile(Probe, described, null, &.{ 0xa1, 0x61, 'x', 0xd9, 0xd9, 0xf7, 0x00 });
     try expectProfile(Probe, described, error.UnexpectedTag, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 });
+    // A union key and a `SortedMap` key read through 55799 only, so tag 1 is refused there though the list has it.
+    try expectProfile(ProfileUnion, one, error.UnexpectedTag, &.{ 0xa1, 0xc1, 0x61, 'a', 0x01 });
+    try expectProfile(ProfileLabels, one, error.UnexpectedTag, &.{ 0xa1, 0xc1, 0x61, 'a', 0x01 });
+    // A struct key that is no field is skipped, so there tag 1 is read; with unknown fields denied it is an unknown field.
+    try expectProfile(ProfileBoxed, one, error.UnknownField, &.{ 0xa1, 0xc1, 0x61, 'a', 0x01 });
     // A strict read refuses every tag whatever the list says.
     const strict_one = .{ .mode = zerde.cbor.Mode.strict, .allowed_tags = &.{ 1, 55799 } };
     try expectProfile(Probe, strict_one, error.UnexpectedTag, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 });

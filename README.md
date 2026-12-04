@@ -456,7 +456,7 @@ const profile: zerde.cbor.ReadConfig = .{
 
 The options follow these rules:
 
-- **They only narrow.** Each refuses input that the position accepts by default, and none makes a position accept more. A typed field refuses every tag except 55799 in lenient mode, so `allowed_tags = &.{1}` admits tag 1 only in a `Raw` item, a skipped value or a map key, and a typed field still refuses it. A strict read refuses every tag whatever the list says. A lenient read without `allowed_tags` still reads through tag 55799 and drops it.
+- **They only narrow.** Each refuses input that the position accepts by default, and none makes a position accept more. A typed field refuses every tag except 55799 in lenient mode, so `allowed_tags = &.{1}` admits tag 1 only in a `Raw` item, a skipped value, or a key that is skipped (an unknown key of a struct, a key of a skipped map). A typed field, and a union or `SortedMap` key, still refuse it. A strict read refuses every tag whatever the list says. A lenient read without `allowed_tags` still reads through tag 55799 and drops it.
 - **They apply in every position:** a typed field, a skipped value, a map key (of a struct, a union, a `SortedMap`, a dynamic `Value` and a skipped map alike), a `Raw` item, a `cbor.PullReader` and the resumable reads, in both modes.
 - **They apply to the input, whatever the schema.** With `allowed_key_kinds = &.{.text}`, an integer key is refused even where it matches a declared integer field.
 - **Tag 55799 on a key** is checked as a tag first, so with no tags allowed `d9d9f7 6161` as a key is `error.UnexpectedTag`. Without a tag restriction, a key's kind is the kind of the item after any 55799 tags, so that key is a text key. A key that carries any other tag is `.tagged`.
