@@ -736,6 +736,9 @@ test "a lenient struct read takes a key through tag 55799, as a union read does"
     const extras = try zerde.cbor.parseSlice(WithExtras, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x64, 'n', 'a', 'm', 'e', 0x61, 'n', 0xd9, 0xd9, 0xf7, 0x61, 'z', 0x02 });
     defer zerde.free(allocator, extras);
     try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'z', 0x02 }, extras.rest.bytes);
+    const extras_twice = try zerde.cbor.parseSlice(WithExtras, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x64, 'n', 'a', 'm', 'e', 0x61, 'n', 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0x61, 'z', 0x02 });
+    defer zerde.free(allocator, extras_twice);
+    try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'z', 0x02 }, extras_twice.rest.bytes);
     // A strict read refuses the tag.
     try expectStrict(Probe, error.UnexpectedTag, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
 }
