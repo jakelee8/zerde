@@ -54,7 +54,7 @@ pub fn encode(
 }
 
 /// The whole frame in `dst`: the skeleton with each referenced range of `memory` put in its place. A range outside
-/// `memory`, or misaligned for nothing (bytes have no alignment), is `error.OffsetOutOfRange`; `dst` short is `error.NoSpaceLeft`.
+/// `memory` is `error.OffsetOutOfRange`; `dst` short is `error.NoSpaceLeft`.
 pub fn assemble(dst: []u8, gathered: Gathered, memory: wire.Memory) ![]u8 {
     if (gathered.len() > dst.len) return error.NoSpaceLeft;
     var out: usize = 0;

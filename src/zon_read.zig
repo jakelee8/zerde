@@ -263,8 +263,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
             const ast = self.ast.?;
             const ast_node = node.getAstNode(&self.zoir.?);
             var fixed: std.Io.Writer = .fixed(buffer);
-            const fits = ZonGen.parseStrLit(&ast, ast_node, &fixed);
-            if (fits) |result| {
+            const parsed = ZonGen.parseStrLit(&ast, ast_node, &fixed);
+            if (parsed) |result| {
                 try self.checkLiteral(ast, ast_node, result);
                 return .{ .text = fixed.buffered() };
             } else |_| {

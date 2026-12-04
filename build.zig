@@ -185,196 +185,39 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const bin_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/bin_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const bin_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "bin", ".bin", "bin_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "bin_corpus_support", .module = bin_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, bin_corpus_generated_mod) catch @panic("OOM");
+    inline for (.{ "bin", "json", "toml", "yaml", "cbor", "msgpack", "bson", "zon" }) |format| {
+        const support_name = format ++ "_corpus_support";
+        const support_mod = b.createModule(.{
+            .root_source_file = b.path("tests/" ++ support_name ++ ".zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "corpus_support", .module = corpus_support_mod },
+                .{ .name = "zerde", .module = tests_root_mod },
+            },
+        });
+        const generated_mod = b.createModule(.{
+            .root_source_file = generateCorpusTests(b, format, "." ++ format, support_name),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = support_name, .module = support_mod },
+            },
+        });
+        test_modules.append(b.allocator, generated_mod) catch @panic("OOM");
+    }
 
-    const json_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/json_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const json_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "json", ".json", "json_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "json_corpus_support", .module = json_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, json_corpus_generated_mod) catch @panic("OOM");
-
-    const toml_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/toml_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const toml_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "toml", ".toml", "toml_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "toml_corpus_support", .module = toml_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, toml_corpus_generated_mod) catch @panic("OOM");
-
-    const yaml_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/yaml_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const yaml_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "yaml", ".yaml", "yaml_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "yaml_corpus_support", .module = yaml_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, yaml_corpus_generated_mod) catch @panic("OOM");
-
-    const cbor_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/cbor_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const cbor_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "cbor", ".cbor", "cbor_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "cbor_corpus_support", .module = cbor_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, cbor_corpus_generated_mod) catch @panic("OOM");
-
-    const msgpack_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/msgpack_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const msgpack_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "msgpack", ".msgpack", "msgpack_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "msgpack_corpus_support", .module = msgpack_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, msgpack_corpus_generated_mod) catch @panic("OOM");
-
-    const bson_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/bson_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const bson_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "bson", ".bson", "bson_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "bson_corpus_support", .module = bson_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, bson_corpus_generated_mod) catch @panic("OOM");
-
-    const zon_corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/zon_corpus_support.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "corpus_support", .module = corpus_support_mod },
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    const zon_corpus_generated_mod = b.createModule(.{
-        .root_source_file = generateCorpusTests(b, "zon", ".zon", "zon_corpus_support"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zon_corpus_support", .module = zon_corpus_support_mod },
-        },
-    });
-    test_modules.append(b.allocator, zon_corpus_generated_mod) catch @panic("OOM");
-
-    const invalid_tests_mod = b.createModule(.{
-        .root_source_file = b.path("tests/invalid_tests.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    test_modules.append(b.allocator, invalid_tests_mod) catch @panic("OOM");
-
-    const fuzz_tests_mod = b.createModule(.{
-        .root_source_file = b.path("tests/fuzz_tests.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    test_modules.append(b.allocator, fuzz_tests_mod) catch @panic("OOM");
-
-    const property_tests_mod = b.createModule(.{
-        .root_source_file = b.path("tests/property_tests.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    test_modules.append(b.allocator, property_tests_mod) catch @panic("OOM");
-
-    const typed_tests_mod = b.createModule(.{
-        .root_source_file = b.path("tests/typed_tests.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
-    });
-    test_modules.append(b.allocator, typed_tests_mod) catch @panic("OOM");
+    inline for (.{ "invalid_tests", "fuzz_tests", "property_tests", "typed_tests" }) |name| {
+        const test_mod = b.createModule(.{
+            .root_source_file = b.path("tests/" ++ name ++ ".zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zerde", .module = tests_root_mod },
+            },
+        });
+        test_modules.append(b.allocator, test_mod) catch @panic("OOM");
+    }
 
     const run_tests = b.addRunArtifact(tests);
 
@@ -505,78 +348,27 @@ pub fn build(b: *std.Build) void {
     const bench_build_step = b.step("bench-build", "Compile benchmark harness without running it");
     bench_build_step.dependOn(&bench_exe.step);
 
-    const run_bench_json = b.addRunArtifact(bench_exe);
-    run_bench_json.addArg("json");
-
-    const run_bench_bulk = b.addRunArtifact(bench_exe);
-    run_bench_bulk.addArg("bulk");
-
-    const run_bench_memory = b.addRunArtifact(bench_exe);
-    run_bench_memory.addArg("memory");
-
-    const run_bench_toml = b.addRunArtifact(bench_exe);
-    run_bench_toml.addArg("toml");
-
-    const run_bench_cbor = b.addRunArtifact(bench_exe);
-    run_bench_cbor.addArg("cbor");
-
-    const run_bench_bson = b.addRunArtifact(bench_exe);
-    run_bench_bson.addArg("bson");
-
-    const run_bench_bin = b.addRunArtifact(bench_exe);
-    run_bench_bin.addArg("bin");
-
-    const run_bench_msgpack = b.addRunArtifact(bench_exe);
-    run_bench_msgpack.addArg("msgpack");
-
-    const run_bench_yaml = b.addRunArtifact(bench_exe);
-    run_bench_yaml.addArg("yaml");
-
-    const run_bench_wire = b.addRunArtifact(bench_exe);
-    run_bench_wire.addArg("wire");
-
-    const run_bench_wasm = b.addRunArtifact(bench_exe);
-    run_bench_wasm.addArg("wasm");
-
-    const run_bench_zon = b.addRunArtifact(bench_exe);
-    run_bench_zon.addArg("zon");
-
     const bench_step = b.step("bench", "Run binary, JSON, TOML, ZON, CBOR, BSON, MessagePack, YAML, and WASM benchmarks");
     bench_step.dependOn(&run_bench.step);
 
-    const bench_json_step = b.step("bench-json", "Run JSON benchmark against std.json");
-    bench_json_step.dependOn(&run_bench_json.step);
-
-    const bench_bulk_step = b.step("bench-bulk", "Run the word-at-a-time string scans against the standard library");
-    bench_bulk_step.dependOn(&run_bench_bulk.step);
-
-    const bench_memory_step = b.step("bench-memory", "Run zerde allocation benchmark across formats");
-    bench_memory_step.dependOn(&run_bench_memory.step);
-
-    const bench_toml_step = b.step("bench-toml", "Run TOML benchmark against zig-toml");
-    bench_toml_step.dependOn(&run_bench_toml.step);
-
-    const bench_cbor_step = b.step("bench-cbor", "Run CBOR benchmark against zbor");
-    bench_cbor_step.dependOn(&run_bench_cbor.step);
-
-    const bench_bson_step = b.step("bench-bson", "Run BSON benchmark against zig-bson");
-    bench_bson_step.dependOn(&run_bench_bson.step);
-
-    const bench_bin_step = b.step("bench-bin", "Run binary benchmark against bufzilla");
-    bench_bin_step.dependOn(&run_bench_bin.step);
-
-    const bench_msgpack_step = b.step("bench-msgpack", "Run MessagePack benchmark against msgpack.zig");
-    bench_msgpack_step.dependOn(&run_bench_msgpack.step);
-
-    const bench_yaml_step = b.step("bench-yaml", "Run YAML benchmark against zig-yaml");
-    bench_yaml_step.dependOn(&run_bench_yaml.step);
-
-    const bench_zon_step = b.step("bench-zon", "Run ZON benchmark against std.zon");
-    bench_zon_step.dependOn(&run_bench_zon.step);
-
-    const bench_wire_step = b.step("bench-wire", "Run the wire decode benchmark on the repository's own source");
-    bench_wire_step.dependOn(&run_bench_wire.step);
-
-    const bench_wasm_step = b.step("bench-wasm", "Run WASM helper benchmark against the direct binary path");
-    bench_wasm_step.dependOn(&run_bench_wasm.step);
+    // One step per scenario: `zig build bench-<name>` runs the harness with `<name>` as its argument.
+    inline for (.{
+        .{ "json", "Run JSON benchmark against std.json" },
+        .{ "bulk", "Run the word-at-a-time string scans against the standard library" },
+        .{ "memory", "Run zerde allocation benchmark across formats" },
+        .{ "toml", "Run TOML benchmark against zig-toml" },
+        .{ "cbor", "Run CBOR benchmark against zbor" },
+        .{ "bson", "Run BSON benchmark against zig-bson" },
+        .{ "bin", "Run binary benchmark against bufzilla" },
+        .{ "msgpack", "Run MessagePack benchmark against msgpack.zig" },
+        .{ "yaml", "Run YAML benchmark against zig-yaml" },
+        .{ "zon", "Run ZON benchmark against std.zon" },
+        .{ "wire", "Run the wire decode benchmark on the repository's own source" },
+        .{ "wasm", "Run WASM helper benchmark against the direct binary path" },
+    }) |scenario| {
+        const run_scenario = b.addRunArtifact(bench_exe);
+        run_scenario.addArg(scenario[0]);
+        const scenario_step = b.step("bench-" ++ scenario[0], scenario[1]);
+        scenario_step.dependOn(&run_scenario.step);
+    }
 }
