@@ -408,6 +408,8 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/stream_check_depth.zig", "and this one's struct holds some: stream_check_depth.Inner" },
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },
         .{ "tests/compile_fail/wire_validate_bytes.zig", "so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)" },
+        .{ "tests/compile_fail/allowed_tags_tuple.zig", "so write it as `&.{...}`: allowed_tags" },
+        .{ "tests/compile_fail/allowed_key_kinds_tuple.zig", "so write it as `&.{...}`: cbor.MapKeyKind" },
         .{ "tests/compile_fail/encode_unbounded.zig", "has no bound a decode can rely on: max_items" },
         .{ "tests/compile_fail/encode_arena_size_unbounded.zig", "has no bound a decode can rely on: max_items" },
     }) |case| {

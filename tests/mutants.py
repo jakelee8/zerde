@@ -910,6 +910,8 @@ MUTANTS = [
     ("cbor.zig", "if (header.value != self_described_tag) try self.appendHead(6, header.value);", "try self.appendHead(6, header.value);"),
     ("typed_resume.zig", "return if (err == error.UnexpectedToken) .{ .other = 7 } else err;", "return err;"),
     ("cbor.zig", "            d.items = counted;", "            _ = counted;\n            d.uncountItem();"),
+    ("cbor.zig", "if (comptime @typeInfo(@TypeOf(list)) != .pointer) @compileError(\"a list of allowed kinds", "if (comptime false) @compileError(\"a list of allowed kinds"),
+    ("cbor.zig", "if (comptime @typeInfo(@TypeOf(list)) != .pointer) @compileError(\"a list of allowed tags", "if (comptime false) @compileError(\"a list of allowed tags"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

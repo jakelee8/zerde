@@ -1592,6 +1592,7 @@ pub fn allowedKinds(comptime Config: type, cfg: Config, comptime name: []const u
 }
 
 fn kindsOf(comptime Kind: type, list: anytype) u16 {
+    if (comptime @typeInfo(@TypeOf(list)) != .pointer) @compileError("a list of allowed kinds is a slice or a pointer to an array, so write it as `&.{...}`: " ++ @typeName(Kind));
     var mask: u16 = 0;
     if (comptime @typeInfo(@TypeOf(list)).pointer.size == .slice) {
         for (list) |kind| mask |= @as(u16, 1) << @backingInt(@as(Kind, kind));
@@ -1643,6 +1644,7 @@ fn checkTagHeader(comptime Config: type, cfg: Config, header: Header) !void {
 }
 
 fn tagListed(list: anytype, tag: u64) !void {
+    if (comptime @typeInfo(@TypeOf(list)) != .pointer) @compileError("a list of allowed tags is a slice or a pointer to an array, so write it as `&.{...}`: allowed_tags");
     if (comptime @typeInfo(@TypeOf(list)).pointer.size == .slice) {
         for (list) |allowed| if (allowed == tag) return;
     } else {
