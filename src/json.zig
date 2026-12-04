@@ -28,10 +28,10 @@ pub const BytesEncoding = enum {
     base64url,
 };
 
-/// Reader-side limits and aliasing policy.
 /// One JSON value kept as its text; see `typed.RawOf`.
 pub const Raw = typed.RawOf(.json);
 
+/// Reader-side limits and aliasing policy.
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
@@ -207,9 +207,7 @@ pub fn JsonSerializer(comptime Config: type) type {
                 const value_start = parser.index;
                 try parser.skipValueTrusted(0);
 
-                const container = self.current();
-                if (container.kind != .object) return error.InvalidJsonState;
-                if (!container.first) try self.writer.writeByte(',') else container.first = false;
+                try self.separate(.object);
                 try self.writer.writeAll(key);
                 try self.writer.writeByte(':');
                 try self.writer.writeAll(cursor.bytes[value_start..parser.index]);
@@ -280,13 +278,7 @@ pub fn JsonSerializer(comptime Config: type) type {
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
             _ = Parent;
             _ = FieldType;
-            const container = self.current();
-            if (container.kind != .object) return error.InvalidJsonState;
-            if (!container.first) {
-                try self.writer.writeByte(',');
-            } else {
-                container.first = false;
-            }
+            try self.separate(.object);
             try self.writer.writeAll(comptime quotedName(name) ++ ":");
             return true;
         }
@@ -294,13 +286,7 @@ pub fn JsonSerializer(comptime Config: type) type {
         /// The start of an entry of a map whose keys are data (`SortedMap`) and the end of its key: the comma that joins it to the
         /// entry before, and the colon. The key, text, is written between them as any text is (`emitString`, or `emitStringPart` in windows).
         pub fn beginMapEntry(self: *Self) !void {
-            const container = self.current();
-            if (container.kind != .object) return error.InvalidJsonState;
-            if (!container.first) {
-                try self.writer.writeByte(',');
-            } else {
-                container.first = false;
-            }
+            try self.separate(.object);
         }
 
         pub fn endMapKey(self: *Self) !void {
@@ -330,13 +316,7 @@ pub fn JsonSerializer(comptime Config: type) type {
         pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
             _ = Child;
             _ = index;
-            const container = self.current();
-            if (container.kind != .array) return error.InvalidJsonState;
-            if (!container.first) {
-                try self.writer.writeByte(',');
-            } else {
-                container.first = false;
-            }
+            try self.separate(.array);
         }
 
         pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
@@ -350,6 +330,13 @@ pub fn JsonSerializer(comptime Config: type) type {
             _ = len;
             _ = self.pop();
             try self.writer.writeByte(']');
+        }
+
+        /// Starts the next member of the open container, which must be a `kind`: the comma after the one before it.
+        fn separate(self: *Self, kind: ContainerKind) !void {
+            const container = self.current();
+            if (container.kind != kind) return error.InvalidJsonState;
+            if (!container.first) try self.writer.writeByte(',') else container.first = false;
         }
 
         fn push(self: *Self, container: Container) !void {
@@ -400,19 +387,15 @@ pub fn JsonDeserializer(comptime Config: type) type {
         pub const supports_unions = true;
 
         fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
-            return .{
-                .allocator = allocator,
-                .input = input,
-                .cfg = cfg,
-                .parser = .{ .input = input, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
-                .max_depth = readLimit(cfg, "max_depth", 128),
-                .max_items = readLimit(cfg, "max_items", std.math.maxInt(usize)),
-                .owns_input = false,
-                .can_borrow_strings = effectiveBorrowStrings(cfg),
-            };
+            return init(allocator, input, cfg, false);
         }
 
         fn initOwned(allocator: Allocator, input: []const u8, cfg: Config) Self {
+            return init(allocator, input, cfg, true);
+        }
+
+        /// An owned input is a copy, so its strings are never borrowed from it.
+        fn init(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool) Self {
             return .{
                 .allocator = allocator,
                 .input = input,
@@ -420,8 +403,8 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .parser = .{ .input = input, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
                 .max_depth = readLimit(cfg, "max_depth", 128),
                 .max_items = readLimit(cfg, "max_items", std.math.maxInt(usize)),
-                .owns_input = true,
-                .can_borrow_strings = false,
+                .owns_input = owns_input,
+                .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
             };
         }
 
@@ -712,7 +695,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
         /// allocated; one that names no field is `.unknown` and `unknownKey` reads it again.
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !typed.ObjectFieldLookup {
             if (!try self.startObjectKey()) return .end;
-            self.parser.skipWhitespace();
             const start = self.parser.index;
             const cap = comptime typed.longestFieldName(T, cfg);
             var buffer: [cap]u8 = undefined;
@@ -1312,8 +1294,7 @@ pub const ValueWriter = struct {
         try self.beforeValue();
         switch (self.encoding) {
             .string => try self.roomText(value, 1),
-            .base64 => try self.room(std.base64.standard.Encoder.calcSize(value.len) + 3),
-            .base64url => try self.room(std.base64.url_safe_no_pad.Encoder.calcSize(value.len) + 3),
+            inline .base64, .base64url => |encoding| try self.room(base64Encoder(encoding).calcSize(value.len) + 3),
         }
         try writeBytesText(self.sink(), self.encoding, value);
         try self.afterValue();
@@ -1676,6 +1657,15 @@ fn integralFromText(comptime T: type, text: []const u8) !T {
     };
 }
 
+/// The base64 encoder of a bytes encoding that is one.
+fn base64Encoder(comptime encoding: BytesEncoding) std.base64.Base64Encoder {
+    return switch (encoding) {
+        .base64 => std.base64.standard.Encoder,
+        .base64url => std.base64.url_safe_no_pad.Encoder,
+        .string => @compileError("a string is not base64"),
+    };
+}
+
 /// Writes bytes as a JSON string in `encoding`. The raw-string encoding is exact only for UTF-8, so
 /// any other bytes would write invalid JSON and are refused.
 fn writeBytesText(writer: *std.Io.Writer, encoding: BytesEncoding, value: []const u8) !void {
@@ -1684,14 +1674,9 @@ fn writeBytesText(writer: *std.Io.Writer, encoding: BytesEncoding, value: []cons
             if (!bulk.validUtf8(value)) return error.InvalidUtf8;
             try writeQuoted(writer, value);
         },
-        .base64 => {
+        inline .base64, .base64url => |base64| {
             try writer.writeByte('"');
-            try std.base64.standard.Encoder.encodeWriter(writer, value);
-            try writer.writeByte('"');
-        },
-        .base64url => {
-            try writer.writeByte('"');
-            try std.base64.url_safe_no_pad.Encoder.encodeWriter(writer, value);
+            try base64Encoder(base64).encodeWriter(writer, value);
             try writer.writeByte('"');
         },
     }
@@ -1734,8 +1719,7 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
 pub fn writeBytesPart(w: *std.Io.Writer, encoding: BytesEncoding, value: []const u8, state: *typed.TextState, trusted: bool) !void {
     const encoder = switch (encoding) {
         .string => return writeEscapedPart(w, value, state, trusted),
-        .base64 => std.base64.standard.Encoder,
-        .base64url => std.base64.url_safe_no_pad.Encoder,
+        inline .base64, .base64url => |base64| base64Encoder(base64),
     };
     if (!state.started) {
         if (w.buffer.len == w.end) return error.WindowFull;
@@ -2284,21 +2268,25 @@ const Parser = struct {
     }
 
     fn unicodeEscapeBytes(self: *Parser, out: *[4]u8) Error!usize {
+        const codepoint = try self.unicodeEscape();
+        return std.unicode.utf8Encode(codepoint, out) catch unreachable;
+    }
+
+    /// The code point of the `\u` escape whose `u` was just consumed: a surrogate pair is read whole, and a lone half is refused.
+    fn unicodeEscape(self: *Parser) Error!u21 {
         const first = try self.parseHex4();
         var codepoint: u21 = first;
 
         if (std.unicode.utf16IsHighSurrogate(first)) {
             if (self.consume() != '\\' or self.consume() != 'u') return error.InvalidUnicodeSurrogate;
             const second = try self.parseHex4();
-            if (!std.unicode.utf16IsLowSurrogate(second)) return error.InvalidUnicodeSurrogate;
-            codepoint = std.unicode.utf16DecodeSurrogatePair(&[_]u16{ first, second }) catch {
-                return error.InvalidUnicodeSurrogate;
-            };
+            // The decode refuses a second half that is not a low surrogate.
+            codepoint = std.unicode.utf16DecodeSurrogatePair(&[_]u16{ first, second }) catch return error.InvalidUnicodeSurrogate;
         } else if (std.unicode.utf16IsLowSurrogate(first)) {
             return error.InvalidUnicodeSurrogate;
         }
 
-        return std.unicode.utf8Encode(codepoint, out) catch unreachable;
+        return codepoint;
     }
 
     /// A string, decoded into `buffer` if it is at most `cap` bytes, or read to its end and checked and
@@ -2307,9 +2295,8 @@ const Parser = struct {
         if (self.consume() != '"') return error.UnexpectedToken;
         var run_start = self.index;
         var high = false;
-        var length: usize = 0;
+        var short: ShortBuffer(cap) = .{ .buffer = buffer };
         var total: usize = 0;
-        var long = false;
         var escaped = false;
         while (true) {
             self.scanString(&high);
@@ -2323,22 +2310,16 @@ const Parser = struct {
                         return .{ .text = run };
                     }
                     escaped = true;
-                    if (!long and length + run.len <= cap) {
-                        @memcpy(buffer[length..][0..run.len], run);
-                        length += run.len;
-                    } else long = true;
+                    short.put(run);
                     if (c == '"') {
                         if (total > self.max_string_len) return error.StringTooLong;
-                        return if (long) .long else .{ .text = buffer[0..length] };
+                        return short.result();
                     }
                     var bytes: [4]u8 = undefined;
                     const count = try self.escapeBytes(&bytes);
                     total += count;
                     if (total > self.max_string_len) return error.StringTooLong;
-                    if (!long and length + count <= cap) {
-                        @memcpy(buffer[length..][0..count], bytes[0..count]);
-                        length += count;
-                    } else long = true;
+                    short.put(bytes[0..count]);
                     run_start = self.index;
                     high = false;
                 },
@@ -2346,6 +2327,26 @@ const Parser = struct {
                 else => {},
             }
         }
+    }
+
+    /// The pieces of a string collected into `buffer` while they fit; once one does not, the string is `.long`.
+    fn ShortBuffer(comptime cap: usize) type {
+        return struct {
+            buffer: *[cap]u8,
+            length: usize = 0,
+            long: bool = false,
+
+            fn put(self: *@This(), bytes: []const u8) void {
+                if (!self.long and self.length + bytes.len <= cap) {
+                    @memcpy(self.buffer[self.length..][0..bytes.len], bytes);
+                    self.length += bytes.len;
+                } else self.long = true;
+            }
+
+            fn result(self: *const @This()) typed.ShortText {
+                return if (self.long) .long else .{ .text = self.buffer[0..self.length] };
+            }
+        };
     }
 
     fn parseHex4(self: *Parser) Error!u16 {
@@ -2362,6 +2363,10 @@ const Parser = struct {
             };
         }
         return value;
+    }
+
+    fn skipString(self: *Parser) Error!void {
+        if (self.checked) try self.skipStringChecked() else try self.skipStringTrusted();
     }
 
     /// Steps over a string literal that is already known to be valid.
@@ -2390,15 +2395,7 @@ const Parser = struct {
                 },
                 '\\' => switch (self.consume() orelse return error.UnexpectedEndOfInput) {
                     '"', '\\', '/', 'b', 'f', 'n', 'r', 't' => {},
-                    'u' => {
-                        const first = try self.parseHex4();
-                        if (std.unicode.utf16IsHighSurrogate(first)) {
-                            if (self.consume() != '\\' or self.consume() != 'u') return error.InvalidUnicodeSurrogate;
-                            if (!std.unicode.utf16IsLowSurrogate(try self.parseHex4())) return error.InvalidUnicodeSurrogate;
-                        } else if (std.unicode.utf16IsLowSurrogate(first)) {
-                            return error.InvalidUnicodeSurrogate;
-                        }
-                    },
+                    'u' => _ = try self.unicodeEscape(),
                     else => return error.InvalidStringEscape,
                 },
                 0...31 => return error.InvalidStringCharacter,
@@ -2413,7 +2410,7 @@ const Parser = struct {
         if (depth > 128) return error.JsonNestingTooDeep;
         self.skipWhitespace();
         switch (self.peek() orelse return error.UnexpectedEndOfInput) {
-            '"' => if (self.checked) try self.skipStringChecked() else try self.skipStringTrusted(),
+            '"' => try self.skipString(),
             '{', '[' => {
                 const object = self.consume().? == '{';
                 self.skipWhitespace();
@@ -2424,7 +2421,7 @@ const Parser = struct {
                 while (true) {
                     if (object) {
                         self.skipWhitespace();
-                        if (self.checked) try self.skipStringChecked() else try self.skipStringTrusted();
+                        try self.skipString();
                         self.skipWhitespace();
                         if (self.consume() != ':') return error.UnexpectedToken;
                     }
