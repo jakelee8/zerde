@@ -10969,3 +10969,23 @@ test "the pull reader counts each head of a key behind tag 55799 once for max_it
     try expectPullProfile(.{ .max_items = 3 }, null, &.{ 0xa1, 0x61, 'a', 0x05 });
     try expectPullProfile(.{ .max_items = 2 }, error.TooManyItems, &.{ 0xa1, 0x61, 'a', 0x05 });
 }
+
+test "a key behind a long run of tags is recorded without recursion" {
+    // {"x": {[1(1(1(... 0))): 1}}: the skipped map's key is an array holding a long run of tags, which is recorded in
+    // its canonical form. A recursion per tag overflows the stack of a Debug build well before this length.
+    const run = 200_000;
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(allocator);
+    try input.appendSlice(allocator, &.{ 0xa1, 0x61, 'x', 0xa1, 0x81 });
+    try input.appendNTimes(allocator, 0xc1, run);
+    try input.appendSlice(allocator, &.{ 0x00, 0x01 });
+    try expectProfile(Probe, .{}, null, input.items);
+    // The same with 55799, which the record leaves out, so the key repeats the key without it.
+    var repeated: std.ArrayList(u8) = .empty;
+    defer repeated.deinit(allocator);
+    try repeated.appendSlice(allocator, &.{ 0xa1, 0x61, 'x', 0xa2, 0x81, 0x00, 0x01 });
+    try repeated.append(allocator, 0x81);
+    for (0..run / 3) |_| try repeated.appendSlice(allocator, &.{ 0xd9, 0xd9, 0xf7 });
+    try repeated.appendSlice(allocator, &.{ 0x00, 0x02 });
+    try expectProfile(Probe, .{}, error.DuplicateField, repeated.items);
+}

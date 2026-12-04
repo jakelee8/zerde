@@ -1369,10 +1369,16 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// Appends the canonical form of the well-formed item at `index` to `key_bytes`: shortest
         /// heads, definite lengths, every float as a double with RFC 8949 section 5.6.1 equality
         /// (zeros equal, NaNs by significand), map entries sorted by their canonical keys, and, for a
-        /// key record, tag 55799 dropped at any depth, as a lenient read drops it.
+        /// key record, tag 55799 left out at any depth, so a key with it and the same key without it are one
+        /// key. A run of tags is a loop, not a recursion, so its length costs no stack.
         /// `skipItem` has already bounded the nesting and refused repeated keys.
         fn canonicalItem(self: *Self) anyerror!void {
-            const header = try parseHeader(self.input, &self.index);
+            var header = try parseHeader(self.input, &self.index);
+            while (header.major == 6) {
+                if (self.canon_det) return error.UnexpectedTag;
+                if (header.value != self_described_tag) try self.appendHead(6, header.value);
+                header = try parseHeader(self.input, &self.index);
+            }
             switch (header.major) {
                 0, 1 => try self.appendHead(header.major, header.value),
                 2, 3 => {
@@ -1392,11 +1398,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     try self.insertHead(start, 4, count);
                 },
                 5 => try self.canonicalMap(header),
-                6 => {
-                    if (self.canon_det) return error.UnexpectedTag;
-                    if (header.value != self_described_tag) try self.appendHead(6, header.value);
-                    try self.canonicalItem();
-                },
+                6 => unreachable,
                 else => switch (header.ai) {
                     25, 26, 27 => if (self.canon_det) {
                         var buffer: [9]u8 = undefined;
