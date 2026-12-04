@@ -243,32 +243,31 @@ pub fn effectiveRenameAll(comptime T: type, comptime cfg: anytype) FieldCase {
     return .unchanged;
 }
 
+/// A policy option the call site sets wins over the type's `serde`, so one call can change it without editing the type; `default` when neither sets it.
+fn callSiteFirst(comptime Option: type, comptime T: type, comptime cfg: anytype, comptime name: []const u8, comptime default: Option) Option {
+    if (comptime cfgHasField(cfg, name)) return @field(cfg, name);
+    if (comptime serdeHasField(T, name)) return @field(T.serde, name);
+    return default;
+}
+
 /// Call-site omission policy wins so one call can suppress nulls without editing the type.
 pub fn effectiveOmitNullFields(comptime T: type, comptime cfg: anytype) bool {
-    if (comptime cfgHasField(cfg, "omit_null_fields")) return @field(cfg, "omit_null_fields");
-    if (comptime serdeHasField(T, "omit_null_fields")) return @field(T.serde, "omit_null_fields");
-    return false;
+    return callSiteFirst(bool, T, cfg, "omit_null_fields", false);
 }
 
 /// Call-site unknown-field policy wins for the same reason as null omission.
 pub fn effectiveDenyUnknownFields(comptime T: type, comptime cfg: anytype) bool {
-    if (comptime cfgHasField(cfg, "deny_unknown_fields")) return @field(cfg, "deny_unknown_fields");
-    if (comptime serdeHasField(T, "deny_unknown_fields")) return @field(T.serde, "deny_unknown_fields");
-    return false;
+    return callSiteFirst(bool, T, cfg, "deny_unknown_fields", false);
 }
 
 /// Whether the type declares its fields in the encoded-key order of the format it is used with (`SerdeConfig.declared_in_order`).
 pub fn effectiveDeclaredInOrder(comptime T: type, comptime cfg: anytype) bool {
-    if (comptime cfgHasField(cfg, "declared_in_order")) return @field(cfg, "declared_in_order");
-    if (comptime serdeHasField(T, "declared_in_order")) return @field(T.serde, "declared_in_order");
-    return false;
+    return callSiteFirst(bool, T, cfg, "declared_in_order", false);
 }
 
 /// Call-site `enum_repr` wins over the type's, as the other write policies do.
 pub fn effectiveEnumRepr(comptime T: type, comptime cfg: anytype) EnumRepr {
-    if (comptime cfgHasField(cfg, "enum_repr")) return @field(cfg, "enum_repr");
-    if (comptime serdeHasField(T, "enum_repr")) return @field(T.serde, "enum_repr");
-    return .name;
+    return callSiteFirst(EnumRepr, T, cfg, "enum_repr", .name);
 }
 
 /// Field order precedence is: call site, then the type's `serde`, then the format's default.
@@ -322,7 +321,7 @@ pub fn effectiveFieldKey(comptime T: type, comptime field_name: []const u8, comp
 pub fn effectiveBounds(comptime T: type, comptime field_name: []const u8, comptime cfg: anytype) Bounds {
     @setEvalBranchQuota(20_000);
     var bounds: Bounds = .{};
-    inline for (.{ "min_len", "max_len", "min", "max", "validate", "validate_bytes" }) |option| {
+    inline for (bound_options) |option| {
         const found: ?@FieldType(Bounds, option) = comptime blk: {
             if (fieldOverrideHas(cfg, field_name, option)) break :blk fieldOverride(cfg, field_name, option);
             if (@hasDecl(T, "serde") and fieldOverrideHas(T.serde, field_name, option)) break :blk fieldOverride(T.serde, field_name, option);
@@ -340,10 +339,13 @@ pub fn effectiveBounds(comptime T: type, comptime field_name: []const u8, compti
     return bounds;
 }
 
+/// The options of a field's bounds that are plain values; `elem` holds bounds of its own.
+const bound_options = .{ "min_len", "max_len", "min", "max", "validate", "validate_bytes" };
+
 /// The bounds a struct literal states, as `.{ .max_len = 8, .elem = .{ .min = 0 } }`.
 fn boundsOf(comptime attrs: anytype) Bounds {
     var bounds: Bounds = .{};
-    inline for (.{ "min_len", "max_len", "min", "max", "validate", "validate_bytes" }) |option| {
+    inline for (bound_options) |option| {
         if (comptime hasField(@TypeOf(attrs), option)) @field(bounds, option) = @field(attrs, option);
     }
     if (comptime hasField(@TypeOf(attrs), "elem")) {
