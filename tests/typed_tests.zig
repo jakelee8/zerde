@@ -10438,7 +10438,7 @@ test "allowed_tags refuses a tag outside the list wherever it is, and an empty l
         try expectProfile(ProfileBoxed, none, null, &.{ 0xa1, 0x63, 'r', 'a', 'w', 0x81, 0x00 });
         try expectPullProfile(none, null, &.{ 0x81, 0x00 });
     }
-    // The default reads 55799 and a skipped tag in lenient mode, as it did.
+    // The default reads 55799 and a skipped tag in lenient mode.
     try expectProfile(ProfileText, .{}, null, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
     try expectProfile(Probe, .{}, null, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 });
     try expectProfile(ProfileText, .{ .allowed_tags = null }, null, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
@@ -10615,7 +10615,7 @@ test "tag 55799 on a key is a tag first and then a key of the kind it wraps" {
     const with_tagged = .{ .allowed_key_kinds = &.{ .text, .tagged } };
     try expectProfile(Probe, with_tagged, null, &.{ 0xa1, 0xc1, 0x61, 'x', 0x00 });
     try expectProfile(Probe, with_tagged, null, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0xc1, 0x61, 'x', 0x00 });
-    // A union or `SortedMap` key reads through 55799 only, so another tag is refused there as it was.
+    // A union or `SortedMap` key reads through 55799 only, so another tag is refused there without the list too.
     try expectProfile(ProfileUnion, with_tagged, error.UnexpectedTag, &.{ 0xa1, 0xc1, 0x61, 'a', 0x01 });
     try expectProfile(ProfileLabels, with_tagged, error.UnexpectedTag, &.{ 0xa1, 0xc1, 0x61, 'a', 0x01 });
     // A strict read has no tag at all.
@@ -10656,7 +10656,7 @@ test "allowed_simple_values admits exactly the kinds it lists, and never refuses
                 try key.appendSlice(allocator, case.head);
                 try key.append(allocator, 0x0a);
                 try expectProfile(Probe, cfg, expected, key.items);
-                // The pull reader has an event for false, true and null only, and refuses another simple value as it did.
+                // The pull reader has an event for false, true and null only, and refuses another simple value without the list too.
                 const event = case.kind == listed and (listed == .boolean or listed == .null_value);
                 try expectPullProfile(cfg, if (event) null else error.UnexpectedToken, case.head);
             }
@@ -10745,7 +10745,7 @@ test "a profile narrower than a stored-data profile refuses an integer key and a
     }
 }
 
-test "the default config reads every key kind, simple value and tag it read before" {
+test "the default config reads every key kind, simple value and tag that a read accepts without the lists" {
     inline for (.{ .{}, .{ .allowed_tags = null, .allowed_key_kinds = null, .allowed_simple_values = null }, zerde.cbor.ReadConfig{} }) |cfg| {
         for (key_of_kind) |case| {
             var input: std.ArrayList(u8) = .empty;

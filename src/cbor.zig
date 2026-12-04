@@ -1584,7 +1584,7 @@ fn kindsOf(comptime Kind: type, list: anytype) u16 {
     return mask;
 }
 
-fn kindAllowed(mask: u16, kind: anytype) bool {
+pub fn kindAllowed(mask: u16, kind: anytype) bool {
     return (mask >> @backingInt(kind)) & 1 != 0;
 }
 

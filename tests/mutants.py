@@ -893,7 +893,7 @@ MUTANTS = [
     ("chunk.zig", "scan.maps[scan.open] = header.major == 5;", "scan.maps[scan.open] = header.major != 5;"),
     ("chunk.zig", "try self.checkFloat(header);\n                        try self.checkSimple(header);\n                    },", "try self.checkFloat(header);\n                    },"),
     ("chunk.zig", "if (restricts_simple) try cbor.checkSimpleHeader(self.simple_kinds, header);", "_ = .{ self, header };"),
-    ("chunk.zig", "if (restricts_keys and (self.key_kinds >> @backingInt(cbor.keyKindOf(header))) & 1 == 0) return error.UnexpectedType;", "_ = .{ self, header };"),
+    ("chunk.zig", "if (restricts_keys and !cbor.kindAllowed(self.key_kinds, cbor.keyKindOf(header))) return error.UnexpectedType;", "_ = .{ self, header };"),
     ("chunk.zig", "if (header.major == 6) return error.UnexpectedTag;\n            try self.checkKeyHeader(header);", "try self.checkKeyHeader(header);"),
     ("chunk.zig", ".key_kinds = cbor.allowedKinds(Config, cfg, \"allowed_key_kinds\", cbor.MapKeyKind),", ".key_kinds = cbor.all_kinds,"),
     ("chunk.zig", ".simple_kinds = cbor.allowedKinds(Config, cfg, \"allowed_simple_values\", cbor.SimpleKind),", ".simple_kinds = cbor.all_kinds,"),
