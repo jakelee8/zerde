@@ -73,10 +73,7 @@ pub fn kindOf(comptime T: type) Kind {
 }
 
 fn hasAnyHook(comptime T: type) bool {
-    return switch (@typeInfo(T)) {
-        .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, "zerdeDecode") or @hasDecl(T, "zerdeEncode"),
-        else => false,
-    };
+    return typed.hasHook(T, "zerdeDecode") or typed.hasHook(T, "zerdeEncode");
 }
 
 /// One member of a struct as it is on the wire.
@@ -115,10 +112,7 @@ pub fn fields(comptime T: type, comptime cfg: anytype) []const FieldInfo {
                 .kind = kindOf(FieldType),
                 .bounds = meta.effectiveBounds(T, name, cfg),
                 .optional = meta.effectiveOptionalPolicy(T, name, cfg),
-                .nested_optional = switch (@typeInfo(FieldType)) {
-                    .optional => |o| @typeInfo(o.child) == .optional,
-                    else => false,
-                },
+                .nested_optional = typed.isNestedOptional(FieldType),
                 .has_default = attrs.defaultValue(FieldType) != null,
                 .extras = meta.isExtrasField(T, name),
             };
