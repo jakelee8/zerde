@@ -75,6 +75,11 @@ pub fn RawScan(comptime depth: usize) type {
             return self.buf[self.filled..][0..n];
         }
 
+        /// Whether the next head is a key: the innermost open container is a map with an even count left.
+        fn atKey(self: *const Self) bool {
+            return self.open > 0 and self.maps[self.open - 1] and self.remaining[self.open - 1] % 2 == 0;
+        }
+
         /// The item's bytes, in an allocation of exactly their length.
         pub fn finish(self: *Self) ![]u8 {
             self.buf = try self.allocator.realloc(self.buf, self.filled);
@@ -403,7 +408,7 @@ pub fn Reader(comptime Config: type) type {
                 const header = try self.commitHead(peeked);
                 @memcpy(out, self.head_bytes[0..self.head_len]);
                 scan.filled += self.head_len;
-                if (restricts_keys and scan.open > 0 and scan.maps[scan.open - 1] and scan.remaining[scan.open - 1] % 2 == 0) try self.checkKeyHeader(header);
+                if (restricts_keys and scan.atKey()) try self.checkKeyHeader(header);
                 switch (header.major) {
                     0, 1 => {},
                     7 => {

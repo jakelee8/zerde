@@ -852,7 +852,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const start = self.index;
             const header = try self.readHeader();
             if (header.major != 3) return error.UnexpectedType;
-            try self.checkKeyKind(header, start);
+            try self.checkKeyKind(header);
             const token = try self.finishString(allocator, header);
             errdefer token.deinit(allocator);
             try self.orderFrameKey(start);
@@ -907,7 +907,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const header = try self.readHeader();
             switch (header.major) {
                 3 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     const key = try self.shortAfter(header, cap, buffer);
                     try self.orderFrameKey(start);
                     return switch (key) {
@@ -916,7 +916,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     };
                 },
                 0, 1 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     try self.orderFrameKey(start);
                     return .{ .integer = if (header.major == 0) header.value else -@as(i128, header.value) - 1 };
                 },
@@ -944,17 +944,12 @@ pub fn CborDeserializer(comptime Config: type) type {
             // A key no field declares is an error where unknown members are denied and nothing collects them,
             // so it is neither checked nor recorded: the typed layer refuses it next.
             const refused = comptime meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null;
-            // A lenient read takes a key through tag 55799, as a union's key is; a strict read refused the tag in
-            // `nextHead`. A key with another tag is unknown and recorded whole, from the head after the 55799 tags.
+            // A key with a tag other than 55799 is unknown and recorded whole, from the head after the 55799 tags.
             var key_start = start;
-            var header = try self.nextHead();
-            while (header.major == 6 and header.value == self_described_tag) {
-                key_start = self.index;
-                header = try self.nextHead();
-            }
+            const header = try self.nextKeyHead(&key_start);
             switch (header.major) {
                 3 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     if (!header.indefinite) {
                         // A field name the type declares is UTF-8 already, so a key that matches one needs no
                         // validation; any other key is checked before it is recorded.
@@ -983,7 +978,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return .unknown;
                 },
                 0, 1 => {
-                    try self.checkKeyKind(header, start);
+                    try self.checkKeyKind(header);
                     const value: i128 = if (header.major == 0) header.value else -@as(i128, header.value) - 1;
                     if (typed.matchStructFieldIndexInteger(T, cfg, value)) |index| return .{ .field_index = index };
                     if (refused) return .unknown;
@@ -1005,8 +1000,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const saved = self.index;
             defer self.index = saved;
             self.index = self.last_key[0];
-            var header = try parseHeader(self.input, &self.index);
-            while (header.major == 6 and header.value == self_described_tag) header = try parseHeader(self.input, &self.index);
+            const header = try parseKeyHead(self.input, &self.index);
             if (header.major != 3) return error.UnexpectedType;
             return self.finishString(allocator, header);
         }
@@ -1265,13 +1259,10 @@ pub fn CborDeserializer(comptime Config: type) type {
             if (restricts_simple) try checkSimpleHeader(self.simple_kinds, header);
         }
 
-        /// Refuses a map key whose kind `allowed_key_kinds` does not list. `header` is the key's first head, with
-        /// `start` its offset: a tag is walked from `start` to the item it carries (`keyKindAt`). A caller that has
-        /// read through tag 55799 already passes the head of the item.
-        fn checkKeyKind(self: *const Self, header: Header, start: usize) !void {
-            if (!restricts_keys) return;
-            const kind = if (header.major == 6) try keyKindAt(self.input, start) else keyKindOf(header);
-            if (!kindAllowed(self.key_kinds, kind)) return error.UnexpectedType;
+        /// Refuses a map key whose kind `allowed_key_kinds` does not list. `header` is the key's first head after
+        /// any tag 55799 (`nextKeyHead`), so a tag there is another tag.
+        fn checkKeyKind(self: *const Self, header: Header) !void {
+            if (restricts_keys and !kindAllowed(self.key_kinds, keyKindOf(header))) return error.UnexpectedType;
         }
 
         /// A strict read needs each key of a map to sort after the one before it by its encoded bytes
@@ -1296,6 +1287,17 @@ pub fn CborDeserializer(comptime Config: type) type {
             try self.checkKeyOrder(&self.current().order, start);
         }
 
+        /// The first head of a map key. A lenient read takes the key through tag 55799, so a key and the same key
+        /// behind that tag are one key; a strict read refused the tag in `nextHead`. `start` moves to the head returned.
+        fn nextKeyHead(self: *Self, start: *usize) !Header {
+            var header = try self.nextHead();
+            while (header.major == 6 and header.value == self_described_tag) {
+                start.* = self.index;
+                header = try self.nextHead();
+            }
+            return header;
+        }
+
         /// Whether an indefinite-length container has another item, consuming its break if not.
         fn moreItems(self: *Self) !bool {
             if (self.index >= self.input.len) return error.UnexpectedEndOfInput;
@@ -1306,17 +1308,12 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         /// Reads one map key of any type and records it. A key that is an array, map or tagged item
         /// is skipped, which checks the maps inside it too, then recorded in canonical form so two
-        /// spellings of one key are the same key. A lenient read takes the key through tag 55799, as
-        /// `lookupKey` does, so a key and the same key behind that tag are one key; a strict read refused
-        /// the tag in `nextHead`.
+        /// spellings of one key are the same key. The key is read through tag 55799 (`nextKeyHead`), as
+        /// `lookupKey` reads it.
         fn recordKeyItem(self: *Self, depth: usize) anyerror!void {
             var start = self.index;
-            var header = try self.nextHead();
-            while (header.major == 6 and header.value == self_described_tag) {
-                start = self.index;
-                header = try self.nextHead();
-            }
-            try self.checkKeyKind(header, start);
+            const header = try self.nextKeyHead(&start);
+            try self.checkKeyKind(header);
             try self.checkFloat(header);
             if (header.major == 7) try self.checkSimple(header);
             if (self.isStrict()) {
@@ -1606,7 +1603,7 @@ pub fn kindAllowed(mask: u16, kind: anytype) bool {
     return (mask >> @backingInt(kind)) & 1 != 0;
 }
 
-/// The kind of a map key whose first head is `header`, which is not a tag.
+/// The kind of a map key whose first head, after any tag 55799, is `header`.
 pub fn keyKindOf(header: Header) MapKeyKind {
     return switch (header.major) {
         0 => .unsigned,
@@ -1615,6 +1612,7 @@ pub fn keyKindOf(header: Header) MapKeyKind {
         3 => .text,
         4 => .array,
         5 => .map,
+        6 => .tagged,
         else => switch (header.ai) {
             25, 26, 27 => .float,
             else => .simple,
@@ -1622,15 +1620,11 @@ pub fn keyKindOf(header: Header) MapKeyKind {
     };
 }
 
-/// The kind of the map key at `start`, which begins with a tag: the kind of the item after any run of tag 55799,
-/// or `.tagged` when the key carries another tag.
-fn keyKindAt(input: []const u8, start: usize) !MapKeyKind {
-    var cursor = start;
-    while (true) {
-        const header = try parseHeader(input, &cursor);
-        if (header.major != 6) return keyKindOf(header);
-        if (header.value != self_described_tag) return .tagged;
-    }
+/// The head at `cursor` after any run of tag 55799, with `cursor` moved past it.
+fn parseKeyHead(input: []const u8, cursor: *usize) !Header {
+    var header = try parseHeader(input, cursor);
+    while (header.major == 6 and header.value == self_described_tag) header = try parseHeader(input, cursor);
+    return header;
 }
 
 /// Whether a read with `cfg` accepts the tag `header`: a tag number that `allowed_tags` lists, or any when it has none.
