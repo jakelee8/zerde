@@ -10924,3 +10924,18 @@ test "a resumable read checks a key's head before its kind, as the whole read do
     try expectRefusedInChunks(ProfileLabels, .{}, text_only, error.UnexpectedTag, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x01 });
 
 }
+
+test "a resumable read takes an undefined or unassigned simple key as a key of another kind, as the whole read does" {
+    // A struct refuses it as an unknown field and a union as a type error; the whole read and the resumable read agree.
+    const plain = .{ .mode = zerde.cbor.Mode.strict };
+    for ([_][]const u8{ &.{0xf7}, &.{0xf0}, &.{ 0xf8, 0x20 } }) |key| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.append(allocator, 0xa1);
+        try input.appendSlice(allocator, key);
+        try input.append(allocator, 0x01);
+        try expectRefusedInChunks(ProfileText, .{}, plain, error.UnknownField, input.items);
+        try expectRefusedInChunks(ProfileUnion, .{}, plain, error.UnexpectedType, input.items);
+        try expectSameAtEveryCut(ProfileLabels, plain, input.items);
+    }
+}

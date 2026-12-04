@@ -897,7 +897,7 @@ MUTANTS = [
     ("chunk.zig", "try self.refuseHead(header, self.items + 1);\n            try self.checkKeyHeader(header);", "try self.checkKeyHeader(header);"),
     ("chunk.zig", ".key_kinds = cbor.allowedKinds(Config, cfg, \"allowed_key_kinds\", cbor.MapKeyKind),", ".key_kinds = cbor.all_kinds,"),
     ("chunk.zig", ".simple_kinds = cbor.allowedKinds(Config, cfg, \"allowed_simple_values\", cbor.SimpleKind),", ".simple_kinds = cbor.all_kinds,"),
-    ("typed_resume.zig", "        try deserializer.checkKey();\n        switch (try deserializer.peekKind()) {", "        switch (try deserializer.peekKind()) {"),
+    ("typed_resume.zig", "        try deserializer.checkKey();\n        // A simple value", "        // A simple value"),
     ("typed_resume.zig", "if (!rc.leaf.started) try deserializer.checkKey();", "_ = 0;"),
     ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                key_start = self.index;", "if (header.major == 6 and header.value == self_described_tag) {\n                key_start = self.index;"),
     ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                key_start = self.index;", "while (header.major == 6 and header.value == 0) {\n                key_start = self.index;"),
@@ -907,6 +907,7 @@ MUTANTS = [
     ("cbor.zig", "while (header.major == 6 and header.value == self_described_tag) {\n                start = self.index;", "while (header.major == 6 and header.value == 0) {\n                start = self.index;"),
     ("cbor.zig", "                start = self.index;\n                header = try self.nextHead();\n            }\n            try self.checkKeyKind(header, start);", "                start = start;\n                header = try self.nextHead();\n            }\n            try self.checkKeyKind(header, start);"),
     ("cbor.zig", "if (header.value != self_described_tag) try self.appendHead(6, header.value);", "try self.appendHead(6, header.value);"),
+    ("typed_resume.zig", "return if (err == error.UnexpectedToken) .{ .other = 7 } else err;", "return err;"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

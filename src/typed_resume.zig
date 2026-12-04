@@ -201,7 +201,9 @@ const Key = union(enum) { text: []const u8, integer: i128, long, other: u8 };
 fn shortKey(deserializer: anytype, comptime cap: usize, comptime check_text: bool, rc: anytype) anyerror!Key {
     if (!rc.leaf.started) {
         try deserializer.checkKey();
-        switch (try deserializer.peekKind()) {
+        // A simple value that is not false, true or null (`peekKind` refuses it) is a key of another kind, as the whole read takes it.
+        const kind = deserializer.peekKind() catch |err| return if (err == error.UnexpectedToken) .{ .other = 7 } else err;
+        switch (kind) {
             .string => {},
             .number => return switch (try deserializer.readNumber()) {
                 .integer => |n| .{ .integer = n },
