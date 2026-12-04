@@ -2439,11 +2439,12 @@ pub fn PullReader(comptime Config: type) type {
             const kind = try d.peekKind();
             if (kind == .array or kind == .object) return error.UnexpectedType;
             const start = d.index;
+            const counted = d.items;
             try d.recordKeyItem(d.stack_len);
             const end = d.index;
-            // Read it again as an event; the first read counted it already.
+            // Read it again as an event, which counts its heads again: take back every head the first read counted.
             d.index = start;
-            d.uncountItem();
+            d.items = counted;
             const event = try self.scalarEvent(kind);
             std.debug.assert(d.index == end);
             try d.orderFrameKey(start);

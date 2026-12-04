@@ -10958,3 +10958,14 @@ test "a struct key that a profile option refuses is an unknown field to the resu
         try std.testing.expectEqual(error.UnknownField, b.err);
     }
 }
+
+test "the pull reader counts each head of a key behind tag 55799 once for max_items" {
+    // {55799("a"): 5} has 4 heads; each further tag is one more.
+    try expectPullProfile(.{ .max_items = 4 }, null, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
+    try expectPullProfile(.{ .max_items = 3 }, error.TooManyItems, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
+    try expectPullProfile(.{ .max_items = 6 }, null, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
+    try expectPullProfile(.{ .max_items = 5 }, error.TooManyItems, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x05 });
+    // Without a tag, as before.
+    try expectPullProfile(.{ .max_items = 3 }, null, &.{ 0xa1, 0x61, 'a', 0x05 });
+    try expectPullProfile(.{ .max_items = 2 }, error.TooManyItems, &.{ 0xa1, 0x61, 'a', 0x05 });
+}

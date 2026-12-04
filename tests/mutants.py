@@ -178,7 +178,7 @@ MUTANTS = [
     ("cbor.zig", "const event = try self.valueEvent();\n                if (d.stack_len == self.base) self.done = true;\n                return event;", "const event = try self.valueEvent();\n                return event;"),
     ("cbor.zig", "                    self.want_value[depth] = true;\n                    return try self.keyEvent();", "                    return try self.keyEvent();"),
     ("cbor.zig", "if (kind == .array or kind == .object) return error.UnexpectedType;\n            const start = d.index;", "const start = d.index;"),
-    ("cbor.zig", "            d.index = start;\n            d.uncountItem();\n            const event", "            d.index = start;\n            const event"),
+    ("cbor.zig", "            d.index = start;\n            d.items = counted;\n            const event", "            d.index = start;\n            _ = counted;\n            const event"),
     ("cbor.zig", "            std.debug.assert(d.index == end);\n            try d.orderFrameKey(start);", "            std.debug.assert(d.index == end);"),
     ("cbor.zig", "pub fn next(self: *Self) !?typed.Event {\n            self.release();\n            const d = self.d;", "pub fn next(self: *Self) !?typed.Event {\n            const d = self.d;"),
     ("cbor.zig", "            if (token.allocated) self.scratch = @constCast(token.bytes);\n            return token.bytes;", "            _ = self;\n            return token.bytes;"),
@@ -908,6 +908,7 @@ MUTANTS = [
     ("cbor.zig", "                start = self.index;\n                header = try self.nextHead();\n            }\n            try self.checkKeyKind(header, start);", "                start = start;\n                header = try self.nextHead();\n            }\n            try self.checkKeyKind(header, start);"),
     ("cbor.zig", "if (header.value != self_described_tag) try self.appendHead(6, header.value);", "try self.appendHead(6, header.value);"),
     ("typed_resume.zig", "return if (err == error.UnexpectedToken) .{ .other = 7 } else err;", "return err;"),
+    ("cbor.zig", "            d.items = counted;", "            _ = counted;\n            d.uncountItem();"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
