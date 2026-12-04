@@ -227,16 +227,7 @@ pub fn enumValue(comptime T: type, deserializer: anytype, comptime cfg: anytype,
         switch (try deserializer.peekKind()) {
             // An enum written as its number reads only a number.
             .string => if (comptime meta.effectiveEnumRepr(T, cfg) == .integer) return error.UnexpectedType,
-            .number => {
-                // A strict read takes only the form the writer uses: the name, for an enum written as its name.
-                if (comptime meta.effectiveEnumRepr(T, cfg) == .name) if (typed.readsStrict(deserializer)) return error.NonDeterministicEncoding;
-                const raw_tag = switch (try deserializer.readNumber()) {
-                    .integer => |n| n,
-                    .float => return error.UnexpectedType,
-                };
-                const cast_tag = std.math.cast(@typeInfo(T).@"enum".tag_type, raw_tag) orelse return error.InvalidEnumTag;
-                return std.enums.fromInt(T, cast_tag) orelse error.InvalidEnumTag;
-            },
+            .number => return typed.enumFromNumber(T, cfg, deserializer),
             else => return error.UnexpectedType,
         }
     }
@@ -282,44 +273,21 @@ pub fn unionValue(
             else => return error.UnexpectedType,
         }
     }
-    if (level.phase == 3) {
-        const name = switch (try shortText(deserializer, cap, true, rc)) {
-            .text => |bytes| bytes,
+    if (level.phase >= 3) {
+        const key: typed.ObjectKeyShort = if (level.phase == 3) switch (try shortText(deserializer, cap, true, rc)) {
+            .text => |bytes| .{ .text = bytes },
             .long => return error.InvalidEnumTag,
-        };
-        inline for (info.field_names, info.field_types) |variant, FieldType| {
-            if (FieldType == void and typed.variantHasText(T, variant, cfg, name)) {
-                dest.* = try s.unionVoid(T, variant);
-                level.* = .{};
-                return;
-            }
-        }
-        return error.InvalidEnumTag;
-    }
-    if (level.phase == 4) {
-        const number = switch (try deserializer.readNumber()) {
-            .integer => |n| n,
-            .float => return error.UnexpectedType,
-        };
-        inline for (info.field_names, info.field_types) |variant, FieldType| {
-            if (FieldType == void and typed.variantHasInteger(T, variant, cfg, number)) {
-                dest.* = try s.unionVoid(T, variant);
-                level.* = .{};
-                return;
-            }
-        }
-        return error.InvalidEnumTag;
+        } else .{ .integer = try typed.readIntegerToken(deserializer) };
+        try typed.readVoidVariant(s, T, info, dest, cfg, key);
+        level.* = .{};
+        return;
     }
     if (level.phase == 1) {
         const key = try shortKey(deserializer, cap, true, rc);
         if (key == .other) return error.UnexpectedType;
         var matched = false;
         inline for (info.field_names, info.field_types, 0..) |name, FieldType, index| {
-            const matches = switch (key) {
-                .text => |bytes| typed.variantHasText(T, name, cfg, bytes),
-                .integer => |number| typed.variantHasInteger(T, name, cfg, number),
-                .long, .other => false,
-            };
+            const matches = typed.variantIs(T, name, cfg, key);
             if (FieldType != void and matches) {
                 matched = true;
                 level.pick = index;
@@ -338,6 +306,31 @@ pub fn unionValue(
     if (level.count != 1) return error.LengthMismatch;
     deserializer.endContainer();
     level.* = .{};
+}
+
+/// Resolves the field of rank `rank` as absent: its default, or null. A required field is noted in `level.missing`, since a key out of
+/// order is found before a field that is missing is said.
+fn fillAbsent(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Struct,
+    comptime cfg: anytype,
+    allocator: Allocator,
+    dest: *@TypeOf(s).Of(T),
+    comptime order: anytype,
+    comptime rank: usize,
+    level: *ReadLevel,
+) anyerror!void {
+    typed.fillField(s, T, info, cfg, allocator, dest, order[rank]) catch |err| switch (err) {
+        error.MissingField => level.missing = true,
+        else => return err,
+    };
+    level.cursor = rank + 1;
+}
+
+/// The `level.count` items that the head of a list or a sorted map allocated.
+fn levelItems(comptime Item: type, level: *const ReadLevel) []Item {
+    return @as([*]Item, @ptrCast(@alignCast(level.items.?)))[0..level.count];
 }
 
 /// The position among `order` of the field `index`.
@@ -420,12 +413,7 @@ pub fn structValue(
             // A key names a field, so every field before it that was not named is absent.
             inline for (0..fields) |lower| {
                 if (lower < rank and lower >= level.cursor) {
-                    typed.fillField(s, T, info, cfg, allocator, dest, order[lower]) catch |err| switch (err) {
-                        // Said at the end, after every key, as the whole read says it: a key out of order is found first.
-                        error.MissingField => level.missing = true,
-                        else => return err,
-                    };
-                    level.cursor = lower + 1;
+                    try fillAbsent(s, T, info, cfg, allocator, dest, order, lower, level);
                 }
             }
             level.pick = rank;
@@ -443,11 +431,7 @@ pub fn structValue(
     }
     inline for (0..fields) |rank| {
         if (rank >= level.cursor) {
-            typed.fillField(s, T, info, cfg, allocator, dest, order[rank]) catch |err| switch (err) {
-                error.MissingField => level.missing = true,
-                else => return err,
-            };
-            level.cursor = rank + 1;
+            try fillAbsent(s, T, info, cfg, allocator, dest, order, rank, level);
         }
     }
     if (level.missing) return error.MissingField;
@@ -482,7 +466,7 @@ pub fn list(
         level.count = len;
         level.phase = 1;
     }
-    const items = @as([*]Item, @ptrCast(@alignCast(level.items.?)))[0..level.count];
+    const items = levelItems(Item, level);
     while (level.index < level.count) {
         try typed.deserializeElement(s, info.child, &items[level.index], allocator, deserializer, cfg, diagnostics, track_diagnostics, level.index, bounds, rc);
         level.index += 1;
@@ -568,7 +552,7 @@ pub fn sortedMap(
         level.count = count;
         level.phase = 1;
     }
-    const entries = @as([*]Item, @ptrCast(@alignCast(level.items.?)))[0..level.count];
+    const entries = levelItems(Item, level);
     while (level.index < level.count) {
         if (level.phase == 1) {
             if (!rc.leaf.started) try deserializer.checkKey();
