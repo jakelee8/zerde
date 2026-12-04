@@ -206,10 +206,7 @@ pub fn Reader(comptime Config: type) type {
         fn commitHead(self: *Self, peeked: Peeked) !Header {
             const header = peeked.header;
             self.items += 1;
-            if (self.items > self.maxItems()) return error.TooManyItems;
-            if (header.major == 6) return error.UnexpectedTag;
-            if (header.indefinite or !cbor.isShortestHead(header)) return error.NonDeterministicEncoding;
-            if (header.major == 7 and !cbor.isPreferredFloat(header)) return error.NonDeterministicEncoding;
+            try self.refuseHead(header, self.items);
             const from_pending = self.pending_len;
             const from_chunk = peeked.len - from_pending;
             @memcpy(self.head_bytes[0..from_pending], self.pending[0..from_pending]);
@@ -219,6 +216,15 @@ pub fn Reader(comptime Config: type) type {
             self.pending_len = 0;
             self.position += peeked.len;
             return header;
+        }
+
+        /// What a head is refused for, in the whole-input reader's order: more than `max_items` heads once this one is
+        /// counted (`items`), a tag, and what the deterministic encoding does not allow.
+        fn refuseHead(self: *const Self, header: Header, items: usize) !void {
+            if (items > self.maxItems()) return error.TooManyItems;
+            if (header.major == 6) return error.UnexpectedTag;
+            if (header.indefinite or !cbor.isShortestHead(header)) return error.NonDeterministicEncoding;
+            if (header.major == 7 and !cbor.isPreferredFloat(header)) return error.NonDeterministicEncoding;
         }
 
         fn takeHead(self: *Self) !Header {
@@ -292,12 +298,12 @@ pub fn Reader(comptime Config: type) type {
             if (restricts_keys and !cbor.kindAllowed(self.key_kinds, cbor.keyKindOf(header))) return error.UnexpectedType;
         }
 
-        /// Checks the kind of the key in front, which is not taken, before the typed read takes it. A tag is
-        /// `error.UnexpectedTag`, as it is from `peekKind`.
+        /// Checks the key in front, which is not taken, before the typed read takes it: the checks of its head
+        /// (`refuseHead`, as taking it would make) and then its kind, in the order of the whole-input reader.
         pub fn checkKey(self: *Self) !void {
             if (!restricts_keys) return;
             const header = (try self.peekHead()).header;
-            if (header.major == 6) return error.UnexpectedTag;
+            try self.refuseHead(header, self.items + 1);
             try self.checkKeyHeader(header);
         }
 

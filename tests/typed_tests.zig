@@ -10866,3 +10866,61 @@ test "a ReadConfig written with list literals applies its lists" {
     try expectProfile(Probe, profile, error.UnexpectedType, &.{ 0xa1, 0x80, 0x00 });
     try expectProfile(Probe, profile, error.UnexpectedToken, &.{ 0xa1, 0x00, 0xf7 });
 }
+
+/// The whole strict read and the resumable read agree on `input` for the input cut at every offset: the same error, or equal values.
+fn expectSameAtEveryCut(comptime T: type, comptime read_cfg: anytype, input: []const u8) !void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const whole = wholeOutcome(T, .{}, read_cfg, arena, input);
+    for (0..input.len + 1) |cut| {
+        const got = chunkedOutcome(T, .{}, read_cfg, arena, input, &.{cut});
+        switch (whole) {
+            .err => |expected| if (got != .err or got.err != expected) {
+                std.debug.print("cut {d}: whole {s}, chunks {s}\n", .{ cut, @errorName(expected), if (got == .err) @errorName(got.err) else "a value" });
+                return error.TestUnexpectedResult;
+            },
+            .value => |expected| {
+                if (got != .value) {
+                    std.debug.print("cut {d}: whole read a value, chunks {s}\n", .{ cut, @errorName(got.err) });
+                    return error.TestUnexpectedResult;
+                }
+                try std.testing.expectEqualDeep(expected, got.value);
+            },
+        }
+    }
+}
+
+test "a resumable read checks a key's head before its kind, as the whole read does, at every cut" {
+    const text_only = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
+    const integers = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .unsigned, .negative } };
+    // A head longer than it needs to be, an indefinite key, a float that is not in its shortest width, a tag, :
+    // each is refused for its head before the key's kind is judged.
+    const keys = [_][]const u8{
+        &.{ 0x18, 0x01 },
+        &.{ 0x7f, 0x61, 'a', 0xff },
+        &.{ 0xfb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0 },
+        &.{ 0xc1, 0x61, 'a' },
+        &.{ 0xd9, 0xd9, 0xf7, 0x61, 'a' },
+        &.{ 0x61, 'a' },
+    };
+    for (keys) |key| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.append(allocator, 0xa1);
+        try input.appendSlice(allocator, key);
+        try input.append(allocator, 0x01);
+        try expectSameAtEveryCut(ProfileText, text_only, input.items);
+        try expectSameAtEveryCut(ProfileText, integers, input.items);
+        try expectSameAtEveryCut(ProfileInt, text_only, input.items);
+        try expectSameAtEveryCut(ProfileUnion, text_only, input.items);
+        try expectSameAtEveryCut(ProfileUnion, integers, input.items);
+        try expectSameAtEveryCut(ProfileLabels, text_only, input.items);
+        try expectSameAtEveryCut(ProfileLabels, integers, input.items);
+    }
+    // The error each of them is: the head's, not the kind's.
+    try expectRefusedInChunks(ProfileInt, .{}, text_only, error.NonDeterministicEncoding, &.{ 0xa1, 0x18, 0x01, 0x01 });
+    try expectRefusedInChunks(ProfileLabels, .{}, integers, error.NonDeterministicEncoding, &.{ 0xa1, 0x7f, 0x61, 'a', 0xff, 0x01 });
+    try expectRefusedInChunks(ProfileLabels, .{}, text_only, error.UnexpectedTag, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x01 });
+
+}
