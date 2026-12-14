@@ -163,6 +163,9 @@ pub fn unionRepr(comptime T: type) meta.UnionRepr {
 
 /// The kinds of value each variant of untagged union `T` takes, in declaration order, in a format that has a byte-string kind
 /// (CBOR; JSON has none, so `bytes` is `string` there). A compile error where the union could not be compiled for a read.
+/// The kinds are the kinds of token: a number goes to the integer variant when it is written as an integer that the variant's
+/// type holds, and to the float variant otherwise, so a reader that dispatches on these sets alone sends `2.0` to the float
+/// variant but cannot tell that `300` is a float for a `u8`.
 pub fn variantKinds(comptime T: type, comptime cfg: anytype) []const diagnostic.KindSet {
     if (comptime meta.unionRepr(T) != .untagged) @compileError("variantKinds needs an untagged union (`serde.union_repr = .untagged`): " ++ @typeName(T));
     return untagged.plan(T, cfg, true).kinds;
