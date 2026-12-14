@@ -62,7 +62,7 @@ A union has at most one variant of kind `integer` and one of kind `float` (two o
   no pick, so an integer that does not fit is the usual `error.IntegerOverflow`.
 - A float variant reads a non-finite or out-of-range float by the existing float rules: JSON `1e999` is
   `error.FloatOutOfRange`; CBOR NaN and infinity are values unless `refuse_non_finite`; `refuse_negative_zero` refuses `f98000`.
-- The one-variant rows mirror a plain field, where `f64` takes an integer token and `i64` refuses a float token. A strict CBOR
+- The one-variant rows mirror a plain field, where `f64` takes an integer token and `i64` takes a float token as its format's integer field does (JSON: a whole number; CBOR: none). A strict CBOR
   read takes integer `02` for a float-only union, as a strict `f64` field does: two encodings of one value, the existing
   float-field rule.
 
