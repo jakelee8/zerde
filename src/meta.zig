@@ -55,10 +55,10 @@ pub const OptionalPolicy = enum {
 /// `.integer`.
 pub const EnumRepr = enum { name, integer };
 
-/// How a tagged union is written. `.external` is the variant's name, or a one-entry map of name and payload. `.by_kind` writes
-/// the payload alone and reads the variant from the kind of the value in the input (`by_kind.zig`). A property of the type
-/// (`pub const serde = .{ .union_repr = .by_kind }`), never of a call.
-pub const UnionRepr = enum { external, by_kind };
+/// How a tagged union is written. `.external` is the variant's name, or a one-entry map of name and payload. `.untagged` writes
+/// the payload alone and reads the variant from the kind of the value in the input (`untagged.zig`). A property of the type
+/// (`pub const serde = .{ .union_repr = .untagged }`), never of a call.
+pub const UnionRepr = enum { external, untagged };
 
 /// The representation `T` declares.
 pub fn unionRepr(comptime T: type) UnionRepr {
@@ -66,16 +66,16 @@ pub fn unionRepr(comptime T: type) UnionRepr {
     return .external;
 }
 
-/// The compile errors of a union's representation: a call-site `union_repr`, and for a by-kind union the options that name
+/// The compile errors of a union's representation: a call-site `union_repr`, and for an untagged union the options that name
 /// variants (its variants have no names on the wire).
 pub fn checkUnionRepr(comptime T: type, comptime cfg: anytype) void {
     comptime {
-        if (cfgHasField(cfg, "union_repr")) @compileError("union_repr is a property of the union type (`pub const serde = .{ .union_repr = .by_kind }`), not of a call: " ++ @typeName(T));
-        if (unionRepr(T) != .by_kind) return;
-        if (serdeHasField(T, "rename_all")) @compileError("a union read by kind has no variant names, so rename_all has no meaning: " ++ @typeName(T));
+        if (cfgHasField(cfg, "union_repr")) @compileError("union_repr is a property of the union type (`pub const serde = .{ .union_repr = .untagged }`), not of a call: " ++ @typeName(T));
+        if (unionRepr(T) != .untagged) return;
+        if (serdeHasField(T, "rename_all")) @compileError("an untagged union has no variant names, so rename_all has no meaning: " ++ @typeName(T));
         for (@typeInfo(T).@"union".field_names) |name| {
             for ([_][]const u8{ "rename", "key" }) |option| {
-                if (fieldOverrideHas(T.serde, name, option)) @compileError("a union read by kind has no variant names, so `" ++ option ++ "` of `" ++ name ++ "` has no meaning: " ++ @typeName(T));
+                if (fieldOverrideHas(T.serde, name, option)) @compileError("an untagged union has no variant names, so `" ++ option ++ "` of `" ++ name ++ "` has no meaning: " ++ @typeName(T));
             }
         }
     }

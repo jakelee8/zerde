@@ -207,7 +207,7 @@ pub fn build(b: *std.Build) void {
         test_modules.append(b.allocator, generated_mod) catch @panic("OOM");
     }
 
-    inline for (.{ "invalid_tests", "fuzz_tests", "property_tests", "typed_tests", "by_kind_tests" }) |name| {
+    inline for (.{ "invalid_tests", "fuzz_tests", "property_tests", "typed_tests", "untagged_tests" }) |name| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
             .target = target,
@@ -255,22 +255,22 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/allowed_key_kinds_tuple.zig", "so write it as `&.{...}`: cbor.MapKeyKind" },
         .{ "tests/compile_fail/encode_unbounded.zig", "has no bound a decode can rely on: max_items" },
         .{ "tests/compile_fail/encode_arena_size_unbounded.zig", "has no bound a decode can rely on: max_items" },
-        .{ "tests/compile_fail/by_kind_overlap_integer.zig", "so a union read by kind cannot tell them apart (a tagged union can): by_kind_overlap_integer.Bad" },
-        .{ "tests/compile_fail/by_kind_overlap_nested.zig", "so a union read by kind cannot tell them apart (a tagged union can): by_kind_overlap_nested.Bad" },
-        .{ "tests/compile_fail/by_kind_overlap_bytes_json.zig", "so a union read by kind cannot tell them apart (a tagged union can): by_kind_overlap_bytes_json.Bad" },
-        .{ "tests/compile_fail/by_kind_no_kind_optional.zig", "an optional would take null a second time; a variant without payload takes null: by_kind_no_kind_optional.Bad" },
-        .{ "tests/compile_fail/by_kind_no_kind_raw.zig", "a Raw item may be of any kind: by_kind_no_kind_raw.Bad" },
-        .{ "tests/compile_fail/by_kind_no_kind_pointer.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: by_kind_no_kind_pointer.Bad" },
-        .{ "tests/compile_fail/by_kind_no_kind_hook.zig", "its wire form is a hook: by_kind_no_kind_hook.Bad" },
-        .{ "tests/compile_fail/by_kind_optional_null.zig", "would read back as none: by_kind_optional_null.Scalar" },
-        .{ "tests/compile_fail/by_kind_rename.zig", "has no variant names, so `rename` of `number` has no meaning: by_kind_rename.Bad" },
-        .{ "tests/compile_fail/by_kind_call_site.zig", "not of a call: by_kind_call_site.Plain" },
-        .{ "tests/compile_fail/by_kind_msgpack.zig", "does not support unions: by_kind_msgpack.Bad" },
-        .{ "tests/compile_fail/by_kind_call_site_write.zig", "not of a call: by_kind_call_site_write.Plain" },
-        .{ "tests/compile_fail/by_kind_optional_null_write.zig", "would read back as none: by_kind_optional_null_write.Scalar" },
-        .{ "tests/compile_fail/by_kind_rename_all.zig", "has no variant names, so rename_all has no meaning: by_kind_rename_all.Bad" },
-        .{ "tests/compile_fail/by_kind_key.zig", "has no variant names, so `key` of `text` has no meaning: by_kind_key.Bad" },
-        .{ "tests/compile_fail/stream_check_by_kind_depth.zig", "and this one's struct holds some: stream_check_by_kind_depth.Inner" },
+        .{ "tests/compile_fail/untagged_overlap_integer.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_integer.Bad" },
+        .{ "tests/compile_fail/untagged_overlap_nested.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_nested.Bad" },
+        .{ "tests/compile_fail/untagged_overlap_bytes_json.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_bytes_json.Bad" },
+        .{ "tests/compile_fail/untagged_no_kind_optional.zig", "an optional would take null a second time; a variant without payload takes null: untagged_no_kind_optional.Bad" },
+        .{ "tests/compile_fail/untagged_no_kind_raw.zig", "a Raw item may be of any kind: untagged_no_kind_raw.Bad" },
+        .{ "tests/compile_fail/untagged_no_kind_pointer.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: untagged_no_kind_pointer.Bad" },
+        .{ "tests/compile_fail/untagged_no_kind_hook.zig", "its wire form is a hook: untagged_no_kind_hook.Bad" },
+        .{ "tests/compile_fail/untagged_optional_null.zig", "would read back as none: untagged_optional_null.Scalar" },
+        .{ "tests/compile_fail/untagged_rename.zig", "has no variant names, so `rename` of `number` has no meaning: untagged_rename.Bad" },
+        .{ "tests/compile_fail/untagged_call_site.zig", "not of a call: untagged_call_site.Plain" },
+        .{ "tests/compile_fail/untagged_msgpack.zig", "does not support unions: untagged_msgpack.Bad" },
+        .{ "tests/compile_fail/untagged_call_site_write.zig", "not of a call: untagged_call_site_write.Plain" },
+        .{ "tests/compile_fail/untagged_optional_null_write.zig", "would read back as none: untagged_optional_null_write.Scalar" },
+        .{ "tests/compile_fail/untagged_rename_all.zig", "has no variant names, so rename_all has no meaning: untagged_rename_all.Bad" },
+        .{ "tests/compile_fail/untagged_key.zig", "has no variant names, so `key` of `text` has no meaning: untagged_key.Bad" },
+        .{ "tests/compile_fail/stream_check_untagged_depth.zig", "and this one's struct holds some: stream_check_untagged_depth.Inner" },
     }) |case| {
         const compile_fail = b.addTest(.{
             .root_module = b.createModule(.{

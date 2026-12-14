@@ -271,7 +271,7 @@ pub fn BsonSerializer(comptime Config: type) type {
 
 pub fn BsonDeserializer(comptime Config: type) type {
     return struct {
-        /// A byte string is a kind of its own, apart from text (`by_kind.hasByteStrings`).
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.

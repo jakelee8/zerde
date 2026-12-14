@@ -5,7 +5,7 @@ const zerde = @import("zerde");
 const Bad = union(enum) {
     small: i32,
     large: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 test "overlap" {

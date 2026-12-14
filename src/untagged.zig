@@ -1,6 +1,6 @@
-//! Unions chosen by the kind of the value (`serde.union_repr = .by_kind`).
+//! Unions chosen by the kind of the value (`serde.union_repr = .untagged`).
 //!
-//! A by-kind union is written as its payload alone, and read by looking at the kind of the next value: null, bool, integer,
+//! An untagged union is written as its payload alone, and read by looking at the kind of the next value: null, bool, integer,
 //! float, string, bytes, array or object (`diagnostic.Kind` without `.tag`). Each kind belongs to at most one variant, which
 //! this file checks when the type is compiled, so a read never tries one variant after another: it peeks, picks, reads. That
 //! is what lets the resumable read, which cannot go back over chunks it has taken, read such a union.
@@ -30,12 +30,12 @@ pub fn hasByteStrings(comptime F: type) bool {
 }
 
 /// How many levels of nesting a union adds to a walk that counts them: a tagged union is a container on the wire (a map of
-/// one entry) and a by-kind union is not.
+/// one entry) and an untagged union is not.
 pub fn unionDepth(comptime T: type) usize {
-    return if (comptime meta.unionRepr(T) == .by_kind) 0 else 1;
+    return if (comptime meta.unionRepr(T) == .untagged) 0 else 1;
 }
 
-/// What a by-kind union does with the kinds of value.
+/// What an untagged union does with the kinds of value.
 pub const Plan = struct {
     /// The kinds each variant takes, in declaration order.
     kinds: []const KindSet,
@@ -70,7 +70,7 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime bytes: bool) Plan 
             while (it.next()) |kind| {
                 if (owner[@backingInt(kind)]) |first| {
                     @compileError("variants `" ++ info.field_names[first] ++ "` and `" ++ name ++ "` both take " ++ @tagName(kind) ++
-                        ", so a union read by kind cannot tell them apart (a tagged union can): " ++ @typeName(T));
+                        ", so an untagged union cannot tell them apart (a tagged union can): " ++ @typeName(T));
                 }
                 owner[@backingInt(kind)] = index;
                 taken.insert(kind);
@@ -122,8 +122,8 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
             break :blk KindSet.initOne(.object);
         },
         .@"union" => |u| blk: {
-            if (u.tag_type == null) refuse(Union, variant, "an untagged union has no wire form");
-            if (meta.unionRepr(Payload) == .by_kind) break :blk plan(Payload, cfg, bytes).taken;
+            if (u.tag_type == null) refuse(Union, variant, "a union without a tag type has no wire form");
+            if (meta.unionRepr(Payload) == .untagged) break :blk plan(Payload, cfg, bytes).taken;
             // A tagged union is its variant's key when the variant has no payload, and a map of one entry otherwise.
             var set = KindSet.empty;
             for (u.field_names, u.field_types) |name, P| {
@@ -140,11 +140,11 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
     };
 }
 
-/// Whether a value of union `T` can be a null on the wire: a by-kind union with a variant that takes null, directly or in a
-/// by-kind union it holds. An optional of it could not tell its own null from that variant.
+/// Whether a value of union `T` can be a null on the wire: an untagged union with a variant that takes null, directly or in a
+/// untagged union it holds. An optional of it could not tell its own null from that variant.
 pub fn takesNull(comptime T: type) bool {
     comptime {
-        if (@typeInfo(T) != .@"union" or meta.unionRepr(T) != .by_kind) return false;
+        if (@typeInfo(T) != .@"union" or meta.unionRepr(T) != .untagged) return false;
         for (@typeInfo(T).@"union".field_types) |Payload| {
             if (Payload == void or takesNull(Payload)) return true;
         }
@@ -155,6 +155,6 @@ pub fn takesNull(comptime T: type) bool {
 /// The compile error of an optional whose child takes null.
 pub fn assertOptionalChild(comptime Child: type) void {
     if (comptime takesNull(Child)) {
-        @compileError("an optional of a union read by kind takes null twice, so Some(null variant) would read back as none: " ++ @typeName(Child));
+        @compileError("an optional of an untagged union takes null twice, so Some(null variant) would read back as none: " ++ @typeName(Child));
     }
 }

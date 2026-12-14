@@ -11,7 +11,7 @@
 const std = @import("std");
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
-const by_kind = @import("by_kind.zig");
+const untagged = @import("untagged.zig");
 const diagnostic = @import("diagnostic.zig");
 
 /// What a type is on the wire, at the level a generator branches on.
@@ -153,25 +153,25 @@ pub fn writeOrder(comptime T: type, comptime Format: type, comptime cfg: anytype
     }
 }
 
-/// How union `T` is written: `.external` (a variant's name, or a map of name and payload) or `.by_kind` (the payload alone, the
-/// variant chosen by the kind of the value; see `variantKinds`). For a by-kind union `variants(T, cfg).wire` names nothing on
+/// How union `T` is written: `.external` (a variant's name, or a map of name and payload) or `.untagged` (the payload alone, the
+/// variant chosen by the kind of the value; see `variantKinds`). For an untagged union `variants(T, cfg).wire` names nothing on
 /// the wire.
 pub fn unionRepr(comptime T: type) meta.UnionRepr {
     if (@typeInfo(T) != .@"union") @compileError("unionRepr needs a union: " ++ @typeName(T));
     return meta.unionRepr(T);
 }
 
-/// The kinds of value each variant of by-kind union `T` takes, in declaration order, in a format that has a byte-string kind
+/// The kinds of value each variant of untagged union `T` takes, in declaration order, in a format that has a byte-string kind
 /// (CBOR; JSON has none, so `bytes` is `string` there). A compile error where the union could not be compiled for a read.
 pub fn variantKinds(comptime T: type, comptime cfg: anytype) []const diagnostic.KindSet {
-    if (comptime meta.unionRepr(T) != .by_kind) @compileError("variantKinds needs a union read by kind (`serde.union_repr = .by_kind`): " ++ @typeName(T));
-    return by_kind.plan(T, cfg, true).kinds;
+    if (comptime meta.unionRepr(T) != .untagged) @compileError("variantKinds needs an untagged union (`serde.union_repr = .untagged`): " ++ @typeName(T));
+    return untagged.plan(T, cfg, true).kinds;
 }
 
 /// One variant of a tagged union.
 pub const VariantInfo = struct {
     name: []const u8,
-    /// How the variant is named on the wire: its name, or an integer `key`. Nothing on the wire for a union read by kind.
+    /// How the variant is named on the wire: its name, or an integer `key`. Nothing on the wire for an untagged union.
     wire: meta.FieldKey,
     /// The payload type; `void` for a variant that is only its key.
     type: type,

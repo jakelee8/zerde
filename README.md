@@ -241,7 +241,7 @@ An enum is written as its name by default. Set `pub const serde = .{ .enum_repr 
 
 ### Unions by kind
 
-Some data has no tag: the next value is a number, a string, a list or a map, and that alone says which variant it is. `pub const serde = .{ .union_repr = .by_kind }` on a union writes the payload alone and reads the variant from the kind of the value in the input. It is a property of the union type (a call-site `union_repr` is a compile error), and it works in CBOR and JSON, in the whole-input read, the resumable read and both writes. `Wire(T)` and tagged unions are unchanged.
+Some data has no tag: the next value is a number, a string, a list or a map, and that alone says which variant it is. `pub const serde = .{ .union_repr = .untagged }` on a union writes the payload alone and reads the variant from the kind of the value in the input. It is a property of the union type (a call-site `union_repr` is a compile error), and it works in CBOR and JSON, in the whole-input read, the resumable read and both writes. `Wire(T)` and tagged unions are unchanged.
 
 ```zig
 const Scalar = union(enum) {
@@ -250,13 +250,13 @@ const Scalar = union(enum) {
     integer: i64,
     float: f64,
     text: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 const Item = union(enum) {
     scalar: Scalar,
     list: []const Scalar,
     object: zerde.SortedMap(Scalar),
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 ```
 
@@ -282,7 +282,7 @@ A number is an integer or a float by its token, never by its value: in JSON a fr
 
 A value that no variant takes is `error.UnexpectedType`, and with diagnostics `expected` is the kinds the union takes (plus `integer` when it has a float variant) and `found` is the kind of the value, also when the dispatched payload refuses it (an integer variant given `2.5`). A tagged union reports the kinds of its payload instead. The path has no segment for the variant. A CBOR tag is not a kind: `error.UnexpectedTag`, and tag 55799 is read through as for any typed value. The payload is read by the rules of its type, so strict CBOR, repeated keys, `SortedMap` order, bounds and limits hold inside it.
 
-A by-kind union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it. `plans/union-by-kind.md` has the design and its reasons.
+A by-kind union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it. `plans/untagged-unions.md` has the design and its reasons.
 
 ### Packed structs
 
@@ -466,7 +466,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 - `wire.describe(T, cfg)` returns the layout as a comptime tree (`Node`: kind, size, alignment, and for each member its name, wire key and `@offsetOf` offset), so a generator of accessors for another language needs no layout rule of its own.
 - `wire.Hooked(T)` (and `wire.HookedWith(T, serde_cfg)`, which gives the inner type a call site's config) is a struct field type for a wire value inside a larger typed message. Its decode hook reads a `T` with `reader.readTyped(T, allocator, serde_cfg)` and converts it. It takes the base from `reader.userData()`, the word a caller sets on a deserializer it builds itself (`d.user_data = base`; `zerde.typed.deserialize` reads through it). The default is 0, which is right on wasm32. Like `decode`, it needs a fixed-buffer allocator. It has no encode hook, because an encode hook streams and has no allocator to rebuild the typed value in. Write a wire value with `wire.encode`.
 
-A type with no wire layout (a hook type, a tuple, an untagged union, a nested optional) is a compile error.
+A type with no wire layout (a hook type, a tuple, a union without a tag type, a nested optional) is a compile error.
 
 ### Reader modes and limits
 

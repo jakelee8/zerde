@@ -2,7 +2,7 @@
 
 A tagged union (`union(enum)`) is written as its variant name, or as a one-entry map of name and payload, and read from that
 form only. Some data has no tag: the next value is a number, a string, a list or a map, and that alone says which variant it
-is. `serde.union_repr = .by_kind` drops the tag. The variant is chosen by the kind of the value in the input, and a write puts
+is. `serde.union_repr = .untagged` drops the tag. The variant is chosen by the kind of the value in the input, and a write puts
 out the payload alone.
 
 Scope: CBOR and JSON; the whole-input typed read, the resumable (CBOR) read, the typed write and the resumable write. `Wire(T)`
@@ -73,7 +73,7 @@ A union has at most one variant of kind `integer` and one of kind `float` (two o
 
 ### D4. The kind of each payload type
 
-`by_kind.zig` computes the kinds a variant takes from its payload type. The result depends on the format only through one fact,
+`untagged.zig` computes the kinds a variant takes from its payload type. The result depends on the format only through one fact,
 whether it has a byte-string kind (`has_byte_strings`); JSON has none, so bytes fold into `string`.
 
 Exclusivity by kind, checked when the type is compiled, is the rule of Avro ("unions may not contain more than one schema with
@@ -112,7 +112,7 @@ the kind.
 
 ### D5. Declaration
 
-`pub const serde = .{ .union_repr = .by_kind }` on a tagged union; `.external` is the default and the tagged form. The spelling
+`pub const serde = .{ .union_repr = .untagged }` on a tagged union; `.external` is the default and the tagged form. The spelling
 follows `enum_repr`, leaves room for other representations, and avoids `untagged`, whose meaning in serde is first match in
 order. It is a property of the type: a call-site `union_repr` is a compile error where a union is walked. For a by-kind union,
 `rename_all` in its `serde`, and `rename` or `key` in `serde.fields.<variant>`, are compile errors (the variants have no names on
@@ -125,7 +125,7 @@ a by-kind union that takes null (directly or in a by-kind union it holds) is a c
 `supports_unions`; `has_byte_strings` when it has a byte-string kind (CBOR, the chunk reader, and the MessagePack and BSON
 deserializers, which have no unions); a deserializer's `peekNumberIsFloat`, called only when a union has both number variants;
 optionally a serializer's `emitFloatAsFloat`, for a format whose float text can read back as an integer token (JSON).
-`typed.bytesKinds` uses the same predicate as `by_kind.hasByteStrings`.
+`typed.bytesKinds` uses the same predicate as `untagged.hasByteStrings`.
 
 ## Design
 
@@ -135,7 +135,7 @@ optionally a serializer's `emitFloatAsFloat`, for a format whose float text can 
 one function, as `deserializeOptional` is: it takes its frame with `enterRead(rc, &local)`.
 
 ```
-plan   = comptime by_kind.plan(T, cfg, hasByteStrings(D))
+plan   = comptime untagged.plan(T, cfg, hasByteStrings(D))
 level  = enterRead(rc, &local); defer leaveRead(rc)
 first  = level.phase == 0
 if first:
@@ -172,7 +172,7 @@ levels carry what a resumable write has done.
 
 ### Depth, frames and sizes
 
-A tagged union is a container on the wire; a by-kind union is not. `by_kind.unionDepth(T)` is 1 for a tagged union and 0 for a
+A tagged union is a container on the wire; a by-kind union is not. `untagged.unionDepth(T)` is 1 for a tagged union and 0 for a
 by-kind one, and every walk that counts nesting uses it: `wire.zig` `typedOwned`, `rebuildOwned`, `checkBytes`,
 `assertStreamChecks`, `holdsStreamText`, and `rebuild` (whose `enter` and `leave` hold `wire.encode` to the read's `max_depth`).
 In `resumable.zig`, the read takes one frame for the union (it holds `level.pick`) but the frames go on into its payload:
@@ -205,7 +205,7 @@ allocated, so the byte terms of the region sizes charge only the largest variant
 
 ## Checks
 
-Tests are in `tests/by_kind_tests.zig` and `tests/compile_fail/by_kind_*.zig` (and `stream_check_by_kind_depth.zig`): a round trip
+Tests are in `tests/untagged_tests.zig` and `tests/compile_fail/untagged_*.zig` (and `stream_check_untagged_depth.zig`): a round trip
 of every variant in JSON, lenient and deterministic CBOR; the number rule in both formats; what a float variant writes; the kind
 surviving a transcode; text against bytes; null; diagnostics (the union's kinds, a bounds failure, a wrong field, tags); the
 payload's own rules; the resumable read cut at every offset and byte by byte; the resumable write in the smallest windows; a
@@ -216,7 +216,7 @@ and the six `wire.zig` depth mutants that existed are re-pointed to the new text
 ## Benchmark impact
 
 - The by-kind branches are comptime: `deserializeUnion` and `serializeValue` return into `deserializeByKind` and
-  `serializeByKind` under `if (comptime meta.unionRepr(T) == .by_kind)`, so a type without the option instantiates the same code
+  `serializeByKind` under `if (comptime meta.unionRepr(T) == .untagged)`, so a type without the option instantiates the same code
   as before. `peekNumberIsFloat`, `emitFloatAsFloat` and `has_byte_strings` are used only by a by-kind union.
   `deserializeFieldValue` keeps its signature (`deserializeBoundedOrPlain` is an inline helper of the same body).
 - `json.emitFloat` is not edited. This is a claim by construction; `bench-json`, `bench-cbor` and `bench-wire` (which writes and

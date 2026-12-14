@@ -98,8 +98,8 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const ty
                 for (info.field_types) |PayloadType| {
                     if (PayloadType != void) longest = @max(longest, longestKey(PayloadType, cfg, inner));
                 }
-                // A union read by kind has no names on the wire.
-                if (meta.unionRepr(T) != .by_kind) for (info.field_names) |name| {
+                // An untagged union has no names on the wire.
+                if (meta.unionRepr(T) != .untagged) for (info.field_names) |name| {
                     longest = @max(longest, name.len);
                 };
             },
@@ -126,7 +126,7 @@ fn depthOf(comptime cfg: anytype) usize {
 
 /// The frames a read holds while it is in a value of type `T` until it reaches the first container inside, that one included: an
 /// optional and a pointer to one value take one each, and a list, an array, a struct, a tagged union or a sorted map is a container
-/// and takes one. A union read by kind takes one of its own and the frames of its payload. A string, a number or a `Raw` takes none.
+/// and takes one. An untagged union takes one of its own and the frames of its payload. A string, a number or a `Raw` takes none.
 fn wrapFrames(comptime T: type) usize {
     return switch (@typeInfo(T)) {
         .optional => |info| 1 + wrapFrames(info.child),
@@ -136,8 +136,8 @@ fn wrapFrames(comptime T: type) usize {
             else => 0,
         },
         .array => |info| if (info.child == u8) 0 else 1,
-        // A union read by kind is not a container: the frames go on into its payload, below its own frame.
-        .@"union" => |info| if (meta.unionRepr(T) == .by_kind) blk: {
+        // An untagged union is not a container: the frames go on into its payload, below its own frame.
+        .@"union" => |info| if (meta.unionRepr(T) == .untagged) blk: {
             var most: usize = 0;
             for (info.field_types) |PayloadType| most = @max(most, wrapFrames(PayloadType));
             break :blk 1 + most;
@@ -169,11 +169,11 @@ fn mostFrames(comptime T: type, comptime cfg: anytype, comptime path: []const ty
                 },
                 else => {},
             },
-            // For a union read by kind, `wrapFrames` of the union already holds its payload's frames, so a step from a container
+            // For an untagged union, `wrapFrames` of the union already holds its payload's frames, so a step from a container
             // above it counts them there and the union adds only the steps below its payloads.
             .@"union" => |info| for (info.field_types) |PayloadType| {
                 if (PayloadType == void) continue;
-                const step = if (meta.unionRepr(T) == .by_kind) 0 else wrapFrames(PayloadType);
+                const step = if (meta.unionRepr(T) == .untagged) 0 else wrapFrames(PayloadType);
                 most = @max(most, @max(step, mostFrames(PayloadType, cfg, inner)));
             },
             .@"struct" => |info| {

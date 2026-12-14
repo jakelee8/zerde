@@ -305,7 +305,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         /// A tagged union is a one-entry map, and a struct field may have an integer key.
         pub const supports_unions = true;
-        /// A byte string is a kind of its own, apart from text (`by_kind.hasByteStrings`).
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.

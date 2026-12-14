@@ -154,7 +154,7 @@ pub fn JsonSerializer(comptime Config: type) type {
             try self.writer.writeAll(floatText(&buffer, value));
         }
 
-        /// `emitFloat` for the float payload of a union read by kind (`by_kind.zig`): the text of a whole number gets `.0`
+        /// `emitFloat` for the float payload of an untagged union (`untagged.zig`): the text of a whole number gets `.0`
         /// (`2` is `2.0`, `-0` is `-0.0`), so that it reads back as a float token and not as an integer one. A text that has a
         /// point or an exponent is as `emitFloat` writes it.
         pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {

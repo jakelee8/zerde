@@ -5,7 +5,7 @@ const zerde = @import("zerde");
 const Scalar = union(enum) {
     none: void,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 test "optional" {
