@@ -15,6 +15,12 @@ const FloatDoc = struct {
     value: f64,
 };
 
+const ByKindNumber = union(enum) {
+    integer: i64,
+    float: f64,
+    pub const serde = .{ .union_repr = .by_kind };
+};
+
 const BlobDoc = struct {
     id: u8,
     data: zerde.ByteString,
@@ -151,4 +157,12 @@ test "invalid json corpus: number_overflow.json" {
 
 test "invalid json corpus: nesting_too_deep.json" {
     try invalid.expectTextParseFails(zerde.json, ProbeDoc, "nesting_too_deep.json", @embedFile("corpus_invalid/json/nesting_too_deep.json"), .{}, .{});
+}
+
+test "invalid json corpus: union_by_kind_no_variant.json" {
+    try invalid.expectTextParseFails(zerde.json, ByKindNumber, "union_by_kind_no_variant.json", @embedFile("corpus_invalid/json/union_by_kind_no_variant.json"), .{}, .{});
+}
+
+test "invalid cbor corpus: union_by_kind_no_variant.cbor" {
+    try invalid.expectBinaryParseFails(zerde.cbor, ByKindNumber, "union_by_kind_no_variant.cbor", @embedFile("corpus_invalid/cbor/union_by_kind_no_variant.cbor"), .{}, .{});
 }

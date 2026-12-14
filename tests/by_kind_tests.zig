@@ -1007,3 +1007,260 @@ test "a union read by kind round-trips through the wire layout" {
     try std.testing.expectEqual(@as(u8, 1), number.tag);
     try std.testing.expectEqual(@as(i64, 7), number.payload.number);
 }
+
+// ---- 14. a differential test against zerde.Value ---------------------------------------------------------------------
+//
+// `zerde.Value` takes any shape, so it says what the input is, not what a type takes. A generator draws a tree, a printer
+// writes it as JSON and as CBOR (floats with a point, so the kind is in the text), `Value` confirms the printer, `accepts` says
+// from the type and the tree alone, as the rules of this feature are written, whether a read of it must succeed, and the read
+// must agree. A value that was read is written back, and `Value` must read the text as the tree it began as.
+
+const Tree = union(enum) {
+    null,
+    boolean: bool,
+    integer: i64,
+    float: f64,
+    text: []const u8,
+    array: []const Tree,
+    object: []const Pair,
+
+    const Pair = struct { key: []const u8, value: Tree };
+};
+
+// In the order of a `SortedMap`: shorter keys first, then bytewise.
+const key_pool = [_][]const u8{ "a", "b", "w", "dims", "rank", "tags" };
+const text_pool = [_][]const u8{ "", "a", "hello", "snow \u{2603}" };
+const float_pool = [_]f64{ 0.0, -0.0, 1.5, 2.0, -3.25, 1e20, 1e-7, 123456.789 };
+const int_pool = [_]i64{ 0, 1, -1, 7, 255, 65536, std.math.maxInt(i64), std.math.minInt(i64) };
+
+fn genTree(random: std.Random, arena: std.mem.Allocator, depth: usize) !Tree {
+    const options: usize = if (depth == 0) 5 else 7;
+    switch (random.uintLessThan(usize, options)) {
+        0 => return .null,
+        1 => return .{ .boolean = random.boolean() },
+        2 => return .{ .integer = int_pool[random.uintLessThan(usize, int_pool.len)] },
+        3 => return .{ .float = float_pool[random.uintLessThan(usize, float_pool.len)] },
+        4 => return .{ .text = text_pool[random.uintLessThan(usize, text_pool.len)] },
+        5 => {
+            const items = try arena.alloc(Tree, random.uintLessThan(usize, 4));
+            for (items) |*item| item.* = try genTree(random, arena, depth - 1);
+            return .{ .array = items };
+        },
+        else => {
+            var members: std.ArrayList(Tree.Pair) = .empty;
+            for (key_pool) |key| {
+                if (members.items.len < 3 and random.boolean()) {
+                    try members.append(arena, .{ .key = key, .value = try genTree(random, arena, depth - 1) });
+                }
+            }
+            return .{ .object = try members.toOwnedSlice(arena) };
+        },
+    }
+}
+
+fn printJson(tree: Tree, w: *std.Io.Writer) !void {
+    switch (tree) {
+        .null => try w.writeAll("null"),
+        .boolean => |b| try w.writeAll(if (b) "true" else "false"),
+        .integer => |n| try w.print("{d}", .{n}),
+        .float => |f| {
+            var buffer: [64]u8 = undefined;
+            const text = try std.fmt.bufPrint(&buffer, "{d}", .{f});
+            try w.writeAll(text);
+            if (std.mem.indexOfAny(u8, text, ".e") == null) try w.writeAll(".0");
+        },
+        .text => |s| try w.print("\"{s}\"", .{s}),
+        .array => |items| {
+            try w.writeByte('[');
+            for (items, 0..) |item, i| {
+                if (i != 0) try w.writeByte(',');
+                try printJson(item, w);
+            }
+            try w.writeByte(']');
+        },
+        .object => |members| {
+            try w.writeByte('{');
+            for (members, 0..) |member, i| {
+                if (i != 0) try w.writeByte(',');
+                try w.print("\"{s}\":", .{member.key});
+                try printJson(member.value, w);
+            }
+            try w.writeByte('}');
+        },
+    }
+}
+
+fn printHead(w: *std.Io.Writer, major: u8, n: u64) !void {
+    var buffer: [9]u8 = undefined;
+    try w.writeAll(buffer[0..zerde.cbor.writeHead(&buffer, major, n)]);
+}
+
+fn printCbor(tree: Tree, w: *std.Io.Writer) !void {
+    switch (tree) {
+        .null => try w.writeByte(0xf6),
+        .boolean => |b| try w.writeByte(if (b) 0xf5 else 0xf4),
+        .integer => |n| if (n >= 0) try printHead(w, 0, @intCast(n)) else try printHead(w, 1, @intCast(-1 - n)),
+        .float => |f| {
+            try w.writeByte(0xfb);
+            try w.writeInt(u64, @bitCast(f), .big);
+        },
+        .text => |s| {
+            try printHead(w, 3, s.len);
+            try w.writeAll(s);
+        },
+        .array => |items| {
+            try printHead(w, 4, items.len);
+            for (items) |item| try printCbor(item, w);
+        },
+        .object => |members| {
+            try printHead(w, 5, members.len);
+            for (members) |member| {
+                try printHead(w, 3, member.key.len);
+                try w.writeAll(member.key);
+                try printCbor(member.value, w);
+            }
+        },
+    }
+}
+
+fn valueMatches(v: zerde.Value, tree: Tree) bool {
+    switch (tree) {
+        .null => return v == .null,
+        .boolean => |b| return v == .bool and v.bool == b,
+        .integer => |n| return v == .integer and v.integer == n,
+        .float => |f| return v == .float and @as(u64, @bitCast(v.float)) == @as(u64, @bitCast(f)),
+        .text => |s| return v == .string and std.mem.eql(u8, v.string.bytes, s),
+        .array => |items| {
+            if (v != .array or v.array.len != items.len) return false;
+            for (v.array, items) |got, want| if (!valueMatches(got, want)) return false;
+            return true;
+        },
+        .object => |members| {
+            if (v != .object or v.object.len != members.len) return false;
+            for (v.object, members) |got, want| {
+                if (!std.mem.eql(u8, got.key.bytes, want.key) or !valueMatches(got.value, want.value)) return false;
+            }
+            return true;
+        },
+    }
+}
+
+const TreeTag = std.meta.Tag(Tree);
+
+/// Whether a value of type `P` takes values of the kind `tag`.
+fn takes(comptime P: type, tag: TreeTag) bool {
+    switch (@typeInfo(P)) {
+        .void => return tag == .null,
+        .bool => return tag == .boolean,
+        .int => return tag == .integer,
+        .float => return tag == .float,
+        .pointer => |p| return if (p.child == u8) tag == .text else tag == .array,
+        .@"struct" => return tag == .object,
+        .@"union" => |u| {
+            inline for (u.field_types) |Variant| if (takes(Variant, tag)) return true;
+            return false;
+        },
+        else => return false,
+    }
+}
+
+/// The variant of union `U` that a value of kind `tag` goes to: the one that takes the kind, and for a number the one of the kind of
+/// its token, or else the one number variant there is.
+fn variantOf(comptime U: type, tag: TreeTag) ?usize {
+    const fields = @typeInfo(U).@"union".field_types;
+    const want: [2]TreeTag = switch (tag) {
+        .integer => .{ .integer, .float },
+        .float => .{ .float, .integer },
+        else => .{ tag, tag },
+    };
+    for (want) |kind| {
+        inline for (fields, 0..) |Variant, i| if (takes(Variant, kind)) return i;
+    }
+    return null;
+}
+
+/// Whether a read of `tree` as a `T` succeeds, by the rules of this feature and nothing of its code.
+fn accepts(comptime T: type, tree: Tree) bool {
+    switch (@typeInfo(T)) {
+        .void => return tree == .null,
+        .bool => return tree == .boolean,
+        .int => return tree == .integer,
+        .float => return tree == .float or tree == .integer,
+        .pointer => |p| {
+            if (p.child == u8) return tree == .text;
+            if (tree != .array) return false;
+            for (tree.array) |item| if (!accepts(p.child, item)) return false;
+            return true;
+        },
+        .@"struct" => {
+            if (tree != .object) return false;
+            for (tree.object) |member| if (!accepts(T.Value, member.value)) return false;
+            return true;
+        },
+        .@"union" => |u| {
+            const index = variantOf(T, tree) orelse return false;
+            inline for (u.field_types, 0..) |Variant, i| if (i == index) return accepts(Variant, tree);
+            return false;
+        },
+        else => return false,
+    }
+}
+
+/// `writes_back` is false where a read widens an integer to a float, which a write then gives as the float it is.
+fn differentialOnce(comptime T: type, comptime Format: type, comptime writes_back: bool, seed: u64) !void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const tree = try genTree(prng.random(), arena_state.allocator(), 3);
+
+    var input: std.Io.Writer.Allocating = .init(allocator);
+    defer input.deinit();
+    if (Format == zerde.json) try printJson(tree, &input.writer) else try printCbor(tree, &input.writer);
+    {
+        var parsed = try zerde.value.parseSlice(Format, allocator, input.written());
+        defer parsed.deinit(allocator);
+        try std.testing.expect(valueMatches(parsed, tree));
+    }
+
+    const result = zerde.parseSlice(Format, T, allocator, input.written());
+    if (accepts(T, tree)) {
+        const read = try result;
+        defer zerde.free(allocator, read);
+        if (!writes_back) return;
+        var output: std.Io.Writer.Allocating = .init(allocator);
+        defer output.deinit();
+        try zerde.serialize(Format, &output.writer, read);
+        var again = try zerde.value.parseSlice(Format, allocator, output.written());
+        defer again.deinit(allocator);
+        try std.testing.expect(valueMatches(again, tree));
+    } else if (result) |read| {
+        zerde.free(allocator, read);
+        return error.TestExpectedError;
+    } else |_| {}
+}
+
+fn differentialAll(seed: u64) !void {
+    inline for (.{ zerde.json, zerde.cbor }) |Format| {
+        try differentialOnce(Scalar, Format, true, seed);
+        try differentialOnce(Item, Format, true, seed);
+        try differentialOnce(Items, Format, true, seed);
+        try differentialOnce(Json, Format, true, seed);
+        try differentialOnce(Num2, Format, true, seed);
+        try differentialOnce(IntOnly, Format, true, seed);
+        try differentialOnce(FloatOnly, Format, false, seed);
+    }
+}
+
+test "a read agrees with the rules of the feature for trees of every shape, and writes the tree back" {
+    for (0..300) |seed| try differentialAll(seed);
+}
+
+fn fuzzDifferential(_: void, smith: *std.testing.Smith) !void {
+    var buffer: [16]u8 = undefined;
+    const len = smith.slice(&buffer);
+    try differentialAll(std.hash.Wyhash.hash(0, buffer[0..len]));
+}
+
+test "fuzz: a read agrees with the rules of the feature" {
+    try std.testing.fuzz({}, fuzzDifferential, .{});
+}
