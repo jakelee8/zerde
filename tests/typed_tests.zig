@@ -5304,6 +5304,240 @@ test "a ZON float field refuses a literal out of its range, as JSON does" {
     try expectZonField(f64, -std.math.inf(f64), "-inf");
 }
 
+// ---- TOML numbers, YAML numbers, and floats written so that they read back -------------------------------------------------
+
+const FloatBox = struct { a: f64 };
+const FloatList = struct { a: []const f64 };
+
+fn expectSameFloat(expected: f64, actual: f64) !void {
+    if (std.math.isNan(expected)) return std.testing.expect(std.math.isNan(actual));
+    try std.testing.expectEqual(@as(u64, @bitCast(expected)), @as(u64, @bitCast(actual)));
+}
+
+const written_floats = [_]f64{ 2.0, 1e20, 1e39, 1e300, std.math.inf(f64), -std.math.inf(f64), std.math.nan(f64), -0.0, 5e-324, 1.5, -2.0 };
+
+test "a float written to TOML or YAML reads back as a float of the same value" {
+    inline for (.{ zerde.toml, zerde.yaml }) |Format| {
+        for (written_floats) |value| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try zerde.serialize(Format, &out.writer, FloatBox{ .a = value });
+            const back = try zerde.parseSlice(Format, FloatBox, allocator, out.written());
+            try expectSameFloat(value, back.a);
+        }
+        const list = FloatList{ .a = &written_floats };
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(Format, &out.writer, list);
+        const back = try zerde.parseSlice(Format, FloatList, allocator, out.written());
+        defer allocator.free(back.a);
+        try std.testing.expectEqual(written_floats.len, back.a.len);
+        for (written_floats, back.a) |want, got| try expectSameFloat(want, got);
+    }
+}
+
+test "TOML and YAML write a float with a point or an exponent, and their own words for infinity and NaN" {
+    inline for (.{
+        .{ 2.0, "a = 2.0\n", "a: 2.0" },
+        .{ 1e20, "a = 100000000000000000000.0\n", "a: 100000000000000000000.0" },
+        .{ 1e39, "a = 1e+39\n", "a: 1e+39" },
+        .{ 1e300, "a = 1e+300\n", "a: 1e+300" },
+        .{ -0.0, "a = -0.0\n", "a: -0.0" },
+        .{ 1.5, "a = 1.5\n", "a: 1.5" },
+        .{ std.math.inf(f64), "a = inf\n", "a: .inf" },
+        .{ -std.math.inf(f64), "a = -inf\n", "a: -.inf" },
+        .{ std.math.nan(f64), "a = nan\n", "a: .nan" },
+    }) |case| {
+        const value: f64 = case[0];
+        var toml_out: std.Io.Writer.Allocating = .init(allocator);
+        defer toml_out.deinit();
+        try zerde.serialize(zerde.toml, &toml_out.writer, FloatBox{ .a = value });
+        try std.testing.expectEqualStrings(case[1], toml_out.written());
+        var yaml_out: std.Io.Writer.Allocating = .init(allocator);
+        defer yaml_out.deinit();
+        try zerde.serialize(zerde.yaml, &yaml_out.writer, FloatBox{ .a = value });
+        try std.testing.expectEqualStrings(case[2], yaml_out.written());
+    }
+}
+
+test "a dynamic Value of floats is written to TOML and YAML so that it reads back" {
+    // A CBOR map of one float: 2.0, 1e39, 1e300, infinity, -infinity and NaN, each as a double.
+    const wants = [_]f64{ 2.0, 1e39, 1e300, std.math.inf(f64), -std.math.inf(f64), std.math.nan(f64) };
+    for (wants) |want| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.appendSlice(allocator, &.{ 0xa1, 0x61, 'a', 0xfb });
+        var bits: [8]u8 = undefined;
+        std.mem.writeInt(u64, &bits, @bitCast(want), .big);
+        try input.appendSlice(allocator, &bits);
+        var value = try zerde.value.parseSlice(zerde.cbor, allocator, input.items);
+        defer value.deinit(allocator);
+        inline for (.{ zerde.toml, zerde.yaml }) |Format| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try zerde.value.serialize(Format, &out.writer, value);
+            const back = try zerde.parseSlice(Format, FloatBox, allocator, out.written());
+            try expectSameFloat(want, back.a);
+        }
+    }
+}
+
+const NumberDoc = struct { a: i64, b: f64, c: f64, d: f64, e: u32, f: f64, g: f64, h: f64, i: f64, j: f64, k: u32, l: u8, m: u8 };
+
+test "TOML reads every number of the TOML 1.0 grammar" {
+    const doc =
+        \\a = 1_000
+        \\b = 1_000.5
+        \\c = 1e1_0
+        \\d = 1e06
+        \\e = 0x0001
+        \\f = inf
+        \\g = +inf
+        \\h = -inf
+        \\i = nan
+        \\j = -nan
+        \\k = 0xDEAD_BEEF
+        \\l = 0o17
+        \\m = 0b1010
+        \\
+    ;
+    const got = try zerde.parseSlice(zerde.toml, NumberDoc, allocator, doc);
+    try std.testing.expectEqual(@as(i64, 1000), got.a);
+    try std.testing.expectEqual(@as(f64, 1000.5), got.b);
+    try std.testing.expectEqual(@as(f64, 1e10), got.c);
+    try std.testing.expectEqual(@as(f64, 1e6), got.d);
+    try std.testing.expectEqual(@as(u32, 1), got.e);
+    try std.testing.expectEqual(std.math.inf(f64), got.f);
+    try std.testing.expectEqual(std.math.inf(f64), got.g);
+    try std.testing.expectEqual(-std.math.inf(f64), got.h);
+    try std.testing.expect(std.math.isNan(got.i) and std.math.isNan(got.j));
+    try std.testing.expectEqual(@as(u32, 0xDEADBEEF), got.k);
+    try std.testing.expectEqual(@as(u8, 15), got.l);
+    try std.testing.expectEqual(@as(u8, 10), got.m);
+    try std.testing.expectEqual(@as(i64, -1000), (try zerde.parseSlice(zerde.toml, struct { x: i64 }, allocator, "x = -1_000\n")).x);
+    try std.testing.expectEqual(@as(i64, 7), (try zerde.parseSlice(zerde.toml, struct { x: i64 }, allocator, "x = +7\n")).x);
+}
+
+fn expectTomlNumberError(expected: anyerror, text: []const u8) !void {
+    const source = try std.fmt.allocPrint(allocator, "x = {s}\n", .{text});
+    defer allocator.free(source);
+    try std.testing.expectError(expected, zerde.parseSlice(zerde.toml, struct { x: f64 }, allocator, source));
+}
+
+test "TOML refuses a number that the TOML 1.0 grammar does not allow" {
+    // An underscore stands between two digits only.
+    for ([_][]const u8{ "1__0", "1_", "1_.5", "1._5", "0x_1", "1e_1", "1e1_", "0x1_", "0b1__0", "1_e1" }) |text| try expectTomlNumberError(error.InvalidNumber, text);
+    try expectTomlNumberError(error.UnexpectedToken, "_1");
+    // No sign on a prefixed integer, no point without a digit after it, no leading zero in a decimal integer part.
+    try expectTomlNumberError(error.InvalidNumber, "+0x1");
+    try expectTomlNumberError(error.InvalidNumber, "-0b1");
+    try expectTomlNumberError(error.InvalidNumber, "1.");
+    try expectTomlNumberError(error.InvalidNumber, "1e");
+    try expectTomlNumberError(error.UnexpectedToken, ".5");
+    try expectTomlNumberError(error.TrailingCharacters, "0123");
+    try expectTomlNumberError(error.TrailingCharacters, "00.5");
+    try expectTomlNumberError(error.TrailingCharacters, "0X1");
+    try expectTomlNumberError(error.TrailingCharacters, "infinity2");
+    try expectTomlNumberError(error.UnexpectedToken, "Inf");
+    try expectTomlNumberError(error.InvalidNumber, "0o8");
+    try expectTomlNumberError(error.InvalidNumber, "0b2");
+    // An integer beyond 128 bits is not a number this reader holds.
+    try expectTomlNumberError(error.InvalidNumber, "1_" ++ comptime longName(60, '0'));
+    try expectTomlNumberError(error.InvalidNumber, "0x1" ++ comptime longName(40, '0'));
+    // A TOML integer field refuses a float, as every self-describing format but JSON does.
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.toml, struct { x: u8 }, allocator, "x = 2.0\n"));
+}
+
+test "TOML reads a float of any length, with underscores or without" {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
+    try text.appendSlice(allocator, "x = 1.");
+    for (0..80) |_| try text.appendSlice(allocator, "0_0");
+    try text.appendSlice(allocator, "1\n");
+    const got = try zerde.parseSlice(zerde.toml, struct { x: f64 }, allocator, text.items);
+    try std.testing.expectEqual(@as(f64, 1.0), got.x);
+    // The same digits without any `_` are read in place.
+    var plain: std.ArrayList(u8) = .empty;
+    defer plain.deinit(allocator);
+    try plain.appendSlice(allocator, "x = 1.");
+    for (0..160) |_| try plain.append(allocator, '0');
+    try plain.appendSlice(allocator, "1\n");
+    try std.testing.expectEqual(@as(f64, 1.0), (try zerde.parseSlice(zerde.toml, struct { x: f64 }, allocator, plain.items)).x);
+}
+
+test "YAML reads .inf and .nan as floats, a hex integer with an E as an integer, and refuses an overflowing float" {
+    const Doc = struct { x: f64 };
+    for ([_][]const u8{ ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF" }) |text| {
+        const source = try std.fmt.allocPrint(allocator, "x: {s}\n", .{text});
+        defer allocator.free(source);
+        try std.testing.expectEqual(std.math.inf(f64), (try zerde.parseSlice(zerde.yaml, Doc, allocator, source)).x);
+    }
+    for ([_][]const u8{ "-.inf", "-.Inf", "-.INF" }) |text| {
+        const source = try std.fmt.allocPrint(allocator, "x: {s}\n", .{text});
+        defer allocator.free(source);
+        try std.testing.expectEqual(-std.math.inf(f64), (try zerde.parseSlice(zerde.yaml, Doc, allocator, source)).x);
+    }
+    for ([_][]const u8{ ".nan", ".NaN", ".NAN" }) |text| {
+        const source = try std.fmt.allocPrint(allocator, "x: {s}\n", .{text});
+        defer allocator.free(source);
+        try std.testing.expect(std.math.isNan((try zerde.parseSlice(zerde.yaml, Doc, allocator, source)).x));
+    }
+    try std.testing.expectEqual(std.math.inf(f32), (try zerde.parseSlice(zerde.yaml, struct { x: f32 }, allocator, "x: .inf\n")).x);
+    // Other words stay strings, and an integer field refuses a float word.
+    for ([_][]const u8{ ".infx", "inf", "+.nan", "nan", ".inf.", "..inf" }) |word| {
+        const source = try std.fmt.allocPrint(allocator, "x: {s}\n", .{word});
+        defer allocator.free(source);
+        const text = try zerde.parseSlice(zerde.yaml, struct { x: []const u8 }, allocator, source);
+        defer allocator.free(text.x);
+        try std.testing.expectEqualStrings(word, text.x);
+    }
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, struct { x: i64 }, allocator, "x: .inf\n"));
+    // A hex integer has digits `e` and `E`, which do not make it a float.
+    try std.testing.expectEqual(@as(u8, 30), (try zerde.parseSlice(zerde.yaml, struct { x: u8 }, allocator, "x: 0x1E\n")).x);
+    try std.testing.expectEqual(@as(u8, 14), (try zerde.parseSlice(zerde.yaml, struct { x: u8 }, allocator, "x: 0xe\n")).x);
+    try std.testing.expectEqual(@as(u64, 0xFFFFFFFFFFFFFFFE), (try zerde.parseSlice(zerde.yaml, struct { x: u64 }, allocator, "x: 0xFFFFFFFFFFFFFFFE\n")).x);
+    try std.testing.expectEqual(@as(i64, -30), (try zerde.parseSlice(zerde.yaml, struct { x: i64 }, allocator, "x: -0x1E\n")).x);
+    // A hex float is still a float: an integer field refuses it, a float field reads it.
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, struct { x: u8 }, allocator, "x: 0x1.8p3\n"));
+    try std.testing.expectEqual(@as(f64, 12), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 0x1.8p3\n")).x);
+    // A number too large for its float field is not infinity.
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 1e999\n"));
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.yaml, Doc, allocator, "x: -1e999\n"));
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.yaml, struct { x: f32 }, allocator, "x: 1e50\n"));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, struct { x: i64 }, allocator, "x: 1e999\n"));
+    // A field that is skipped is not read as a float.
+    try std.testing.expectEqual(@as(f64, 1.5), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "y: 1e999\nx: 1.5\n")).x);
+}
+
+test "TOML refuses a float too large for its field, and takes an inf literal" {
+    const Doc = struct { x: f64 };
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.toml, Doc, allocator, "x = 1e999\n"));
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.toml, Doc, allocator, "x = -1e999\n"));
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.toml, struct { x: f32 }, allocator, "x = 1e50\n"));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.toml, struct { x: i64 }, allocator, "x = 1e999\n"));
+    try std.testing.expectEqual(@as(f64, 1.5), (try zerde.parseSlice(zerde.toml, Doc, allocator, "y = 1e999\nx = 1.5\n")).x);
+    try std.testing.expectEqual(@as(f64, 3), (try zerde.parseSlice(zerde.toml, Doc, allocator, "x = 3\n")).x);
+}
+
+test "a string that reads back as another kind of YAML scalar is written quoted" {
+    const Doc = struct { s: []const u8 };
+    const tricky = [_][]const u8{ ".inf", "+.inf", "-.inf", ".Inf", ".INF", ".nan", ".NaN", ".NAN", "0x1E", "0xe", "1e999", "2.0", "null", "true", "~", "yes", "12", "-3" };
+    for (tricky) |text| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(zerde.yaml, &out.writer, Doc{ .s = text });
+        try std.testing.expect(std.mem.indexOfScalar(u8, out.written(), '"') != null);
+        const back = try zerde.parseSlice(zerde.yaml, Doc, allocator, out.written());
+        defer allocator.free(back.s);
+        try std.testing.expectEqualStrings(text, back.s);
+    }
+    // A plain word is not quoted.
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.yaml, &out.writer, Doc{ .s = "hello" });
+    try std.testing.expectEqualStrings("s: hello", out.written());
+}
+
 // ---- fields declared in encoded-key order, and a strict read by merge walk ---------------------------------------
 
 fn FramePair(comptime in_order: bool) type {

@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const read_impl = @import("yaml_read.zig");
+const json_format = @import("json.zig");
 const root = @import("root.zig");
 const diagnostic_mod = @import("diagnostic.zig");
 
@@ -82,7 +83,7 @@ pub fn YamlSerializer(comptime Config: type) type {
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
             try self.prepareValuePrefix();
-            try self.writer.print("{}", .{value});
+            try writeFloat(self.writer, value);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -263,7 +264,8 @@ pub fn YamlSerializer(comptime Config: type) type {
         fn writeInlineValue(self: *Self, comptime T: type, value: T) !void {
             switch (@typeInfo(T)) {
                 .bool => try self.writer.writeAll(if (value) "true" else "false"),
-                .int, .comptime_int, .float, .comptime_float => try self.writer.print("{}", .{value}),
+                .int, .comptime_int => try self.writer.print("{}", .{value}),
+                .float, .comptime_float => try writeFloat(self.writer, @as(f64, value)),
                 .optional => {
                     if (value) |child| {
                         try self.writeInlineValue(@TypeOf(child), child);
@@ -454,6 +456,21 @@ fn isInlineSequenceElementType(comptime T: type) bool {
     };
 }
 
+/// A float as a YAML 1.2 float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits
+/// of `1e39`, which the reader takes for a string); `.inf`, `-.inf` and `.nan` are the core schema's own words.
+pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
+    if (std.math.isNan(value)) {
+        try writer.writeAll(".nan");
+        return;
+    }
+    if (std.math.isInf(value)) {
+        try writer.writeAll(if (value < 0) "-.inf" else ".inf");
+        return;
+    }
+    var buffer: [json_format.float_text_pointed_max]u8 = undefined;
+    try writer.writeAll(json_format.floatTextPointed(&buffer, value));
+}
+
 fn isPlainKey(key: []const u8) bool {
     if (key.len == 0) return false;
     for (key) |char| {
@@ -475,6 +492,9 @@ fn isPlainScalarString(value: []const u8) bool {
     {
         return false;
     }
+
+    // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`.
+    if (read_impl.classifyScalar(value) != .string) return false;
 
     if (std.fmt.parseInt(i128, value, 0)) |_| {
         return false;

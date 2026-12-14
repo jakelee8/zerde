@@ -151,14 +151,11 @@ pub fn JsonSerializer(comptime Config: type) type {
         }
 
         /// `emitFloat` for the float payload of an untagged union (`untagged.zig`): the text of a whole number gets `.0`
-        /// (`2` is `2.0`, `-0` is `-0.0`), so that it reads back as a float token and not as an integer one. A text that has a
-        /// point or an exponent is as `emitFloat` writes it.
+        /// (`2` is `2.0`, `-0` is `-0.0`), so that it reads back as a float token and not as an integer one (`floatTextPointed`).
         pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {
             if (!std.math.isFinite(value)) return error.NonFiniteFloat;
-            var buffer: [float_text_max]u8 = undefined;
-            const text = floatText(&buffer, value);
-            try self.writer.writeAll(text);
-            if (std.mem.indexOfAny(u8, text, ".e") == null) try self.writer.writeAll(".0");
+            var buffer: [float_text_pointed_max]u8 = undefined;
+            try self.writer.writeAll(floatTextPointed(&buffer, value));
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -1581,6 +1578,21 @@ pub fn floatText(buffer: *[float_text_max]u8, value: anytype) []const u8 {
         length += (std.fmt.bufPrint(buffer[length..], "{d}", .{exponent}) catch unreachable).len;
     }
     return buffer[0..length];
+}
+
+/// The most bytes `floatTextPointed` writes.
+pub const float_text_pointed_max = float_text_max + 2;
+
+/// `floatText` with `.0` appended when the text has neither a point nor an exponent: `2` is `2.0`, `-0` is `-0.0`,
+/// `100000000000000000000` is `100000000000000000000.0`, and `1e+21`, `1.5` and `5e-324` are as `floatText` writes them. A
+/// format whose integer and float are different tokens (YAML, TOML, the float of an untagged union in JSON) writes a float
+/// with this, so that it reads back as a float. A value that is not finite is Zig's `nan`/`inf`, which callers refuse before.
+pub fn floatTextPointed(buffer: *[float_text_pointed_max]u8, value: anytype) []const u8 {
+    const text = floatText(buffer[0..float_text_max], value);
+    if (std.mem.indexOfAny(u8, text, ".e") != null) return text;
+    buffer[text.len] = '.';
+    buffer[text.len + 1] = '0';
+    return buffer[0 .. text.len + 2];
 }
 
 /// The integer of a JSON number's text, for an integer field: an integer token is parsed as it is, and a token with a
