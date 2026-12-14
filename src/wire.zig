@@ -48,6 +48,7 @@ const root = @import("root.zig");
 const cbor = @import("cbor.zig");
 const json = @import("json.zig");
 const resumable = @import("resumable.zig");
+const by_kind = @import("by_kind.zig");
 const sizing = @import("sizing.zig");
 const growth = sizing.growth;
 
@@ -432,8 +433,10 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
             inline for (@typeInfo(T).@"union".field_names, @typeInfo(T).@"union".field_types, 0..) |name, PayloadType, index| {
                 if (wire.tag == index) {
                     if (PayloadType == void) break :blk @unionInit(T, name, {});
-                    try enter(limited, counts);
-                    defer leave(limited, counts);
+                    // A union read by kind is not a container: it opens no level (`by_kind.unionDepth`).
+                    const counted = comptime by_kind.unionDepth(T) == 1;
+                    if (counted) try enter(limited, counts);
+                    defer if (counted) leave(limited, counts);
                     const payload_bounds: meta.Bounds = comptime if (limited) |L| meta.effectiveBounds(T, name, L.serde) else .{};
                     break :blk @unionInit(T, name, try rebuild(PayloadType, limited, payload_bounds, counts, allocator, memory, @field(wire.payload, name)));
                 }
@@ -1107,7 +1110,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
         .@"union" => blk: {
             var most: Cost = .{};
             for (reflect.variants(T, cfg)) |variant| {
-                if (variant.type != void) most = most.most(rebuildOwned(variant.type, variant.bounds, cfg, limits, depth + 1));
+                if (variant.type != void) most = most.most(rebuildOwned(variant.type, variant.bounds, cfg, limits, depth + by_kind.unionDepth(T)));
             }
             break :blk most;
         },
@@ -1138,7 +1141,7 @@ fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, 
         .@"union" => blk: {
             var most: u64 = 0;
             for (reflect.variants(T, cfg)) |variant| {
-                if (variant.type != void) most = @max(most, checkBytes(variant.type, cfg, limits, depth + 1));
+                if (variant.type != void) most = @max(most, checkBytes(variant.type, cfg, limits, depth + by_kind.unionDepth(T)));
             }
             break :blk most;
         },
@@ -1165,7 +1168,7 @@ fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: 
             }
         },
         .@"union" => for (reflect.variants(T, cfg)) |variant| {
-            if (variant.type != void) assertStreamChecks(variant.type, cfg, limits, depth + 1);
+            if (variant.type != void) assertStreamChecks(variant.type, cfg, limits, depth + by_kind.unionDepth(T));
         },
         else => {},
     }
@@ -1191,7 +1194,7 @@ fn holdsStreamText(comptime T: type, comptime cfg: anytype, comptime limits: Lim
         },
         .@"union" => blk: {
             for (reflect.variants(T, cfg)) |variant| {
-                if (variant.type != void and holdsStreamText(variant.type, cfg, limits, depth + 1)) break :blk true;
+                if (variant.type != void and holdsStreamText(variant.type, cfg, limits, depth + by_kind.unionDepth(T))) break :blk true;
             }
             break :blk false;
         },
@@ -1285,7 +1288,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
         .@"union" => blk: {
             var most: Cost = .{};
             for (reflect.variants(T, cfg)) |variant| {
-                if (variant.type != void) most = most.most(typedOwned(variant.type, variant.bounds, cfg, limits, depth + 1));
+                if (variant.type != void) most = most.most(typedOwned(variant.type, variant.bounds, cfg, limits, depth + by_kind.unionDepth(T)));
             }
             break :blk most;
         },

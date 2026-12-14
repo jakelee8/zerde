@@ -154,6 +154,17 @@ pub fn JsonSerializer(comptime Config: type) type {
             try self.writer.writeAll(floatText(&buffer, value));
         }
 
+        /// `emitFloat` for the float payload of a union read by kind (`by_kind.zig`): the text of a whole number gets `.0`
+        /// (`2` is `2.0`, `-0` is `-0.0`), so that it reads back as a float token and not as an integer one. A text that has a
+        /// point or an exponent is as `emitFloat` writes it.
+        pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {
+            if (!std.math.isFinite(value)) return error.NonFiniteFloat;
+            var buffer: [float_text_max]u8 = undefined;
+            const text = floatText(&buffer, value);
+            try self.writer.writeAll(text);
+            if (std.mem.indexOfAny(u8, text, ".e") == null) try self.writer.writeAll(".0");
+        }
+
         pub fn emitString(self: *Self, value: []const u8) !void {
             try writeStringText(self.writer, value, readLimitFlag(self.cfg, "trusted_text", false));
         }
@@ -470,6 +481,14 @@ pub fn JsonDeserializer(comptime Config: type) type {
         // The typed layer uses this to branch for optionals, enums, and skipping.
         pub fn peekKind(self: *Self) !ValueKind {
             return peekValueKind(&self.parser);
+        }
+
+        /// After `peekKind` said `.number`: whether the number is written as a float (a fraction or an exponent), which is not
+        /// taken.
+        pub fn peekNumberIsFloat(self: *Self) !bool {
+            var parser = self.parser;
+            parser.skipWhitespace();
+            return (try parser.parseNumberSlice()).is_float;
         }
 
         pub fn readNull(self: *Self) !void {

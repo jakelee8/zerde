@@ -109,6 +109,7 @@ pub fn Reader(comptime Config: type) type {
         const restricts_simple = meta.hasField(Config, "allowed_simple_values");
 
         pub const supports_unions = true;
+        pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         pub const keyEncoder = cbor.encodeKey;
 
@@ -233,6 +234,11 @@ pub fn Reader(comptime Config: type) type {
             const header = (try self.peekHead()).header;
             if (header.major == 6) return error.UnexpectedTag;
             return cbor.headerKind(header);
+        }
+
+        /// After `peekKind` said `.number`: whether the head in front is a float, which is not taken.
+        pub fn peekNumberIsFloat(self: *Self) !bool {
+            return (try self.peekHead()).header.major == 7;
         }
 
         /// Takes a null, after `peekKind` said that is what is in front.

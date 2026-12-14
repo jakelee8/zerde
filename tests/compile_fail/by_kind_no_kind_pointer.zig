@@ -1,0 +1,13 @@
+//! A pointer to one value has no kind of its own.
+const std = @import("std");
+const zerde = @import("zerde");
+
+const Bad = union(enum) {
+    boxed: *const i64,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .by_kind };
+};
+
+test "no kind" {
+    _ = zerde.parseSlice(zerde.json, Bad, std.testing.allocator, "\"s\"") catch {};
+}
