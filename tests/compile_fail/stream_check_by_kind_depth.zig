@@ -1,4 +1,4 @@
-//! A union read by kind opens no container: two arrays and the checked struct reach `max_depth` 3, and the struct's text is found.
+//! A union read by kind opens no container: an array and the checked struct reach `max_depth` 2, and the struct's text is found.
 const zerde = @import("zerde");
 
 const Inner = struct {
@@ -17,7 +17,7 @@ const Choice = union(enum) {
 };
 
 test "stream decoder" {
-    var decoder: zerde.wire.StreamResumable(Choice, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8, .max_depth = 3 }) = undefined;
+    var decoder: zerde.wire.StreamResumable(Choice, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8, .max_depth = 2 }) = undefined;
     var output: [8]u8 = undefined;
     decoder.init(&output, 0);
 }

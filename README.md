@@ -239,6 +239,51 @@ A variant can have an integer key like a struct field (`.fields = .{ .get = .{ .
 
 An enum is written as its name by default. Set `pub const serde = .{ .enum_repr = .integer }` on the enum, or `.enum_repr = .integer` at the call site, to write its number instead. Such an enum reads only a number. An enum in name form reads a name or a number.
 
+### Unions by kind
+
+Some data has no tag: the next value is a number, a string, a list or a map, and that alone says which variant it is. `pub const serde = .{ .union_repr = .by_kind }` on a union writes the payload alone and reads the variant from the kind of the value in the input. It is a property of the union type (a call-site `union_repr` is a compile error), and it works in CBOR and JSON, in the whole-input read, the resumable read and both writes. `Wire(T)` and tagged unions are unchanged.
+
+```zig
+const Scalar = union(enum) {
+    none: void, // null
+    boolean: bool,
+    integer: i64,
+    float: f64,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .by_kind };
+};
+const Item = union(enum) {
+    scalar: Scalar,
+    list: []const Scalar,
+    object: zerde.SortedMap(Scalar),
+    pub const serde = .{ .union_repr = .by_kind };
+};
+```
+
+The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and `object`. Each variant takes the kinds of its payload:
+
+| payload | kind |
+| --- | --- |
+| `void` | null |
+| `bool` | bool |
+| an integer, a `packed struct`, an enum with `enum_repr = .integer` | integer |
+| a float | float |
+| an enum with `enum_repr = .name` | string (only: its number form is not a kind here) |
+| `[]const u8` | string |
+| `[N]u8`, `ByteString` | bytes; in JSON, which has no byte string, string |
+| any other slice or array | array |
+| a struct, a `SortedMap` | object |
+| a union read by kind | the kinds of its variants |
+| a tagged union | per variant: string (integer for an integer key) for one without payload, object for any other |
+
+Each kind may belong to at most one variant. A union that breaks this is a compile error that names the variants and the kind: two structs, `i32` and `i64`, `[]const u8` and `ByteString` in JSON. Keep the tagged form for such a union. A variant whose payload has no kind of its own is a compile error too: an optional (a `void` variant is the null), a pointer to one value, a `Raw`, a type with `zerdeDecode` or `zerdeEncode`, a tuple. `rename_all` on the union, and `rename` or `key` on a variant, are compile errors, since the variants have no names on the wire; `min`, `max`, `min_len`, `max_len` and `elem` apply to the payload. An optional of a union that takes null is a compile error, since `Some(null)` would read back as `none`. A call-site `enum_repr = .integer` can make a valid union overlap, by turning a name-form enum into an integer.
+
+A number is an integer or a float by its token, never by its value: in JSON a fraction or an exponent makes a float (`2` is an integer, `2.0`, `1e2` and `-0.0` are floats, `-0` is an integer), and in CBOR a head of major type 7 is a float. With an integer and a float variant, each token goes to its own variant. With only one of them, it takes every number and reads it as a field of its type would: a float variant takes `3` as 3.0, and an integer variant refuses `2.0` (`error.UnexpectedType`; JSON `integral_numbers` takes `2.0` and `1e2` there). An integer that does not fit its variant is `error.IntegerOverflow`; it is never offered to the float variant. A float variant writes a float token: CBOR already does (deterministic CBOR writes `2.0` as `f94000`), and JSON adds `.0` to a whole number (`2.0`, `-0.0`, `100000000000000000000.0`; `1e+21` and `1.5` are as ever). A plain float field is still written `2`. So JSON to CBOR to JSON through by-kind unions keeps each number's variant. Paths that know no types (`resumable.Render`, `zerde.Value`, `json.valueWriter`, the transcoder) write a float `2.0` as `2`, and a by-kind union that reads that JSON gets its integer variant. To keep the kind, read with a typed by-kind union, or use a union with a float variant and no integer variant, which takes `2` as well.
+
+A value that no variant takes is `error.UnexpectedType`, and with diagnostics `expected` is the kinds the union takes (plus `integer` when it has a float variant) and `found` is the kind of the value, also when the dispatched payload refuses it (an integer variant given `2.5`). A tagged union reports the kinds of its payload instead. The path has no segment for the variant. A CBOR tag is not a kind: `error.UnexpectedTag`, and tag 55799 is read through as for any typed value. The payload is read by the rules of its type, so strict CBOR, repeated keys, `SortedMap` order, bounds and limits hold inside it.
+
+A by-kind union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it. `plans/union-by-kind.md` has the design and its reasons.
+
 ### Packed structs
 
 A `packed struct` is one integer in every format: its backing integer, as an enum is its number under `enum_repr = .integer`. It is written and read as that integer in CBOR, JSON, MessagePack, BSON, the binary format, TOML, YAML and ZON, and a list or an optional of them is a list or an optional of integers. An object where the integer is due is a type error, as for any integer field. A field of the type is one value and has no members of its own: any struct-only option in the packed type's own `serde` (`rename_all`, `fields`, `extras`, `omit_null_fields`, `deny_unknown_fields`, `field_order`, `declared_in_order`), and a bound (`min`, `max`, `max_len`) on a field that holds one, are compile errors. A packed struct with `zerdeEncode` or `zerdeDecode` keeps its hooks.
@@ -329,7 +374,7 @@ The hooks work for any struct, union or enum, as a field, an element or an optio
 - `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it).
 - `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
-- `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
+- `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For a union read by kind that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(T, cfg)` gives the kinds each variant takes. `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
 
 A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/typed_tests.zig` builds a small declaration generator from it.
 
@@ -355,7 +400,7 @@ A write checks a `Raw` again, whatever made it, and refuses what would not read 
 
 `canonicalizeInto` differs from `canonicalize` in one way, so the two accept different inputs. `canonicalize` takes a map key that is an array or a map. `canonicalizeInto` refuses it with `error.UnexpectedType`, as the pull reader does, because ordering it would need its own canonical form kept, which has no bound. Repeated keys (any spelling, and 0.0 with -0.0) are `error.DuplicateField`.
 
-JSON writes a float as the shortest digits that read back to the same value, laid out as ECMAScript's Number::toString does (RFC 8785). The form is decimal from 1e-6 up to 1e21 (a whole number has no point: `100`), and scientific with a signed exponent otherwise (`1e+21`, `1.2345e-7`). So `JSON.stringify` writes the same bytes. Negative zero is the one difference: it is written `-0` so that it reads back as itself. No float is longer than 25 bytes (`f64`) or 41 (`f128`).
+JSON writes a float as the shortest digits that read back to the same value, laid out as ECMAScript's Number::toString does (RFC 8785). The form is decimal from 1e-6 up to 1e21 (a whole number has no point: `100`), and scientific with a signed exponent otherwise (`1e+21`, `1.2345e-7`). So `JSON.stringify` writes the same bytes. Negative zero is the one difference: it is written `-0` so that it reads back as itself. The float payload of a union read by kind is the exception: its whole numbers get `.0` (`2.0`, `-0.0`) so that they read back as floats; see [Unions by kind](#unions-by-kind). No float is longer than 25 bytes (`f64`) or 41 (`f128`).
 
 ### Resumable writes
 
@@ -365,13 +410,13 @@ Nothing is buffered, sorted or written twice. A window ends at a token or inside
 
 A window must hold one token. `Writer.min_window` is the minimum: 64 bytes for a number or head (which holds any float of either format), plus the longest field name in escaped form, plus 7. A smaller window is `error.WindowTooSmall`. Not supported (compile errors): extras, encode hooks and `bin`'s sequence path. The value must be the same in every call. `zig build bench-wire` measures the windows against the whole write on real text (`bench/WIRE.md`).
 
-`zerde.resumable.Render(json_cfg)` renders stored CBOR as JSON in windows. `fill(stored, window)` writes the bytes that result from reading the item with `cbor.pullReader` (strict) into `json.valueWriter`. Nothing is buffered or sorted: a deterministic item's keys are stored in the order the value writer sorts them into. A long string or byte string goes through the window a piece at a time. The first window decides everything that can fail for the whole item, so no window is written for an item that cannot be rendered. The item must be strict CBOR (`cbor.verifyStrict`), every map key must be text (`error.UnexpectedType`), every float must be finite (`error.NonFiniteFloat`), and, with bytes written as JSON strings (the default), every byte string must be UTF-8 (`error.InvalidUtf8`). Its state is a word or two for each open container, about 3.4 KB. A window needs `Render.min_window` (64) bytes. `zig build bench-wire` measures it against the whole render.
+`zerde.resumable.Render(json_cfg)` renders stored CBOR as JSON in windows. `fill(stored, window)` writes the bytes that result from reading the item with `cbor.pullReader` (strict) into `json.valueWriter`. Nothing is buffered or sorted: a deterministic item's keys are stored in the order the value writer sorts them into. A long string or byte string goes through the window a piece at a time. The first window decides everything that can fail for the whole item, so no window is written for an item that cannot be rendered. The item must be strict CBOR (`cbor.verifyStrict`), every map key must be text (`error.UnexpectedType`), every float must be finite (`error.NonFiniteFloat`), and, with bytes written as JSON strings (the default), every byte string must be UTF-8 (`error.InvalidUtf8`). Its state is a word or two for each open container, about 3.4 KB. A window needs `Render.min_window` (64) bytes. `zig build bench-wire` measures it against the whole render. Render knows no types, so it writes a float `2.0` as `2`, and a union read by kind that reads its output gets the integer variant; read the stored CBOR with a typed by-kind union, or use a union with a float variant and no integer variant, to keep the kind.
 
 ### Resumable reads
 
 `zerde.resumable.Decoder(T, serde_cfg, cbor_cfg).init(.{}, allocator)` reads a `T` from strict CBOR that arrives in pieces, as a request body does. `feed(chunk)` takes a whole chunk and returns whether the value is complete (`true`) or more is due (`false`). `finish()` gives the value, or `error.UnexpectedEndOfInput` if the input ended first. The chunks may be cut anywhere, including inside a head or a string, and a one-byte chunk works as well as a large one. For every way the input is cut, the value or the error is that of the whole-input strict read (`mode = .strict`, which `cbor_cfg` must set), except in the deliberate differences listed below. Bytes after the value are `error.TrailingCharacters`, and an error repeats on every later call. `zerde.chunk.Reader(Config)` is the reader under it. It keeps no input, only a head cut by the end of a chunk (8 bytes), the limits and three counters.
 
-The config bounds what the decoder keeps. The typed walk is the one of `parseSlice`: the same functions apply every rule of the schema, bound, optional policy and key. It writes into a destination (`typed.deserializeValue` takes a `*Of(T)`), so what a container has read so far is in the value, and a frame of the cursor keeps where it is: a few words per open container, optional or pointer. The cursor is sized at compile time from `max_depth` and from the type (`resumable.zig`). `max_input_bytes` and `max_items` bound the whole stream however it is cut. Each call goes down the same path of containers again, and each level continues from where it was, as in the resumable write.
+The config bounds what the decoder keeps. The typed walk is the one of `parseSlice`: the same functions apply every rule of the schema, bound, optional policy and key. It writes into a destination (`typed.deserializeValue` takes a `*Of(T)`), so what a container has read so far is in the value, and a frame of the cursor keeps where it is: a few words per open container, optional or pointer. The cursor is sized at compile time from `max_depth` and from the type (`resumable.zig`). `max_input_bytes` and `max_items` bound the whole stream however it is cut. Each call goes down the same path of containers again, and each level continues from where it was, as in the resumable write. A union read by kind takes a frame of its own but opens no container, so it adds no level of `max_depth`.
 
 A resumable read differs from a whole read in these deliberate ways:
 
@@ -411,7 +456,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 
   A struct with a `check` is checked on a typed copy of itself: the sink rebuilds it from the wire layout in the output, once the read has filled the output for that subtree, runs `check` and gives the rebuild back. The rebuild allocates the typed element of each list of non-scalar elements, which can be twice the wire element (text, bytes, a `Raw` and a list of scalars alias and cost nothing; a list of packed structs is not a scalar list). The bound adds the largest such rebuild over every struct with a `check` (`.output` of `regionSizes`, `resumableRegionSizes` and `streamRegionSizes`; 0 for a type with no `check`). In a `StreamResumable` read (the type itself, and `streamRegionSizes`) a text or byte string stays in the stream, which the check could not see, so a struct with a `check` that holds one (other than a sorted map's key) is a compile error; a `Raw` and a sorted map's keys are in the output, and the check reads them.
 
-  A key is never allocated (see [Names are matched, not allocated](#names-are-matched-not-allocated)), so the bound has no term for the keys of unions or structs. A pointer has no wire layout (use a slice or an optional). A type that recurses through a list is charged down to `max_depth`. The bound is computed in 64 bits and is a compile error only when it does not fit the target's `usize`. A bound set on a union variant (`serde.fields.<variant>`) applies to its payload, in the read and in the bound.
+  A key is never allocated (see [Names are matched, not allocated](#names-are-matched-not-allocated)), so the bound has no term for the keys of unions or structs. A pointer has no wire layout (use a slice or an optional). A type that recurses through a list is charged down to `max_depth`. The bound is computed in 64 bits and is a compile error only when it does not fit the target's `usize`. A bound set on a union variant (`serde.fields.<variant>`) applies to its payload, in the read and in the bound. A union read by kind adds no depth level to the bound, since it opens no container; a tagged union adds one.
 
   Only what is rewritten costs. A rewritten string (a JSON string with an escape, a chunked CBOR string, bytes decoded from base64) is measured first and written once, so it costs its length and nothing while it is built, and the strings together hold at most the input. A list costs the capacities an array list grows through. A `Raw` item costs only what the CBOR reader keeps to check its map keys (once, reused from one item to the next). It is a compile error when something a decode reaches has no bound, when a struct accepts unknown members (set `deny_unknown_fields`), or when a struct collects extras.
 

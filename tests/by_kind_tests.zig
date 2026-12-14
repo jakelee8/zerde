@@ -686,6 +686,14 @@ test "a resumable read of a union read by kind is the whole read, cut anywhere" 
     try expectChunked(Items, .{ .entries = &entries });
 }
 
+test "a resumable read keeps text and bytes apart, and sizes its state by the frames a union holds" {
+    try expectChunked(TextOrBlob, .{ .text = "some text" });
+    try expectChunked(TextOrBlob, .{ .blob = .{ .bytes = "some bytes" } });
+    // A union read by kind is one frame and its payload's: a struct below it is the second, and nothing is held for the steps below.
+    const PointDecoder = zerde.resumable.Decoder(PointOrNumber, .{}, chunk_read);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@FieldType(@FieldType(PointDecoder, "state"), "levels")).array.len);
+}
+
 test "a resumable read refuses what the whole strict read refuses, and a value no variant takes" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -820,19 +828,47 @@ const Region = struct {
 
 const wire_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_items = 64, .max_string_len = 16 };
 
+const Cell = struct {
+    a: u8,
+    pub const serde = .{ .deny_unknown_fields = true };
+};
+
 const Leaf = struct {
-    xs: []const u16,
-    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .xs = .{ .max_len = 4 } } };
+    cells: []const Cell,
+    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .cells = .{ .max_len = 8 } } };
     pub fn check(self: Leaf) anyerror!void {
         _ = self;
     }
 };
 
+/// Every list is bounded by its own `max_len`, so what each level of nesting costs is in the bound and not in a shared budget.
+const Ladder = union(enum) {
+    leaf: u8,
+    rungs: []const Ladder,
+    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .rungs = .{ .max_len = 2 } } };
+};
+
+const checked_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 16 };
+
+const ladder_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 16 };
+
+/// `depth` arrays of two items each, the second of which is the next array.
+fn ladder(arena: std.mem.Allocator, depth: usize) !Ladder {
+    var current: Ladder = .{ .rungs = try arena.dupe(Ladder, &.{ .{ .leaf = 1 }, .{ .leaf = 2 } }) };
+    for (1..depth) |_| {
+        const items = try arena.alloc(Ladder, 2);
+        items[0] = .{ .leaf = 1 };
+        items[1] = current;
+        current = .{ .rungs = items };
+    }
+    return current;
+}
+
 const Checked = union(enum) {
     leaf: Leaf,
     array: []const Checked,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .array = .{ .max_len = 1 } } };
 };
 
 const TaggedWire = union(enum) { text: []const u8, number: i64 };
@@ -882,29 +918,60 @@ test "a wire decode of the deepest value the config allows fits a region of exac
     try std.testing.expectError(error.CborNestingTooDeep, wire.decodeInto(zerde.cbor, Json, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..deeper_input.len], .{}, wire_read));
 }
 
+test "the bounds of a union read by kind count each level of nesting once, in a decode and in the rebuild of an encode" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const value = try ladder(arena_state.allocator(), 8);
+    const input = try deterministicBytes(Ladder, value);
+    defer allocator.free(input);
+
+    const sizes = comptime wire.regionSizes(zerde.cbor, Ladder, .{}, ladder_read);
+    var region: Region = .{};
+    @memcpy(region.bytes[0..input.len], input);
+    var scratch: [sizes.scratch]u8 align(16) = undefined;
+    const decoded = try wire.decodeInto(zerde.cbor, Ladder, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, ladder_read);
+    try std.testing.expect(decoded.used <= sizes.output);
+
+    var encode_arena: [wire.encodeArenaSize(zerde.cbor, Ladder, .{}, ladder_read)]u8 align(16) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&encode_arena);
+    var again: std.Io.Writer.Allocating = .init(allocator);
+    defer again.deinit();
+    try wire.encode(zerde.cbor, Ladder, &fixed, region.memory(), decoded.value, &again.writer, .{}, det, ladder_read);
+    try std.testing.expectEqualSlices(u8, input, again.written());
+
+    // A resumable decode of it, in a region of exactly its bound.
+    const resumable_sizes = comptime wire.resumableRegionSizes(Ladder, .{}, ladder_read);
+    var decoder: wire.Resumable(Ladder, .{}, ladder_read) = undefined;
+    decoder.init(region.bytes[2048..][0..resumable_sizes.output], region.base());
+    for (input) |byte| _ = try decoder.feed(&.{byte});
+    try std.testing.expect((try decoder.finish()).used <= resumable_sizes.output);
+}
+
 test "the rebuild for a check below union nesting is in regionSizes" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    // Six arrays, then a struct (the seventh container) and its list (the eighth): the deepest the config allows.
-    const xs = [_]u16{ 1, 2, 3, 4 };
-    var current: Checked = .{ .leaf = .{ .xs = &xs } };
-    for (0..6) |_| {
+    // Five arrays, then a struct, its list and the structs in it: eight containers, the deepest the config allows.
+    const cells: [8]Cell = @splat(.{ .a = 1 });
+    var current: Checked = .{ .leaf = .{ .cells = &cells } };
+    for (0..5) |_| {
         const items = try arena.alloc(Checked, 1);
         items[0] = current;
         current = .{ .array = items };
     }
     const input = try deterministicBytes(Checked, current);
     defer allocator.free(input);
-    const sizes = comptime wire.regionSizes(zerde.cbor, Checked, .{}, wire_read);
+    const sizes = comptime wire.regionSizes(zerde.cbor, Checked, .{}, checked_read);
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const decoded = try wire.decodeInto(zerde.cbor, Checked, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, wire_read);
+    const decoded = try wire.decodeInto(zerde.cbor, Checked, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read);
     try std.testing.expect(decoded.used <= sizes.output);
+    // The check rebuilds the struct and its list outside what the read keeps, in the same region: without room for it the read fails.
+    try std.testing.expectError(error.OutOfMemory, wire.decodeInto(zerde.cbor, Checked, region.bytes[1024..][0..decoded.used], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read));
     // The same read, resumably, into a region of exactly its bound.
-    const resumable_sizes = comptime wire.resumableRegionSizes(Checked, .{}, wire_read);
-    var decoder: wire.Resumable(Checked, .{}, wire_read) = undefined;
+    const resumable_sizes = comptime wire.resumableRegionSizes(Checked, .{}, checked_read);
+    var decoder: wire.Resumable(Checked, .{}, checked_read) = undefined;
     decoder.init(region.bytes[2048..][0..resumable_sizes.output], region.base());
     for (input) |byte| _ = try decoder.feed(&.{byte});
     const resumed = try decoder.finish();
