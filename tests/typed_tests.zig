@@ -3872,6 +3872,16 @@ test "trusted_text skips the UTF-8 check on read, in both formats, and nothing e
     try std.testing.expectError(error.InvalidUtf8, zerde.serializeWith(zerde.json, &out.writer, FramedJson{ .id = 1, .meta = .{ .bytes = "\"\xff\"" } }, .{}, .{ .trusted_text = true }));
 }
 
+test "trusted_text skips the UTF-8 check of the chunks of an indefinite-length text key" {
+    const Text = struct { s: []const u8 };
+    // The unknown key is the chunk 0xff, in an indefinite-length text string; the known key follows.
+    const input = [_]u8{ 0xa2, 0x7f, 0x61, 0xff, 0xff, 0x01, 0x61, 's', 0x61, 'a' };
+    try std.testing.expectError(error.InvalidUtf8, zerde.cbor.parseSlice(Text, allocator, &input));
+    const parsed = try zerde.cbor.parseSliceWith(Text, allocator, &input, .{}, .{ .trusted_text = true });
+    defer zerde.free(allocator, parsed);
+    try std.testing.expectEqualSlices(u8, "a", parsed.s);
+}
+
 test "trusted_text skips the UTF-8 check on write" {
     const Text = struct { s: []const u8 };
     var out: std.Io.Writer.Allocating = .init(allocator);
