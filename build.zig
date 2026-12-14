@@ -270,6 +270,10 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/untagged_optional_null_write.zig", "would read back as none: untagged_optional_null_write.Scalar" },
         .{ "tests/compile_fail/untagged_rename_all.zig", "has no variant names, so rename_all has no meaning: untagged_rename_all.Bad" },
         .{ "tests/compile_fail/untagged_key.zig", "has no variant names, so `key` of `text` has no meaning: untagged_key.Bad" },
+        .{ "tests/compile_fail/untagged_target_usize.zig", "so the variant of a number would depend on the target: untagged_target_usize.Bad" },
+        .{ "tests/compile_fail/untagged_target_isize.zig", "so the variant of a number would depend on the target: untagged_target_isize.Bad" },
+        .{ "tests/compile_fail/untagged_target_c_long.zig", "so the variant of a number would depend on the target: untagged_target_c_long.Bad" },
+        .{ "tests/compile_fail/untagged_target_enum.zig", "so the variant of a number would depend on the target: untagged_target_enum.Bad" },
         .{ "tests/compile_fail/stream_check_untagged_depth.zig", "and this one's struct holds some: stream_check_untagged_depth.Inner" },
     }) |case| {
         const compile_fail = b.addTest(.{

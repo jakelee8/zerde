@@ -62,6 +62,36 @@ const BoundedOrFloat = union(enum) {
     pub const serde = .{ .union_repr = .untagged, .fields = .{ .integer = .{ .max = 100 } } };
 };
 
+const Flags = packed struct(u8) {
+    low: u4,
+    high: u4,
+};
+
+const FlagsOrFloat = union(enum) {
+    flags: Flags,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const SmallOrText = union(enum) {
+    small: u8,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const NestedOrFloat = union(enum) {
+    nested: SmallOrText,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+/// `usize` is refused beside a float variant (its pick would depend on the target), and fine beside any other kind.
+const SizeOrText = union(enum) {
+    count: usize,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
 const Scalar = union(enum) {
     none: void,
     boolean: bool,
@@ -343,6 +373,13 @@ test "an integer token that the integer variant's type cannot hold goes to the f
     try expectCborRead(U8OrFloat, strict, &.{ 0x18, 0xff }, .{ .integer = 255 });
     try expectCborRead(Num2, .{}, &.{ 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = 18446744073709551615.0 });
     try expectCborRead(Num2, strict, &.{ 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = -18446744073709551616.0 });
+    // A packed struct is read through its backing integer, a nested untagged union through its own integer variant.
+    try expectJsonRead(FlagsOrFloat, .{}, "300", .{ .float = 300.0 });
+    try expectJsonRead(FlagsOrFloat, .{}, "255", .{ .flags = .{ .low = 15, .high = 15 } });
+    try expectJsonRead(NestedOrFloat, .{}, "300", .{ .float = 300.0 });
+    try expectJsonRead(NestedOrFloat, .{}, "255", .{ .nested = .{ .small = 255 } });
+    try expectJsonRead(NestedOrFloat, .{}, "\"t\"", .{ .nested = .{ .text = "t" } });
+    try expectJsonRead(SizeOrText, .{}, "255", .{ .count = 255 });
     // The pick looks at the range of the variant's type alone: an enum, or a bound, still refuses what is not valid for it.
     try expectJsonError(EnumOrFloat, .{}, error.InvalidEnumTag, "2");
     try expectJsonRead(EnumOrFloat, .{}, "1", .{ .level = .low });
