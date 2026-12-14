@@ -912,9 +912,9 @@ MUTANTS = [
     # Unions read by kind.
     ("by_kind.zig", "if (owner[@backingInt(kind)]) |first| {", "if (owner[@backingInt(kind)]) |first| if (first == 9999) {"),
     ("by_kind.zig", "const bytes_kind: Kind = if (bytes) .bytes else .string;", "const bytes_kind: Kind = .bytes;"),
-    ("by_kind.zig", ".optional => refuse(Union, variant, \"an optional would take null a second time; a variant without payload takes null\"),", ".optional => Set.initOne(.null),"),
+    ("by_kind.zig", ".optional => refuse(Union, variant, \"an optional would take null a second time; a variant without payload takes null\"),", ".optional => KindSet.initOne(.null),"),
     ("by_kind.zig", "if (typed.isRaw(Payload)) refuse(Union, variant, \"a Raw item may be of any kind\");", "if (typed.isRaw(Payload) and false) refuse(Union, variant, \"a Raw item may be of any kind\");"),
-    ("by_kind.zig", "else => refuse(Union, variant, \"a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap\"),", "else => Set.initOne(.object),"),
+    ("by_kind.zig", "else => refuse(Union, variant, \"a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap\"),", "else => KindSet.initOne(.object),"),
     ("by_kind.zig", "if (typed.hasHook(Payload, \"zerdeDecode\") or typed.hasHook(Payload, \"zerdeEncode\")) refuse(", "if (false) refuse("),
     ("by_kind.zig", "if (meta.unionRepr(Payload) == .by_kind) break :blk plan(Payload, cfg, bytes).taken;", "if (false) break :blk plan(Payload, cfg, bytes).taken;"),
     ("by_kind.zig", ".text => set.insert(.string),", ".text => set.insert(.object),"),
