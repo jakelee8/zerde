@@ -100,33 +100,32 @@ fn refuse(comptime Union: type, comptime variant: []const u8, comptime why: []co
 
 /// The kinds a variant of payload type `Payload` takes.
 fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) KindSet {
-    const Set = KindSet;
     if (typed.hasHook(Payload, "zerdeDecode") or typed.hasHook(Payload, "zerdeEncode")) refuse(Union, variant, "its wire form is a hook");
-    if (meta.isPacked(Payload)) return Set.initOne(.integer);
+    if (meta.isPacked(Payload)) return KindSet.initOne(.integer);
     const bytes_kind: Kind = if (bytes) .bytes else .string;
     return switch (@typeInfo(Payload)) {
-        .void => Set.initOne(.null),
-        .bool => Set.initOne(.bool),
-        .int => Set.initOne(.integer),
-        .float => Set.initOne(.float),
-        .@"enum" => Set.initOne(if (meta.effectiveEnumRepr(Payload, cfg) == .integer) .integer else .string),
-        .array => |array| Set.initOne(if (array.child == u8) bytes_kind else .array),
+        .void => KindSet.initOne(.null),
+        .bool => KindSet.initOne(.bool),
+        .int => KindSet.initOne(.integer),
+        .float => KindSet.initOne(.float),
+        .@"enum" => KindSet.initOne(if (meta.effectiveEnumRepr(Payload, cfg) == .integer) .integer else .string),
+        .array => |array| KindSet.initOne(if (array.child == u8) bytes_kind else .array),
         .pointer => |pointer| switch (pointer.size) {
-            .slice => Set.initOne(if (pointer.child == u8) .string else .array),
+            .slice => KindSet.initOne(if (pointer.child == u8) .string else .array),
             else => refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
         },
         .optional => refuse(Union, variant, "an optional would take null a second time; a variant without payload takes null"),
         .@"struct" => |s| blk: {
-            if (Payload == typed.ByteString) break :blk Set.initOne(bytes_kind);
+            if (Payload == typed.ByteString) break :blk KindSet.initOne(bytes_kind);
             if (typed.isRaw(Payload)) refuse(Union, variant, "a Raw item may be of any kind");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
-            break :blk Set.initOne(.object);
+            break :blk KindSet.initOne(.object);
         },
         .@"union" => |u| blk: {
             if (u.tag_type == null) refuse(Union, variant, "an untagged union has no wire form");
             if (meta.unionRepr(Payload) == .by_kind) break :blk plan(Payload, cfg, bytes).taken;
             // A tagged union is its variant's key when the variant has no payload, and a map of one entry otherwise.
-            var set = Set.empty;
+            var set = KindSet.empty;
             for (u.field_names, u.field_types) |name, P| {
                 if (P != void) {
                     set.insert(.object);
