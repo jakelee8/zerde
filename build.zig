@@ -260,7 +260,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/by_kind_overlap_bytes_json.zig", "so a union read by kind cannot tell them apart (a tagged union can): by_kind_overlap_bytes_json.Bad" },
         .{ "tests/compile_fail/by_kind_no_kind_optional.zig", "an optional would take null a second time; a variant without payload takes null: by_kind_no_kind_optional.Bad" },
         .{ "tests/compile_fail/by_kind_no_kind_raw.zig", "a Raw item may be of any kind: by_kind_no_kind_raw.Bad" },
-        .{ "tests/compile_fail/by_kind_no_kind_pointer.zig", "a pointer to one value has no kind of its own: by_kind_no_kind_pointer.Bad" },
+        .{ "tests/compile_fail/by_kind_no_kind_pointer.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: by_kind_no_kind_pointer.Bad" },
         .{ "tests/compile_fail/by_kind_no_kind_hook.zig", "its wire form is a hook: by_kind_no_kind_hook.Bad" },
         .{ "tests/compile_fail/by_kind_optional_null.zig", "would read back as none: by_kind_optional_null.Scalar" },
         .{ "tests/compile_fail/by_kind_rename.zig", "has no variant names, so `rename` of `number` has no meaning: by_kind_rename.Bad" },

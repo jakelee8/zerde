@@ -1,4 +1,4 @@
-//! A pointer to one value has no kind of its own.
+//! A pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap.
 const std = @import("std");
 const zerde = @import("zerde");
 

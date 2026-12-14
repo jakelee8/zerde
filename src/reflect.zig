@@ -171,7 +171,7 @@ pub fn variantKinds(comptime T: type, comptime cfg: anytype) []const diagnostic.
 /// One variant of a tagged union.
 pub const VariantInfo = struct {
     name: []const u8,
-    /// How the variant is named on the wire: its name, or an integer `key`.
+    /// How the variant is named on the wire: its name, or an integer `key`. Nothing on the wire for a union read by kind.
     wire: meta.FieldKey,
     /// The payload type; `void` for a variant that is only its key.
     type: type,

@@ -15,7 +15,6 @@
 //! strings there); a deserializer's `peekNumberIsFloat`, used only when the union has both number variants; and optionally a
 //! serializer's `emitFloatAsFloat`, for a format whose float text can read back as an integer token (JSON).
 
-const std = @import("std");
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const diagnostic = @import("diagnostic.zig");
@@ -114,7 +113,7 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         .array => |array| Set.initOne(if (array.child == u8) bytes_kind else .array),
         .pointer => |pointer| switch (pointer.size) {
             .slice => Set.initOne(if (pointer.child == u8) .string else .array),
-            else => refuse(Union, variant, "a pointer to one value has no kind of its own"),
+            else => refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
         },
         .optional => refuse(Union, variant, "an optional would take null a second time; a variant without payload takes null"),
         .@"struct" => |s| blk: {

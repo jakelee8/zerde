@@ -95,8 +95,8 @@ on a chunked stream that cannot rewind, as the resumable read is.
 | by-kind union | the union of its variants' kinds |
 | tagged union | per variant: without payload, string (integer when its key is an integer); any other, object |
 
-A compile error names the variant and gives one reason: an optional (a `void` variant is the null), a pointer to one value, a
-`Raw`, a type with `zerdeDecode` or `zerdeEncode`, a tuple, any other type. A recursive type is fine: `[]const Self` and
+A compile error names the variant and gives one reason: an optional (a `void` variant is the null), a pointer to one value (not
+followed, so that a recursive union goes through a slice or a `SortedMap`), a `Raw`, a type with `zerdeDecode` or `zerdeEncode`, a tuple, any other type. A recursive type is fine: `[]const Self` and
 `SortedMap(Self)` are array and object whatever they hold.
 
 `effectiveEnumRepr` lets a call-site `enum_repr` win over the type's, so a call-site `enum_repr = .integer` can turn a valid
@@ -185,6 +185,23 @@ allocated, so the byte terms of the region sizes charge only the largest variant
 
 `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` (the kinds each variant takes in a format with byte strings).
 `reflect.variants(T, cfg).wire` and the `wire` key of `wire.describe` name nothing on the wire for a by-kind union.
+
+## Counterexamples considered
+
+- `1e2` in JSON with both number variants is the float 100.0, not the integer 100: the token has an exponent.
+- A producer that writes `2` for the float 2.0 (JavaScript) reaches the integer variant of a union that has one. A union that
+  needs `2` and `2.0` to be one number has a float variant and no integer variant (D2).
+- A path that knows no types (`resumable.Render`, `zerde.Value`, `json.valueWriter`, the transcoder) writes the float 2.0 as `2`,
+  so a by-kind union that reads that JSON gets the integer variant (D3). Documented; no new option.
+- Strict CBOR and a float-only union read `02`: accepted, as a plain `f64` field accepts it. A boundary that needs one encoding
+  for a number adds an integer variant, which then refuses `f94000`.
+- `?Scalar` where `Scalar` has a null variant is a compile error, not a silent `Some(.none)` read back as `none`.
+- `[]const u8` and `ByteString` in one union work in CBOR and are a compile error in JSON, with the overlap named.
+- Two structs in one union overlap (object): keep the tagged form.
+- A payload that is a tagged union takes string and object; a text or struct variant beside it overlaps.
+- A CBOR tag is never a kind: `error.UnexpectedTag`, as for every typed field.
+- A recursive union (`array: []const Self`, `object: SortedMap(Self)`) compiles and reads; depth is bounded by `max_depth` and the
+  resumable state is sized by it.
 
 ## Checks
 
