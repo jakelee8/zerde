@@ -32,7 +32,7 @@ The current large case produces a canonical CBOR document of about `76.22 MiB`, 
 
 Changes since previous run: a struct key, a skipped map's key and an unknown key are read through tag 55799 in a lenient read, a key behind a run of tags is recorded without a recursion per tag, `trusted_text` applies to stream reads, and the whole-input and resumable readers share their head checks and helpers.
 
-Base is `a532cb2`; tip is `6fa5979`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, AVX-512, shared), Zig `0.17.1`. Command: `taskset -c 3 zig build bench-cbor -Doptimize=ReleaseFast`, three rounds in the order base, tip / tip, base / base, tip. The zbor rows are the control. The machine was busier than in the previous run: the spread of the three base rounds is up to 33% of the median, against about 3% in the previous entry.
+Base is `a532cb2`; tip is `6fa5979`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, AVX-512, shared), Zig `0.17.1`. Command: `taskset -c 3 zig build bench-cbor -Doptimize=ReleaseFast`, three rounds in the order base, tip / tip, base / base, tip. The zbor rows are the control. The machine was busier than in the previous run: the largest spread of the three base rounds of a zerde row is 33% of its median (zbor rows: 38%), against 5% (zbor rows: 20%) in the previous entry.
 
 | Scenario | Row | Base ns/op (3 runs) | Tip ns/op (3 runs) |
 | --- | --- | ---: | ---: |
