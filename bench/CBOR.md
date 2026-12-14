@@ -28,6 +28,44 @@ Current scenarios:
 
 The current large case produces a canonical CBOR document of about `76.22 MiB`, with write outputs of about `76.22 MiB` for `zerde` and `75.28 MiB` for `zbor`.
 
+## 2026-12-13 - 6fa5979
+
+Changes since previous run: a struct key, a skipped map's key and an unknown key are read through tag 55799 in a lenient read, a key behind a run of tags is recorded without a recursion per tag, `trusted_text` applies to stream reads, and the whole-input and resumable readers share their head checks and helpers.
+
+Base is `a532cb2`; tip is `6fa5979`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, AVX-512, shared), Zig `0.17.1`. Command: `taskset -c 3 zig build bench-cbor -Doptimize=ReleaseFast`, three rounds in the order base, tip / tip, base / base, tip. The zbor rows are the control. The machine was busier than in the previous run: the largest spread of the three base rounds of a zerde row is 33% of its median (zbor rows: 38%), against 5% (zbor rows: 20%) in the previous entry.
+
+| Scenario | Row | Base ns/op (3 runs) | Tip ns/op (3 runs) |
+| --- | --- | ---: | ---: |
+| small | parse zerde | 2,552 / 2,628 / 2,850 | 2,838 / 3,383 / 3,562 |
+| small | parse zerde diag | 2,564 / 3,437 / 2,653 | 2,765 / 4,022 / 2,916 |
+| small | parse zbor | 13,901 / 16,444 / 16,206 | 13,996 / 13,985 / 14,300 |
+| medium | parse zerde | 757,968 / 761,525 / 976,796 | 785,302 / 1,024,987 / 813,179 |
+| medium | parse zerde diag | 763,754 / 773,765 / 969,408 | 817,861 / 827,398 / 847,382 |
+| medium | parse zbor | 4,284,886 / 4,292,192 / 5,911,400 | 4,106,268 / 5,393,925 / 4,356,648 |
+| large | parse zerde | 74.15M / 76.71M / 79.16M | 79.55M / 82.74M / 81.39M |
+| large | parse zerde diag | 75.01M / 77.20M / 81.43M | 86.88M / 95.18M / 83.36M |
+| large | parse zbor | 413.47M / 453.08M / 470.14M | 632.50M / 518.03M / 437.30M |
+| small | write zerde | 1,020 / 1,051 / 1,078 | 1,013 / 1,310 / 1,038 |
+| small | write zbor | 1,867 / 1,899 / 2,413 | 2,238 / 2,240 / 2,305 |
+| medium | write zerde | 323,216 / 341,142 / 403,672 | 316,097 / 330,897 / 319,474 |
+| medium | write zbor | 551,929 / 572,149 / 754,422 | 587,490 / 599,143 / 606,441 |
+| large | write zerde | 33.08M / 32.33M / 32.46M | 52.65M / 33.54M / 33.10M |
+| large | write zbor | 54.52M / 55.13M / 57.86M | 83.13M / 67.03M / 74.51M |
+| small | roundtrip zerde | 3,754 / 3,718 / 4,138 | 4,015 / 4,370 / 4,272 |
+| small | roundtrip zbor | 16,722 / 22,356 / 19,912 | 17,568 / 24,348 / 17,923 |
+| medium | roundtrip zerde | 1,070,317 / 1,113,264 / 1,386,678 | 1,100,893 / 1,152,871 / 1,160,847 |
+| medium | roundtrip zbor | 5,032,856 / 5,250,723 / 5,473,882 | 4,922,898 / 5,112,346 / 5,193,025 |
+| large | roundtrip zerde | 107.01M / 133.55M / 117.08M | 119.84M / 122.43M / 144.09M |
+| large | roundtrip zbor | 491.89M / 546.15M / 568.55M | 620.21M / 532.91M / 556.26M |
+
+Notes:
+
+- A row counts as moved when its tip median differs from its base median by more than the spread of the three base rounds and by more than the zbor row of the same scenario and operation moved.
+- `small parse zerde` moved: the tip median is 1.29 of the base (spread 11%), while `small parse zbor` is 0.86 of its base. `small roundtrip zerde` moved: 1.14 of the base (spread 11%), while `small roundtrip zbor` is 0.90.
+- `large parse zerde` is 1.06 of the base and slower in each tip round than in each base round, but inside the 6.5% base spread. `large parse zerde diag` is 1.13 (spread 8%), and `large parse zbor` moved by 1.14 in the same rounds, so it does not count as moved.
+- No write row moved: `write zerde` medians are 0.94 to 1.03 of the base.
+- The struct key lookup (`lookupKey`) reads each key's head through `nextKeyHead`, the loop over tag 55799, in strict and lenient reads. That is on the parse path of each struct field, which fits a parse-only move. This cause is not measured, and with this much noise the size of the move is uncertain: a quieter rerun can narrow it.
+
 ## 2026-12-03 - 83369b3
 
 Changes since previous run: the `allowed_tags`, `allowed_key_kinds` and `allowed_simple_values` read options. They change only the reader: `nextHead`, `skipItem`, `recordKeyItem`, `readNull`, `readBool`, the key reads and the resumable reader.
