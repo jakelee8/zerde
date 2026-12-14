@@ -120,6 +120,10 @@
 
 ### Fixed
 
+- TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.
+- YAML reads `.inf` and `.nan` as floats, and a hex integer with an `e` or `E` digit (`0x1E`) as an integer. A string such as `.nan` or `0x1E` is written quoted.
+- A float field refuses a number too large for a double in YAML, TOML and ZON (`1e999`: `error.FloatOutOfRange`), as JSON does; they read infinity.
+- A ZON integer field takes a whole float literal (`2.0`, `1e2`, `0x1p4`) exactly from its text; `1e100` for an `i64` is `error.IntegerOverflow` where it was a panic.
 - A JSON integer field takes `1.0`, `1e2` and `12300e-2` by the digits of the text, for any integer width (a `u256` takes `1e50`). An enum's number tag follows it; a tag beyond 128 bits is `error.IntegerOverflow`.
 - JSON: `-0` read into an unsigned integer is 0. It was `error.IntegerOverflow`.
 - A fixed-length array of elements that own memory (`[2][]const u8`) leaked the elements already read when a later one failed. A slice whose allocation failed leaked the same way.

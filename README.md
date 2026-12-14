@@ -315,6 +315,14 @@ Both readers accept the well-formed forms of their format that a typed value can
 - in a dynamic `Value`: a JSON integer beyond 128 bits (`error.InvalidNumber`); a float literal too large for a double (`error.FloatOutOfRange`); a CBOR map key that is not text (`error.UnexpectedType`); a tag (`error.UnexpectedTag`); and a simple value other than false, true and null (`error.UnexpectedToken`). A struct reads text and integer keys and skips a key of another type with its value.
 - a JSON text that starts with a byte order mark
 
+Numbers in the text formats other than JSON:
+
+- TOML reads the whole TOML 1.0 number grammar: `_` between digits in integers, fractions and exponents (`1_000`, `1_000.5`, `1e1_0`), `inf`, `nan` and their signed forms, and `0x`, `0o` and `0b` integers. A leading zero in a decimal integer part (`0123`, `00.5`), `1.`, `.5`, `0X1`, a sign on a prefixed integer and an underscore anywhere but between two digits are refused. An integer beyond 128 bits is `error.InvalidNumber`.
+- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`. The writer quotes a string that the reader would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`).
+- A float too large for its float field is `error.FloatOutOfRange` in YAML, TOML and ZON, as in JSON, CBOR and MessagePack: it is never infinity. An `inf` literal is a value.
+- TOML, YAML and `zerde.Value` write a float with a point or an exponent (`2.0`, `1e+39`; `-0.0`), so that it reads back as a float where the format has a separate integer. Infinity and NaN are `inf`, `-inf`, `nan` in TOML and `.inf`, `-.inf`, `.nan` in YAML.
+- ZON decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.
+
 ### Bounds and `check`
 
 A field can carry bounds in `serde.fields` (type or call site). `.min_len` and `.max_len` bound the length of text, a `ByteString`, a `Raw` item or an array slice. `.min` and `.max` bound an integer. Bounds also apply to the value inside an optional. A length is checked before its memory is allocated wherever the format states it first (a CBOR definite array or string). An indefinite CBOR array or a JSON array is counted as it is read and stops at `max_len`. A violation is `error.LengthOutOfBounds` or `error.ValueOutOfRange`.
@@ -366,6 +374,8 @@ A type decides its own wire form with hooks, for a layout the typed walk cannot 
 - `pub fn zerdeFree(self: T, allocator: std.mem.Allocator) void`: what `zerde.free` calls to release what `zerdeDecode` allocated. Without it, the value is left alone.
 
 The hooks work for any struct, union or enum, as a field, an element or an optional, in CBOR and JSON.
+
+A hook reads numbers as the pull reader gives them: by token, as an `integer` or a `float` event. A JSON `2.0` is a float event whose text is gone, so a hook cannot apply the integer-field rule (a whole number in any spelling) by itself; `reader.readTyped(T, allocator, serde_cfg)` runs the typed read, which does.
 
 ### Reflection
 
