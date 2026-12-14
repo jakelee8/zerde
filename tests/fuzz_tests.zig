@@ -104,6 +104,67 @@ fn makeBinaryHarness(comptime Format: type) type {
     };
 }
 
+/// A value of any shape, as a union read by kind takes it.
+const FuzzValue = union(enum) {
+    none: void,
+    boolean: bool,
+    integer: i64,
+    float: f64,
+    text: []const u8,
+    array: []const FuzzValue,
+    object: zerde.SortedMap(FuzzValue),
+    pub const serde = .{ .union_repr = .by_kind };
+};
+
+const by_kind_chunked = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 1024, .max_items = 4096 };
+
+/// What a value of a union read by kind that was read from `input` does: it is written and read again to the same bytes, and in
+/// CBOR its deterministic encoding reads the same from strict CBOR cut at one place.
+fn exerciseByKind(comptime Format: type, input: []const u8) !void {
+    var gpa = std.heap.DebugAllocator(.{}){};
+    defer std.testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const allocator = gpa.allocator();
+
+    var diagnostic: zerde.Diagnostic = .{};
+    const parsed = zerde.parseSliceWithDiagnostics(Format, FuzzValue, allocator, input, &diagnostic, .{}, .{}) catch return;
+    defer zerde.free(allocator, parsed);
+
+    var first: std.Io.Writer.Allocating = .init(allocator);
+    defer first.deinit();
+    try zerde.serialize(Format, &first.writer, parsed);
+    const reparsed = try zerde.parseSlice(Format, FuzzValue, allocator, first.written());
+    defer zerde.free(allocator, reparsed);
+    var second: std.Io.Writer.Allocating = .init(allocator);
+    defer second.deinit();
+    try zerde.serialize(Format, &second.writer, reparsed);
+    try std.testing.expectEqualSlices(u8, first.written(), second.written());
+
+    if (Format != zerde.cbor) return;
+    var canonical: std.Io.Writer.Allocating = .init(allocator);
+    defer canonical.deinit();
+    try zerde.serializeWith(Format, &canonical.writer, parsed, .{}, .{ .deterministic = true });
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const cut = std.hash.Wyhash.hash(0, input) % (canonical.written().len + 1);
+    var decoder = zerde.resumable.Decoder(FuzzValue, .{}, by_kind_chunked).init(.{}, arena_state.allocator());
+    _ = try decoder.feed(canonical.written()[0..cut]);
+    _ = try decoder.feed(canonical.written()[cut..]);
+    const resumed = try decoder.finish();
+    var third: std.Io.Writer.Allocating = .init(allocator);
+    defer third.deinit();
+    try zerde.serializeWith(Format, &third.writer, resumed, .{}, .{ .deterministic = true });
+    try std.testing.expectEqualSlices(u8, canonical.written(), third.written());
+}
+
+fn makeByKindHarness(comptime Format: type, comptime binary: bool) type {
+    return struct {
+        fn run(_: void, smith: *Smith) !void {
+            var buf: [512]u8 = undefined;
+            try exerciseByKind(Format, if (binary) fuzzBinarySlice(smith, &buf) else fuzzTextSlice(smith, &buf));
+        }
+    };
+}
+
 const json_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/json/wrong_type.json"),
     @embedFile("corpus_invalid/json/truncated_object.json"),
@@ -112,6 +173,16 @@ const json_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/json/number_overflow.json"),
     @embedFile("corpus_invalid/json/nesting_too_deep.json"),
     @embedFile("corpus_invalid/json/duplicate_unknown_key.json"),
+};
+
+const json_by_kind_corpus: []const []const u8 = &.{
+    @embedFile("corpus/json/union_by_kind.json"),
+    @embedFile("corpus_invalid/json/union_by_kind_no_variant.json"),
+};
+
+const cbor_by_kind_corpus: []const []const u8 = &.{
+    @embedFile("corpus/cbor/union_by_kind.cbor"),
+    @embedFile("corpus_invalid/cbor/union_by_kind_no_variant.cbor"),
 };
 
 const zon_invalid_corpus: []const []const u8 = &.{
@@ -190,4 +261,12 @@ test "bson parser fuzz" {
 
 test "bin parser fuzz" {
     try std.testing.fuzz({}, makeBinaryHarness(zerde.bin).run, .{ .corpus = bin_invalid_corpus });
+}
+
+test "json by-kind union fuzz" {
+    try std.testing.fuzz({}, makeByKindHarness(zerde.json, false).run, .{ .corpus = json_by_kind_corpus });
+}
+
+test "cbor by-kind union fuzz" {
+    try std.testing.fuzz({}, makeByKindHarness(zerde.cbor, true).run, .{ .corpus = cbor_by_kind_corpus });
 }

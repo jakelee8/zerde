@@ -136,6 +136,30 @@ const ByteStringDoc = struct {
     data: zerde.ByteString,
 };
 
+const ByKindScalar = union(enum) {
+    none: void,
+    boolean: bool,
+    integer: i64,
+    float: f64,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .by_kind };
+};
+
+const ByKindMember = union(enum) {
+    scalar: ByKindScalar,
+    list: []const ByKindScalar,
+    pub const serde = .{ .union_repr = .by_kind };
+};
+
+const ByKindItem = union(enum) {
+    scalar: ByKindScalar,
+    list: []const ByKindScalar,
+    object: zerde.SortedMap(ByKindMember),
+    pub const serde = .{ .union_repr = .by_kind };
+};
+
+const ByKindDoc = zerde.SortedMap(ByKindItem);
+
 const ShapeDoc = union(enum) {
     empty,
     circle: u32,
@@ -215,6 +239,7 @@ pub fn expectRoundTripMatches(comptime case_name: []const u8, input: []const u8)
     if (comptime std.mem.eql(u8, case_name, "object_byte_string.json")) return expectCase(ByteStringDoc, case_name, input, .{});
     if (comptime std.mem.eql(u8, case_name, "union_unit.json")) return expectCase(ShapeDoc, case_name, input, .{});
     if (comptime std.mem.eql(u8, case_name, "union_payload.json")) return expectCase(ShapeDoc, case_name, input, .{});
+    if (comptime std.mem.eql(u8, case_name, "union_by_kind.json")) return expectCase(ByKindDoc, case_name, input, .{});
     if (comptime std.mem.eql(u8, case_name, "union_struct_payload.json")) return expectCase(ShapeDoc, case_name, input, .{});
     if (comptime std.mem.eql(u8, case_name, "object_optional_nullable.json")) return expectCase(NullableDoc, case_name, input, .{});
     if (comptime std.mem.eql(u8, case_name, "object_optional_patch_null.json")) return expectCase(PatchDoc, case_name, input, .{});

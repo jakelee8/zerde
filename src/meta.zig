@@ -55,6 +55,32 @@ pub const OptionalPolicy = enum {
 /// `.integer`.
 pub const EnumRepr = enum { name, integer };
 
+/// How a tagged union is written. `.external` is the variant's name, or a one-entry map of name and payload. `.by_kind` writes
+/// the payload alone and reads the variant from the kind of the value in the input (`by_kind.zig`). A property of the type
+/// (`pub const serde = .{ .union_repr = .by_kind }`), never of a call.
+pub const UnionRepr = enum { external, by_kind };
+
+/// The representation `T` declares.
+pub fn unionRepr(comptime T: type) UnionRepr {
+    if (comptime serdeHasField(T, "union_repr")) return @field(T.serde, "union_repr");
+    return .external;
+}
+
+/// The compile errors of a union's representation: a call-site `union_repr`, and for a by-kind union the options that name
+/// variants (its variants have no names on the wire).
+pub fn checkUnionRepr(comptime T: type, comptime cfg: anytype) void {
+    comptime {
+        if (cfgHasField(cfg, "union_repr")) @compileError("union_repr is a property of the union type (`pub const serde = .{ .union_repr = .by_kind }`), not of a call: " ++ @typeName(T));
+        if (unionRepr(T) != .by_kind) return;
+        if (serdeHasField(T, "rename_all")) @compileError("a union read by kind has no variant names, so rename_all has no meaning: " ++ @typeName(T));
+        for (@typeInfo(T).@"union".field_names) |name| {
+            for ([_][]const u8{ "rename", "key" }) |option| {
+                if (fieldOverrideHas(T.serde, name, option)) @compileError("a union read by kind has no variant names, so `" ++ option ++ "` of `" ++ name ++ "` has no meaning: " ++ @typeName(T));
+            }
+        }
+    }
+}
+
 /// The struct field that collects the members the type does not declare, named by `serde.extras`
 /// (a string): `pub const serde = .{ .extras = "rest" }`. Null when the type has none.
 pub fn extrasField(comptime T: type) ?[]const u8 {

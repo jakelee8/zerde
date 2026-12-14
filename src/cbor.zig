@@ -305,6 +305,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         /// A tagged union is a one-entry map, and a struct field may have an integer key.
         pub const supports_unions = true;
+        /// A byte string is a kind of its own, apart from text (`by_kind.hasByteStrings`).
+        pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
         pub const writes_literals_as_text = true;
@@ -581,6 +583,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         const Self = @This();
 
         pub const supports_unions = true;
+        pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         /// The encoded form of a key, which a type that declares its fields in order is checked against (`typed.assertDeclaredOrder`).
         pub const keyEncoder = encodeKey;
@@ -675,6 +678,11 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         pub fn peekKind(self: *Self) !ValueKind {
             return headerKind(try self.peekHeader());
+        }
+
+        /// After `peekKind` said `.number`: whether the head is a float (major type 7) and not an integer.
+        pub fn peekNumberIsFloat(self: *Self) !bool {
+            return (try self.peekHeader()).major == 7;
         }
 
         pub fn readNull(self: *Self) !void {
