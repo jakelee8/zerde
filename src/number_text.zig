@@ -138,7 +138,7 @@ pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !
     if (shift < 0) return error.UnexpectedType;
     // `bits + 1` holds the magnitude of the smallest signed value.
     if (odd_bits + shift > bits + 1) return error.IntegerOverflow;
-    const Wide = std.meta.Int(.unsigned, bits + 5);
+    const Wide = @Int(.unsigned, bits + 5);
     var mantissa: Wide = 0;
     var index: usize = 0;
     var position: usize = 2;
@@ -153,7 +153,7 @@ pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !
         index += 1;
     }
     const magnitude: Wide = (mantissa >> @intCast(last_zero_bits)) << @intCast(shift);
-    const Signed = std.meta.Int(.signed, bits + 6);
+    const Signed = @Int(.signed, bits + 6);
     const signed: Signed = if (negative) -@as(Signed, @intCast(magnitude)) else @as(Signed, @intCast(magnitude));
     return std.math.cast(T, signed) orelse error.IntegerOverflow;
 }

@@ -5226,6 +5226,84 @@ test "a JSON integer field takes a whole number inside a struct, with the typed 
     try std.testing.expectEqual(@as(u16, 10), w.count);
 }
 
+// ---- ZON: a whole float literal into an integer, decided on the text of the literal --------------------------------
+
+fn zonField(comptime T: type, literal: []const u8) !T {
+    const Box = struct { x: T };
+    const source = try std.fmt.allocPrint(allocator, ".{{ .x = {s} }}", .{literal});
+    defer allocator.free(source);
+    const box = try zerde.parseSlice(zerde.zon, Box, allocator, source);
+    return box.x;
+}
+
+fn expectZonField(comptime T: type, expected: T, literal: []const u8) !void {
+    try std.testing.expectEqual(expected, try zonField(T, literal));
+}
+
+fn expectZonFieldError(comptime T: type, expected: anyerror, literal: []const u8) !void {
+    try std.testing.expectError(expected, zonField(T, literal));
+}
+
+test "a ZON integer field takes a whole float literal, decided on its text" {
+    try expectZonField(i64, 2, "2.0");
+    try expectZonField(u8, 100, "1e2");
+    try expectZonField(i64, 123, "12300e-2");
+    try expectZonField(u8, 0, "-0.0");
+    try expectZonField(i64, -2, "-2.0");
+    try expectZonField(i64, 1000, "1_000.0");
+    try expectZonField(i64, -100, "-1e2");
+    try expectZonField(i64, 10000000000, "1e1_0");
+    try expectZonField(i64, 12, "12");
+    // More digits than a binary64, or a binary128, holds are exact.
+    try expectZonField(i64, 9007199254740993, "9007199254740993.0");
+    try expectZonField(i64, -9007199254740993, "-9007199254740993.0");
+    try expectZonField(u64, std.math.maxInt(u64), "18446744073709551615.0");
+    try expectZonField(u128, std.math.maxInt(u128), "340282366920938463463374607431768211455.0");
+    try expectZonField(i128, std.math.minInt(i128), "-170141183460469231731687303715884105728.0");
+    try expectZonFieldError(i128, error.UnexpectedType, "1.0000000000000000000000000000000000000001");
+    try expectZonFieldError(i64, error.UnexpectedType, "1.0000000000000001");
+    try expectZonFieldError(i64, error.UnexpectedType, "2.5");
+    try expectZonFieldError(i64, error.UnexpectedType, "1e-1");
+}
+
+test "a ZON integer field refuses a float literal out of range, with no panic" {
+    try expectZonFieldError(i64, error.IntegerOverflow, "1e100");
+    try expectZonFieldError(u8, error.IntegerOverflow, "256.0");
+    try expectZonFieldError(u8, error.IntegerOverflow, "-1.0");
+    try expectZonFieldError(u64, error.IntegerOverflow, "18446744073709551616.0");
+    try expectZonFieldError(i64, error.IntegerOverflow, "1e999999999999");
+    try expectZonFieldError(i64, error.IntegerOverflow, "-1e100");
+}
+
+test "a ZON integer field decides a hex float literal from its text, in base 2" {
+    try expectZonField(u8, 16, "0x1p4");
+    try expectZonField(u8, 12, "0x1.8p3");
+    try expectZonField(i64, -16, "-0x1p4");
+    try expectZonField(u64, 0x1000, "0x1_0p8");
+    try expectZonFieldError(u8, error.UnexpectedType, "0x1.8p0");
+    try expectZonFieldError(u8, error.UnexpectedType, "0x1p-1");
+    try expectZonFieldError(u128, error.IntegerOverflow, "0x1p200");
+    try expectZonFieldError(u8, error.IntegerOverflow, "0x1p8");
+    // A mantissa of more than 113 significant bits is not rounded: one set bit worth 2^-4 is a fraction, and the same
+    // mantissa shifted up is whole.
+    try expectZonFieldError(u128, error.UnexpectedType, "0x1.000000000000000000000000000001p116");
+    try expectZonField(u128, (1 << 124) + (1 << 4), "0x1.000000000000000000000000000001p124");
+    try expectZonField(i8, -128, "-0x1p7");
+    try expectZonFieldError(i8, error.IntegerOverflow, "0x1p7");
+}
+
+test "a ZON float field refuses a literal out of its range, as JSON does" {
+    try expectZonFieldError(f64, error.FloatOutOfRange, "1e999");
+    try expectZonFieldError(f64, error.FloatOutOfRange, "-1e999");
+    try expectZonFieldError(f32, error.FloatOutOfRange, "1e50");
+    try expectZonFieldError(f64, error.FloatOutOfRange, "1" ++ comptime longName(400, '0'));
+    try expectZonFieldError(f16, error.FloatOutOfRange, "100000");
+    try expectZonField(f64, 1e300, "1e300");
+    try expectZonField(f32, 2.5, "2.5");
+    try expectZonField(f64, std.math.inf(f64), "inf");
+    try expectZonField(f64, -std.math.inf(f64), "-inf");
+}
+
 // ---- fields declared in encoded-key order, and a strict read by merge walk ---------------------------------------
 
 fn FramePair(comptime in_order: bool) type {
