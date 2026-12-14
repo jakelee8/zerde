@@ -829,7 +829,7 @@ const Region = struct {
 const wire_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_items = 64, .max_string_len = 16 };
 
 const Cell = struct {
-    a: u8,
+    a: [128]u8,
     pub const serde = .{ .deny_unknown_fields = true };
 };
 
@@ -848,27 +848,45 @@ const Ladder = union(enum) {
     pub const serde = .{ .union_repr = .by_kind, .fields = .{ .rungs = .{ .max_len = 2 } } };
 };
 
-const checked_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 16 };
+const checked_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 128 };
 
 const ladder_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 16 };
 
-/// `depth` arrays of two items each, the second of which is the next array.
+/// A full binary tree of arrays, `depth` levels deep: two items in each array, which are the next arrays or, at the bottom, leaves.
 fn ladder(arena: std.mem.Allocator, depth: usize) !Ladder {
-    var current: Ladder = .{ .rungs = try arena.dupe(Ladder, &.{ .{ .leaf = 1 }, .{ .leaf = 2 } }) };
-    for (1..depth) |_| {
-        const items = try arena.alloc(Ladder, 2);
-        items[0] = .{ .leaf = 1 };
-        items[1] = current;
-        current = .{ .rungs = items };
-    }
-    return current;
+    if (depth == 0) return .{ .leaf = 1 };
+    const items = try arena.alloc(Ladder, 2);
+    items[0] = try ladder(arena, depth - 1);
+    items[1] = try ladder(arena, depth - 1);
+    return .{ .rungs = items };
 }
 
-const Checked = union(enum) {
+/// Five distinct unions in a chain, so the struct with a `check` is reachable only below four arrays: a bound that counted each union as
+/// a level would not reach it within `max_depth`.
+const Chain4 = union(enum) {
     leaf: Leaf,
-    array: []const Checked,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .array = .{ .max_len = 1 } } };
+    pub const serde = .{ .union_repr = .by_kind };
+};
+const Chain3 = union(enum) {
+    next: []const Chain4,
+    number: i64,
+    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+};
+const Chain2 = union(enum) {
+    next: []const Chain3,
+    number: i64,
+    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+};
+const Chain1 = union(enum) {
+    next: []const Chain2,
+    number: i64,
+    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+};
+const Checked = union(enum) {
+    next: []const Chain1,
+    number: i64,
+    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
 };
 
 const TaggedWire = union(enum) { text: []const u8, number: i64 };
@@ -951,14 +969,13 @@ test "the rebuild for a check below union nesting is in regionSizes" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    // Five arrays, then a struct, its list and the structs in it: eight containers, the deepest the config allows.
-    const cells: [8]Cell = @splat(.{ .a = 1 });
-    var current: Checked = .{ .leaf = .{ .cells = &cells } };
-    for (0..5) |_| {
-        const items = try arena.alloc(Checked, 1);
-        items[0] = current;
-        current = .{ .array = items };
-    }
+    // Four arrays, then a struct, its list and the structs in it: seven containers, below the eight the config allows.
+    const cells: [8]Cell = @splat(.{ .a = @splat(1) });
+    const chain4: Chain4 = .{ .leaf = .{ .cells = &cells } };
+    const chain3: Chain3 = .{ .next = try arena.dupe(Chain4, &.{chain4}) };
+    const chain2: Chain2 = .{ .next = try arena.dupe(Chain3, &.{chain3}) };
+    const chain1: Chain1 = .{ .next = try arena.dupe(Chain2, &.{chain2}) };
+    const current: Checked = .{ .next = try arena.dupe(Chain1, &.{chain1}) };
     const input = try deterministicBytes(Checked, current);
     defer allocator.free(input);
     const sizes = comptime wire.regionSizes(zerde.cbor, Checked, .{}, checked_read);
