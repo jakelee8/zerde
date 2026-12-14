@@ -169,7 +169,7 @@ const json_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/json/wrong_type.json"),
     @embedFile("corpus_invalid/json/truncated_object.json"),
     @embedFile("corpus_invalid/json/invalid_utf8.json"),
-    @embedFile("corpus_invalid/json/float_for_int.json"),
+    @embedFile("corpus_invalid/json/float_fraction_for_int.json"),
     @embedFile("corpus_invalid/json/number_overflow.json"),
     @embedFile("corpus_invalid/json/nesting_too_deep.json"),
     @embedFile("corpus_invalid/json/duplicate_unknown_key.json"),

@@ -1239,15 +1239,16 @@ fn deserializeUntagged(
 }
 
 /// The variant of an untagged union that takes the next value, from its kind alone (nothing is taken); null when none does.
-/// With both an integer and a float variant, a number goes by the form of its token; with one of them, to it.
+/// With both an integer and a float variant, a number goes by its token: an integer token that fits the integer variant's type
+/// goes to it, any other number to the float variant. With one of them, to it.
 fn pickVariant(comptime plan: untagged.Plan, deserializer: anytype) anyerror!?usize {
     const kind = try deserializer.peekKind();
     if (kind != .number) return plan.by_value[@backingInt(kind)];
-    if (comptime plan.integer != null and plan.float != null) {
-        if (comptime !@hasDecl(@TypeOf(deserializer.*), "peekNumberIsFloat")) {
+    if (comptime plan.integer != null and plan.float != null and plan.integer.? != plan.float.?) {
+        if (comptime !@hasDecl(@TypeOf(deserializer.*), "peekIntegerFits")) {
             @compileError("format " ++ @typeName(@TypeOf(deserializer.*)) ++ " cannot tell an integer from a float before reading it");
         }
-        return if (try deserializer.peekNumberIsFloat()) plan.float else plan.integer;
+        return if (try deserializer.peekIntegerFits(plan.integer_type.?)) plan.integer else plan.float;
     }
     return plan.integer orelse plan.float;
 }
@@ -1388,7 +1389,8 @@ fn decodeIntNumber(comptime T: type, number: Number) Error!T {
     return switch (number) {
         .integer => |n| std.math.cast(T, n) orelse error.IntegerOverflow,
         // A float is not an integer even when its value is whole: `1.0` and `1` are different
-        // tokens in CBOR, and accepting one for the other turns a type error into a silent cast.
+        // tokens in CBOR, and accepting one for the other turns a type error into a silent cast. (JSON, whose
+        // numbers have one type, and ZON have their own `readInt`.)
         .float => error.UnexpectedType,
     };
 }
@@ -1420,12 +1422,10 @@ fn borrowsStrings(deserializer: anytype) bool {
     return @hasDecl(@TypeOf(deserializer.*), "borrowStrings") and deserializer.borrowStrings();
 }
 
-/// The integer of the next number; a float is not one, whatever its value.
+/// The integer of the next number, read as an integer field of type `i128` is: where the format's integer field takes a
+/// whole number in any spelling (JSON, ZON), so does this.
 pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
-    return switch (try deserializer.readNumber()) {
-        .integer => |n| n,
-        .float => error.UnexpectedType,
-    };
+    return readIntOf(i128, deserializer);
 }
 
 /// An enum read from a number: its tag. A strict read takes only the form the writer uses, which is the name for an enum written as

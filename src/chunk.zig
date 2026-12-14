@@ -236,9 +236,9 @@ pub fn Reader(comptime Config: type) type {
             return cbor.headerKind(header);
         }
 
-        /// After `peekKind` said `.number`: whether the head in front is a float, which is not taken.
-        pub fn peekNumberIsFloat(self: *Self) !bool {
-            return (try self.peekHead()).header.major == 7;
+        /// After `peekKind` said `.number`: whether the head in front is an integer that fits `T`, which is not taken.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            return cbor.headerIntegerFits(T, (try self.peekHead()).header);
         }
 
         /// Takes a null, after `peekKind` said that is what is in front.

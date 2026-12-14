@@ -275,14 +275,28 @@ test "a nested optional field tells an absent field from null" {
 
 // ---- 3. strict integers ----------------------------------------------------------------------
 
-test "an integer field refuses a float, whole or not" {
+test "an integer field refuses a float in CBOR, MessagePack, BSON, YAML and TOML, whole or not" {
     try expectCborError(u8, error.UnexpectedType, &.{ 0xf9, 0x3c, 0x00 }); // 1.0 as half
     try expectCborError(u8, error.UnexpectedType, &.{ 0xfa, 0x40, 0x00, 0x00, 0x00 }); // 2.0 as single
     try expectCborError(u64, error.UnexpectedType, &.{ 0xfb, 0x43, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }); // 2^64 as double
-    try expectJsonError(u8, error.UnexpectedType, "1.0");
-    try expectJsonError(u8, error.UnexpectedType, "1e2");
-    try expectJsonError(i8, error.UnexpectedType, "-5.0");
-    try expectJsonError(u64, error.UnexpectedType, "1e300");
+    // Strict CBOR, the same: its encoding of 2.0 is the shortest float, which is still a float.
+    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(u8, allocator, &.{ 0xf9, 0x40, 0x00 }, .{}, .{ .mode = .strict }));
+    const Count = struct { count: u8 };
+    try std.testing.expectError(error.UnexpectedType, zerde.yaml.parseSlice(Count, allocator, "count: 2.0\n"));
+    try std.testing.expectError(error.UnexpectedType, zerde.toml.parseSlice(Count, allocator, "count = 2.0\n"));
+    var bson_out: std.Io.Writer.Allocating = .init(allocator);
+    defer bson_out.deinit();
+    try zerde.bson.serialize(&bson_out.writer, struct { count: f64 }{ .count = 2.0 });
+    try std.testing.expectError(error.UnexpectedType, zerde.bson.parseSlice(Count, allocator, bson_out.written()));
+}
+
+test "a JSON integer field takes a whole number whatever its spelling" {
+    try std.testing.expectEqual(@as(u8, 1), try zerde.json.parseSlice(u8, allocator, "1.0"));
+    try std.testing.expectEqual(@as(u8, 100), try zerde.json.parseSlice(u8, allocator, "1e2"));
+    try std.testing.expectEqual(@as(i8, -5), try zerde.json.parseSlice(i8, allocator, "-5.0"));
+    try std.testing.expectEqual(@as(i64, 123), try zerde.json.parseSlice(i64, allocator, "12300e-2"));
+    try expectJsonError(u8, error.UnexpectedType, "2.5");
+    try expectJsonError(u64, error.IntegerOverflow, "1e300");
 }
 
 test "a float field still takes an integer" {
@@ -999,10 +1013,18 @@ test "a json.Raw refuses a member that an object of its item names twice, at any
     try std.testing.expectError(error.DuplicateField, pull.raw());
 }
 
-test "an integral float is not accepted as an enum tag either" {
+test "an enum's number tag takes a whole number in JSON, and a float in no other format" {
     const Role = enum(u8) { captain = 1, doctor = 2 };
     try expectCborError(Role, error.UnexpectedType, &.{ 0xf9, 0x3c, 0x00 });
-    try expectJsonError(Role, error.UnexpectedType, "1.0");
+    try std.testing.expectEqual(Role.captain, try zerde.json.parseSlice(Role, allocator, "1.0"));
+    try std.testing.expectEqual(Role.doctor, try zerde.json.parseSlice(Role, allocator, "2e0"));
+    try expectJsonError(Role, error.UnexpectedType, "1.5");
+    // A tag beyond 128 bits is read as an `i128` integer field is: out of range, not a malformed number.
+    try expectJsonError(Role, error.IntegerOverflow, "340282366920938463463374607431768211456");
+    var packed_tag: std.Io.Writer.Allocating = .init(allocator);
+    defer packed_tag.deinit();
+    try zerde.msgpack.serialize(&packed_tag.writer, @as(f64, 1.0));
+    try std.testing.expectError(error.UnexpectedType, zerde.msgpack.parseSlice(Role, allocator, packed_tag.written()));
     const role = try zerde.cbor.parseSlice(Role, allocator, &.{0x02});
     try std.testing.expectEqual(Role.doctor, role);
 }
@@ -5081,15 +5103,13 @@ test "a gather encode refuses a short skeleton or list, bytes below its base, an
 
 // ---- an integral JSON number into an integer, by its exact decimal value ------------------------------------------
 
-const integral = .{ .integral_numbers = true };
-
 fn expectIntegral(comptime T: type, expected: T, text: []const u8) !void {
-    const got = try zerde.json.parseSliceWith(T, allocator, text, .{}, integral);
+    const got = try zerde.json.parseSliceWith(T, allocator, text, .{}, .{});
     try std.testing.expectEqual(expected, got);
 }
 
 fn expectIntegralError(comptime T: type, expected: anyerror, text: []const u8) !void {
-    try std.testing.expectError(expected, zerde.json.parseSliceWith(T, allocator, text, .{}, integral));
+    try std.testing.expectError(expected, zerde.json.parseSliceWith(T, allocator, text, .{}, .{}));
 }
 
 /// `head`, `zeros` zeros, `tail` as one number text, read into an `i64`: its value, or the error it is refused with.
@@ -5099,7 +5119,7 @@ fn expectIntegralPadded(expected: anytype, head: []const u8, zeros: usize, tail:
     @memcpy(text[0..head.len], head);
     @memset(text[head.len..][0..zeros], '0');
     @memcpy(text[head.len + zeros ..], tail);
-    const result = zerde.json.parseSliceWith(i64, allocator, text, .{}, integral);
+    const result = zerde.json.parseSliceWith(i64, allocator, text, .{}, .{});
     if (@typeInfo(@TypeOf(expected)) == .error_set) {
         try std.testing.expectError(expected, result);
     } else {
@@ -5107,7 +5127,7 @@ fn expectIntegralPadded(expected: anytype, head: []const u8, zeros: usize, tail:
     }
 }
 
-test "integral_numbers takes a number whose exact decimal value is an integer, whatever its spelling" {
+test "a JSON integer field takes a number whose exact decimal value is an integer, whatever its spelling" {
     try expectIntegral(i64, 1, "1.0");
     try expectIntegral(i64, 100, "1e2");
     try expectIntegral(i64, 100, "1E+2");
@@ -5140,7 +5160,7 @@ test "integral_numbers takes a number whose exact decimal value is an integer, w
     try expectIntegral(i64, 9007199254740993, "9.007199254740993e15");
 }
 
-test "integral_numbers refuses a value that has a fraction, or does not fit, by its digits and not its binary64 value" {
+test "a JSON integer field refuses a value that has a fraction, or does not fit, by its digits and not its binary64 value" {
     try expectIntegralError(i64, error.UnexpectedType, "1.5");
     try expectIntegralError(i64, error.UnexpectedType, "1.0000000000000001");
     try expectIntegralError(i64, error.UnexpectedType, "1e-1");
@@ -5172,17 +5192,15 @@ test "integral_numbers refuses a value that has a fraction, or does not fit, by 
 }
 
 test "negative zero is the number zero for an unsigned integer, and any other negative is out of range" {
-    // RFC 8259 writes `-0` as a number, whose value is zero; zero is in range for `u8`, as `-0.0` is with integral_numbers.
+    // RFC 8259 writes `-0` as a number, whose value is zero; zero is in range for `u8`, as `-0.0` is.
     const zero = try zerde.json.parseSlice(u8, allocator, "-0");
     try std.testing.expectEqual(@as(u8, 0), zero);
     try expectJsonError(u8, error.IntegerOverflow, "-1");
     try expectJsonError(u8, error.IntegerOverflow, "-256");
-    try expectJsonError(u8, error.UnexpectedType, "-0.0");
+    try std.testing.expectEqual(@as(u8, 0), try zerde.json.parseSlice(u8, allocator, "-0.0"));
 }
 
-test "integral_numbers is off by default, and a float field and the typed layer's bounds are unchanged" {
-    try expectJsonError(i64, error.UnexpectedType, "1.0");
-    try expectJsonError(i64, error.UnexpectedType, "1e2");
+test "a JSON integer field takes a whole number inside a struct, with the typed layer's bounds unchanged" {
     const Fields = struct {
         count: u16,
         steps: []const i32,
@@ -5190,22 +5208,21 @@ test "integral_numbers is off by default, and a float field and the typed layer'
         maybe: ?u8 = null,
         pub const serde = .{ .fields = .{ .count = .{ .max = 100 }, .maybe = .{ .optional = .absent } } };
     };
-    const got = try zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1e2, \"steps\": [1.0, -2e0, 3.0e1], \"ratio\": 1e2, \"maybe\": 2.0e0}", .{}, integral);
+    const got = try zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1e2, \"steps\": [1.0, -2e0, 3.0e1], \"ratio\": 1e2, \"maybe\": 2.0e0}", .{}, .{});
     defer zerde.free(allocator, got);
     try std.testing.expectEqual(@as(u16, 100), got.count);
     try std.testing.expectEqualSlices(i32, &.{ 1, -2, 30 }, got.steps);
     try std.testing.expectEqual(@as(f64, 100), got.ratio);
     try std.testing.expectEqual(@as(?u8, 2), got.maybe);
     // The field's own bound applies to the value read, and a missing exact value is not made up.
-    try std.testing.expectError(error.ValueOutOfRange, zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1.01e2, \"steps\": [], \"ratio\": 0}", .{}, integral));
-    try std.testing.expectError(error.UnexpectedType, zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1.5, \"steps\": [], \"ratio\": 0}", .{}, integral));
-    try std.testing.expectError(error.UnexpectedType, zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1.0, \"steps\": [], \"ratio\": 0}", .{}, .{}));
+    try std.testing.expectError(error.ValueOutOfRange, zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1.01e2, \"steps\": [], \"ratio\": 0}", .{}, .{}));
+    try std.testing.expectError(error.UnexpectedType, zerde.json.parseSliceWith(Fields, allocator, "{\"count\": 1.5, \"steps\": [], \"ratio\": 0}", .{}, .{}));
     // Through a decode into the wire layout, as the config of a request.
     var region: Region = .{};
     const input = "{\"count\":1e1,\"steps\":[2.0],\"ratio\":1}";
     @memcpy(region.bytes[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const w = try wire.decode(zerde.json, Fields, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .integral_numbers = true, .max_items = 16, .max_string_len = 16 });
+    const w = try wire.decode(zerde.json, Fields, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .max_items = 16, .max_string_len = 16 });
     try std.testing.expectEqual(@as(u16, 10), w.count);
 }
 

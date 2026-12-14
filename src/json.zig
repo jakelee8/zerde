@@ -11,6 +11,7 @@ const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
+const number_text = @import("number_text.zig");
 const repeat = @import("repeat.zig");
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -47,11 +48,6 @@ pub const ReadConfig = struct {
     /// such as one this library wrote and a store authenticated, where checking again costs more than
     /// the rest of the read. Input that has not been checked once must not be read this way.
     trusted_text: bool = false,
-    /// An integer field also takes a number written with a fraction or an exponent (`1.0`, `1e2`, `12300e-2`) when its exact
-    /// decimal value is an integer in the field's range, decided on the digits of the text and never on a binary64 value, so
-    /// `1.0000000000000001` is refused and `100000000000000000000.0` is exact. `1.5` and `1e-1` are `error.UnexpectedType`
-    /// as they are by default, and out of range is `error.IntegerOverflow`. Off by default: a float is not an integer.
-    integral_numbers: bool = false,
 };
 pub const WriteConfig = struct {
     bytes: BytesEncoding = .string,
@@ -483,12 +479,15 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return peekValueKind(&self.parser);
         }
 
-        /// After `peekKind` said `.number`: whether the number is written as a float (a fraction or an exponent), which is not
-        /// taken.
-        pub fn peekNumberIsFloat(self: *Self) !bool {
+        /// After `peekKind` said `.number`: whether the number is written as an integer (no fraction, no exponent) and fits
+        /// `T`, which is not taken. `2.0` is not: an untagged union goes by the token.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
             var parser = self.parser;
             parser.skipWhitespace();
-            return (try parser.parseNumberSlice()).is_float;
+            const parsed = try parser.parseNumberSlice();
+            if (parsed.is_float) return false;
+            _ = std.fmt.parseInt(T, parsed.slice, 10) catch return false;
+            return true;
         }
 
         pub fn readNull(self: *Self) !void {
@@ -519,29 +518,13 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return self.parser.parseNumberToken();
         }
 
-        /// An integer field takes an integer literal only: `1.0` and `1e2` are floats, so they are a
-        /// type error even when their value is whole.
+        /// An integer field takes a whole number in any spelling: `2`, `2.0`, `1e2` and `12300e-2` are the same number. A
+        /// fraction left is `error.UnexpectedType`, and a value out of range `error.IntegerOverflow`.
         pub fn readInt(self: *Self, comptime T: type) !T {
             try self.count();
             self.parser.skipWhitespace();
             const parsed = try self.parser.parseNumberSlice();
-            if (parsed.is_float) {
-                if (!readLimitFlag(self.cfg, "integral_numbers", false)) return error.UnexpectedType;
-                return switch (@typeInfo(T)) {
-                    .comptime_int => try integralFromText(i128, parsed.slice),
-                    .int => try integralFromText(T, parsed.slice),
-                    else => error.UnsupportedType,
-                };
-            }
-
-            return switch (@typeInfo(T)) {
-                .comptime_int => std.fmt.parseInt(i128, parsed.slice, 10) catch return error.InvalidNumber,
-                .int => std.fmt.parseInt(T, parsed.slice, 10) catch |err| switch (err) {
-                    error.Overflow => error.IntegerOverflow,
-                    error.InvalidCharacter => error.InvalidNumber,
-                },
-                else => error.UnsupportedType,
-            };
+            return intFromNumberText(T, parsed.is_float, parsed.slice);
         }
 
         /// A float field takes any number literal. One too large for `T` is `error.FloatOutOfRange`:
@@ -1600,79 +1583,26 @@ pub fn floatText(buffer: *[float_text_max]u8, value: anytype) []const u8 {
     return buffer[0..length];
 }
 
-/// The integer a JSON number's text has as its exact decimal value, for `ReadConfig.integral_numbers`: the digits times a
-/// power of ten, with trailing zeros of the digits moved into the exponent, so that no value is ever rounded. A value with
-/// a fraction left (a negative power of ten after that) is `error.UnexpectedType`, one that does not fit `T`
-/// `error.IntegerOverflow`. `text` is a number `parseNumberSlice` accepted.
-fn integralFromText(comptime T: type, text: []const u8) !T {
-    const max_digits = 40;
-    var significant: [max_digits]u8 = undefined;
-    var stored: usize = 0;
-    // Significant digits so far, whether or not they fit in `significant`, and zeros after the last of them.
-    var count: usize = 0;
-    var pending_zeros: usize = 0;
-    var fraction_digits: i64 = 0;
-    var at: usize = 0;
-    const negative = text[0] == '-';
-    if (negative) at = 1;
-    var in_fraction = false;
-    while (at < text.len and text[at] != 'e' and text[at] != 'E') : (at += 1) {
-        const c = text[at];
-        if (c == '.') {
-            in_fraction = true;
-            continue;
-        }
-        if (in_fraction) fraction_digits += 1;
-        if (c == '0') {
-            if (count != 0) pending_zeros += 1;
-            continue;
-        }
-        // A digit that is not zero: the zeros before it are significant.
-        for (0..pending_zeros) |_| {
-            if (stored < max_digits) {
-                significant[stored] = '0';
-                stored += 1;
-            }
-        }
-        count += pending_zeros;
-        pending_zeros = 0;
-        if (stored < max_digits) {
-            significant[stored] = c;
-            stored += 1;
-        }
-        count += 1;
+/// The integer of a JSON number's text, for an integer field: an integer token is parsed as it is, and a token with a
+/// fraction or an exponent is a whole number when its exact decimal value is one (`2.0`, `1e2`, `12300e-2`), decided on
+/// the digits and never on a binary value (`number_text.zig`). `text` is a number `parseNumberSlice` accepted.
+fn intFromNumberText(comptime T: type, is_float: bool, text: []const u8) !T {
+    if (is_float) {
+        const negative = text[0] == '-';
+        const unsigned = if (negative) text[1..] else text;
+        return switch (@typeInfo(T)) {
+            .comptime_int => try number_text.integerFromDecimal(i128, negative, unsigned),
+            .int => try number_text.integerFromDecimal(T, negative, unsigned),
+            else => error.UnsupportedType,
+        };
     }
-    if (count == 0) return 0;
-    // The exponent saturates at a value no text can reach by its fraction digits (a text is far shorter than 2^50 bytes),
-    // so the scale below is the true one in sign and size wherever it matters, and a long exponent costs nothing.
-    const exponent_cap = 1 << 50;
-    var exponent: i64 = 0;
-    if (at < text.len) {
-        at += 1;
-        var exponent_negative = false;
-        if (text[at] == '+' or text[at] == '-') {
-            exponent_negative = text[at] == '-';
-            at += 1;
-        }
-        while (at < text.len) : (at += 1) exponent = @min(exponent * 10 + (text[at] - '0'), exponent_cap);
-        if (exponent_negative) exponent = -exponent;
-    }
-    const scale = exponent - fraction_digits + @as(i64, @intCast(pending_zeros));
-    if (scale < 0) return error.UnexpectedType;
-    if (@as(i64, @intCast(count)) + scale > max_digits - 1) return error.IntegerOverflow;
-    var digits: [max_digits + 1]u8 = undefined;
-    var length: usize = 0;
-    if (negative) {
-        digits[0] = '-';
-        length = 1;
-    }
-    @memcpy(digits[length..][0..stored], significant[0..stored]);
-    length += stored;
-    @memset(digits[length..][0..@intCast(scale)], '0');
-    length += @intCast(scale);
-    return std.fmt.parseInt(T, digits[0..length], 10) catch |err| switch (err) {
-        error.Overflow => error.IntegerOverflow,
-        error.InvalidCharacter => error.InvalidNumber,
+    return switch (@typeInfo(T)) {
+        .comptime_int => std.fmt.parseInt(i128, text, 10) catch return error.InvalidNumber,
+        .int => std.fmt.parseInt(T, text, 10) catch |err| switch (err) {
+            error.Overflow => error.IntegerOverflow,
+            error.InvalidCharacter => error.InvalidNumber,
+        },
+        else => error.UnsupportedType,
     };
 }
 

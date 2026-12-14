@@ -680,9 +680,10 @@ pub fn CborDeserializer(comptime Config: type) type {
             return headerKind(try self.peekHeader());
         }
 
-        /// After `peekKind` said `.number`: whether the head is a float (major type 7) and not an integer.
-        pub fn peekNumberIsFloat(self: *Self) !bool {
-            return (try self.peekHeader()).major == 7;
+        /// After `peekKind` said `.number`: whether the head is an integer (major type 0 or 1) that fits `T`, which is not
+        /// taken. A float (major type 7) is not one, whatever its value: an untagged union goes by the encoded kind.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            return headerIntegerFits(T, try self.peekHeader());
         }
 
         pub fn readNull(self: *Self) !void {
@@ -3156,6 +3157,13 @@ fn isFloatZero(header: Header) bool {
 }
 
 /// The number a head holds: an integer, or a float of any width widened to a double.
+/// Whether `header` is an integer (major type 0 or 1) that fits `T`.
+pub fn headerIntegerFits(comptime T: type, header: Header) bool {
+    if (header.major > 1) return false;
+    const number = headerNumber(header) catch return false;
+    return std.math.cast(T, number.integer) != null;
+}
+
 pub fn headerNumber(header: Header) !Number {
     return switch (header.major) {
         0 => .{ .integer = @as(i128, @intCast(header.value)) },

@@ -143,8 +143,8 @@ test "invalid json corpus: invalid_utf8.json" {
     try invalid.expectTextParseFails(zerde.json, NameDoc, "invalid_utf8.json", @embedFile("corpus_invalid/json/invalid_utf8.json"), .{}, .{});
 }
 
-test "invalid json corpus: float_for_int.json" {
-    try invalid.expectTextParseFails(zerde.json, CountDoc, "float_for_int.json", @embedFile("corpus_invalid/json/float_for_int.json"), .{}, .{});
+test "invalid json corpus: float_fraction_for_int.json" {
+    try invalid.expectTextParseFails(zerde.json, CountDoc, "float_fraction_for_int.json", @embedFile("corpus_invalid/json/float_fraction_for_int.json"), .{}, .{});
 }
 
 test "invalid json corpus: duplicate_unknown_key.json" {
