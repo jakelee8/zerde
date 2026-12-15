@@ -1003,7 +1003,6 @@ MUTANTS = [
     ("typed.zig", "else => noteFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err),\n        };", "else => {},\n        };"),
     ("json.zig", "    buffer[text.len] = '.';\n    buffer[text.len + 1] = '0';\n    return buffer[0 .. text.len + 2];", "    return text;"),
     ("json.zig", "pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {\n            if (!std.math.isFinite(value)) return error.NonFiniteFloat;", "pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {"),
-    ("json.zig", "if (parsed.is_float) return false;\n            _ = std.fmt.parseInt(T, parsed.slice, 10) catch return false;", "_ = std.fmt.parseInt(T, parsed.slice, 10) catch return false;"),
     ("json.zig", "_ = std.fmt.parseInt(T, parsed.slice, 10) catch return false;\n            return true;", "_ = std.fmt.parseInt(T, parsed.slice, 10) catch return true;\n            return true;"),
     ("cbor.zig", "if (header.major > 1) return false;", "_ = header;"),
     ("cbor.zig", "return std.math.cast(T, number.integer) != null;", "return true;"),

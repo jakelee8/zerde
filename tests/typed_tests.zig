@@ -5429,6 +5429,8 @@ test "TOML reads every number of the TOML 1.0 grammar" {
     try std.testing.expectEqual(std.math.inf(f64), got.g);
     try std.testing.expectEqual(-std.math.inf(f64), got.h);
     try std.testing.expect(std.math.isNan(got.i) and std.math.isNan(got.j));
+    // The sign of `nan` is read: `-nan` has the sign bit.
+    try std.testing.expect(!std.math.signbit(got.i) and std.math.signbit(got.j));
     try std.testing.expectEqual(@as(u32, 0xDEADBEEF), got.k);
     try std.testing.expectEqual(@as(u8, 15), got.l);
     try std.testing.expectEqual(@as(u8, 10), got.m);

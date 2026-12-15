@@ -482,7 +482,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
             var parser = self.parser;
             parser.skipWhitespace();
             const parsed = try parser.parseNumberSlice();
-            if (parsed.is_float) return false;
+            // `parseInt` takes no point and no exponent, so a float token is refused here too.
             _ = std.fmt.parseInt(T, parsed.slice, 10) catch return false;
             return true;
         }
