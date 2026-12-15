@@ -942,7 +942,7 @@ MUTANTS = [
     ("yaml.zig", "try writer.writeAll(\".nan\");", "try writer.writeAll(\"nan\");"),
     ("yaml.zig", "try writer.writeAll(if (value < 0) \"-.inf\" else \".inf\");", "try writer.writeAll(if (value < 0) \"-inf\" else \"inf\");"),
     ("yaml.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, value));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], value));"),
-    ("yaml.zig", ".float, .comptime_float => try writeFloat(self.writer, @as(f64, value)),", ".float, .comptime_float => try self.writer.print(\"{}\", .{value}),"),
+    ("yaml.zig", ".float, .comptime_float => try writeFloat(self.writer, value),", ".float, .comptime_float => try self.writer.print(\"{}\", .{value}),"),
     ("toml.zig", "try writer.writeAll(if (value < 0) \"-inf\" else \"inf\");", "try writer.writeAll(\"inf\");"),
     ("toml.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, value));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], value));"),
     ("value.zig", ".float => |n| try yaml_format.writeFloat(writer, n),", ".float => |n| try writer.print(\"{}\", .{n}),"),

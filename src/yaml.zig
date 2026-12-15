@@ -481,24 +481,9 @@ fn isPlainKey(key: []const u8) bool {
 
 fn isPlainScalarString(value: []const u8) bool {
     if (value.len == 0) return false;
-    if (std.mem.eql(u8, value, "null") or
-        std.mem.eql(u8, value, "~") or
-        std.ascii.eqlIgnoreCase(value, "true") or
-        std.ascii.eqlIgnoreCase(value, "false") or
-        std.ascii.eqlIgnoreCase(value, "yes") or
-        std.ascii.eqlIgnoreCase(value, "no") or
-        std.ascii.eqlIgnoreCase(value, "on") or
-        std.ascii.eqlIgnoreCase(value, "off"))
-    {
-        return false;
-    }
-
-    // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`.
+    // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`: null, a
+    // bool (`true`, `yes`, `on`, `y` and their opposites in any case), an integer, and a float, `.inf` and `.nan` included.
     if (read_impl.classifyScalar(value) != .string) return false;
-
-    if (std.fmt.parseInt(i128, value, 0)) |_| {
-        return false;
-    } else |_| {}
 
     if (std.fmt.parseFloat(f64, value)) |_| {
         return false;
