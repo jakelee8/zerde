@@ -265,7 +265,7 @@ pub fn YamlSerializer(comptime Config: type) type {
             switch (@typeInfo(T)) {
                 .bool => try self.writer.writeAll(if (value) "true" else "false"),
                 .int, .comptime_int => try self.writer.print("{}", .{value}),
-                .float, .comptime_float => try writeFloat(self.writer, @as(f64, value)),
+                .float, .comptime_float => try writeFloat(self.writer, value),
                 .optional => {
                     if (value) |child| {
                         try self.writeInlineValue(@TypeOf(child), child);
