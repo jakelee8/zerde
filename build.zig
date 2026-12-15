@@ -207,7 +207,7 @@ pub fn build(b: *std.Build) void {
         test_modules.append(b.allocator, generated_mod) catch @panic("OOM");
     }
 
-    inline for (.{ "invalid_tests", "fuzz_tests", "property_tests", "typed_tests", "untagged_tests" }) |name| {
+    inline for (.{ "invalid_tests", "fuzz_tests", "property_tests", "typed_tests", "untagged_tests", "std_premises" }) |name| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
             .target = target,
