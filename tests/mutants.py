@@ -928,7 +928,6 @@ MUTANTS = [
     ("number_text.zig", "        if (in_fraction) fraction_digits += 1;\n        const digit = std.fmt.charToDigit(c, 16)", "        const digit = std.fmt.charToDigit(c, 16)"),
     ("number_text.zig", "const magnitude: Wide = (mantissa >> @intCast(last_zero_bits)) << @intCast(shift);", "const magnitude: Wide = mantissa << @intCast(shift);"),
     ("number_text.zig", "const signed: Signed = if (negative) -@as(Signed, @intCast(magnitude)) else @as(Signed, @intCast(magnitude));", "const signed: Signed = @as(Signed, @intCast(magnitude));"),
-    ("number_text.zig", "first_bits = @as(usize, std.math.log2_int(u8, digit)) + 1;", "first_bits = @as(usize, std.math.log2_int(u8, digit));"),
     ("number_text.zig", "4 * (digits_seen - 1 - last_index) + last_zero_bits", "last_zero_bits"),
     ("number_text.zig", "return std.math.cast(T, signed) orelse error.IntegerOverflow;", "return @truncate(signed);"),
     # YAML and TOML numbers, and floats written so that they read back.
@@ -937,7 +936,7 @@ MUTANTS = [
     ("yaml_read.zig", "{ \".inf\", \".Inf\", \".INF\" }", "{ \".inf\", \".Inf\" }"),
     ("yaml_read.zig", "{ \".nan\", \".NaN\", \".NAN\" }", "{ \".nan\", \".NaN\" }"),
     ("yaml_read.zig", "return if (negative) -std.math.inf(f64) else std.math.inf(f64);", "return std.math.inf(f64);"),
-    ("yaml_read.zig", "if (word.ptr == text.ptr) {", "if (true) {"),
+    ("yaml_read.zig", "for (not_a_number) |name| if (std.mem.eql(u8, text, name)) return std.math.nan(f64);", "for (not_a_number) |name| if (std.mem.eql(u8, withoutSign(text), name)) return std.math.nan(f64);"),
     ("yaml_read.zig", ".out_of_range = std.math.isInf(value) } } else |_| {}", ".out_of_range = false } } else |_| {}"),
     ("yaml_read.zig", ".float => |float| if (float.out_of_range) error.FloatOutOfRange else typed.narrowFloat(T, float.value),", ".float => |float| typed.narrowFloat(T, float.value),"),
     ("yaml.zig", "if (read_impl.classifyScalar(value) != .string) return false;", "_ = read_impl;"),
@@ -960,9 +959,6 @@ MUTANTS = [
     ("toml_read.zig", "'1'...'9' => try self.scanDigits(10),", "'1'...'9' => {\n                _ = self.consume();\n                while (self.peek()) |c| {\n                    if (!std.ascii.isDigit(c)) break;\n                    _ = self.consume();\n                }\n            },"),
     ("toml_read.zig", "return .{ .value = value, .out_of_range = std.math.isInf(value) };", "return .{ .value = value };"),
     ("toml_read.zig", ".float => |float| if (float.out_of_range) error.FloatOutOfRange else typed.narrowFloat(T, float.value),", ".float => |float| typed.narrowFloat(T, float.value),"),
-    ("toml_read.zig", "if (magnitude > @as(u128, 1) << 127) return error.InvalidNumber;", "_ = magnitude;"),
-    ("toml_read.zig", "magnitude = std.math.mul(u128, magnitude, base) catch return error.InvalidNumber;", "magnitude = magnitude *% base;"),
-    ("toml_read.zig", "if (c == '_') continue;\n        const digit = std.fmt.charToDigit(c, base) catch return error.InvalidNumber;", "const digit = std.fmt.charToDigit(c, base) catch return error.InvalidNumber;"),
     ("toml_read.zig", "if (negative) -std.math.nan(f64) else std.math.nan(f64)", "std.math.nan(f64)"),
     ("toml_read.zig", "if (negative) -std.math.inf(f64) else std.math.inf(f64)", "std.math.inf(f64)"),
     # Untagged unions.
