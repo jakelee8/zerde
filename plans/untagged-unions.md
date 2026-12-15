@@ -246,8 +246,8 @@ and the six `wire.zig` depth mutants that existed are re-pointed to the new text
 
 ## Benchmark impact
 
-- The untagged branches are comptime: `deserializeUnion` and `serializeValue` return into `deserializeByKind` and
-  `serializeByKind` under `if (comptime meta.unionRepr(T) == .untagged)`, so a type without the option instantiates the same code
+- The untagged branches are comptime: `deserializeUnion` and `serializeValue` return into `deserializeUntagged` and
+  `serializeUntagged` under `if (comptime meta.unionRepr(T) == .untagged)`, so a type without the option instantiates the same code
   as before. `peekIntegerFits`, `emitFloatAsFloat` and `has_byte_strings` are used only by an untagged union.
   `deserializeFieldValue` keeps its signature (`deserializeBoundedOrPlain` is an inline helper of the same body).
 - `json.emitFloat` is not edited. This is a claim by construction; `bench-json`, `bench-cbor` and `bench-wire` (which writes and

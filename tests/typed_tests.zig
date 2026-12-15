@@ -5292,7 +5292,25 @@ test "a ZON integer field decides a hex float literal from its text, in base 2" 
     try expectZonFieldError(i8, error.IntegerOverflow, "0x1p7");
 }
 
+test "a ZON integer field of one or two bits reads, whole float literals included" {
+    try expectZonField(u1, 1, "1");
+    try expectZonField(u1, 1, "1.0");
+    try expectZonField(u1, 1, "0x1p0");
+    try expectZonField(i2, -1, "-1");
+    try expectZonField(i2, -2, "-0x1p1");
+    try expectZonField(i2, 1, "1e0");
+    try expectZonFieldError(u1, error.IntegerOverflow, "2.0");
+    try expectZonFieldError(u1, error.IntegerOverflow, "0x1p1");
+    try expectZonFieldError(i2, error.IntegerOverflow, "2.0");
+    try expectZonFieldError(i2, error.IntegerOverflow, "-0x1.8p1");
+    try expectZonFieldError(u1, error.UnexpectedType, "0.5");
+}
+
 test "a ZON float field refuses a literal out of its range, as JSON does" {
+    // Beyond even f128's range: an infinite literal is a number too large, and `inf` is the identifier.
+    try expectZonFieldError(f64, error.FloatOutOfRange, "1e5000");
+    try expectZonFieldError(f64, error.FloatOutOfRange, "-1e5000");
+    try expectZonFieldError(f128, error.FloatOutOfRange, "1e5000");
     try expectZonFieldError(f64, error.FloatOutOfRange, "1e999");
     try expectZonFieldError(f64, error.FloatOutOfRange, "-1e999");
     try expectZonFieldError(f32, error.FloatOutOfRange, "1e50");

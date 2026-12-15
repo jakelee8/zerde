@@ -203,7 +203,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
             try self.ensureParsed();
             return switch (self.currentNode()) {
                 .int_literal => |value| switch (value) {
-                    .small => |small| narrowWide(T, @as(f64, @floatFromInt(small))) catch |err| return self.failCurrent(err),
+                    .small => |small| typed.narrowFloat(T, @as(f64, @floatFromInt(small))) catch |err| return self.failCurrent(err),
                     .big => |big| blk: {
                         const wide = big.toFloat(T, .nearest_even)[0];
                         // An integer is finite, so an infinity is a value too large for `T`.
@@ -211,7 +211,11 @@ pub fn ZonDeserializer(comptime Config: type) type {
                         break :blk wide;
                     },
                 },
-                .float_literal => |value| narrowWide(T, value) catch |err| return self.failCurrent(err),
+                .float_literal => |value| blk: {
+                    // An infinity is the identifier `inf` (`.pos_inf`), never a literal: an infinite `f128` is a number beyond its range.
+                    if (std.math.isInf(value)) return self.failCurrent(error.FloatOutOfRange);
+                    break :blk typed.narrowFloatFrom(T, value) catch |err| return self.failCurrent(err);
+                },
                 .pos_inf => std.math.inf(T),
                 .neg_inf => -std.math.inf(T),
                 .nan => std.math.nan(T),
@@ -486,14 +490,6 @@ pub fn ZonDeserializer(comptime Config: type) type {
             return err;
         }
     };
-}
-
-/// `wide` as a `T`. A finite value too large for `T` is `error.FloatOutOfRange`: rounding it to infinity would turn a number
-/// out of range into a different, valid-looking one (`typed.narrowFloat` for a wider source).
-fn narrowWide(comptime T: type, wide: anytype) !T {
-    const narrowed: T = @floatCast(wide);
-    if (std.math.isInf(narrowed) and !std.math.isInf(wide)) return error.FloatOutOfRange;
-    return narrowed;
 }
 
 fn effectiveMaxInputBytes(cfg: anytype) usize {

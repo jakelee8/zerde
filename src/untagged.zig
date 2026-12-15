@@ -170,7 +170,7 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
     };
 }
 
-/// Whether a value of union `T` can be a null on the wire: an untagged union with a variant that takes null, directly or in a
+/// Whether a value of union `T` can be a null on the wire: an untagged union with a variant that takes null, directly or in an
 /// untagged union it holds. An optional of it could not tell its own null from that variant.
 pub fn takesNull(comptime T: type) bool {
     comptime {

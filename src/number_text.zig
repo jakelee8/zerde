@@ -101,7 +101,7 @@ fn saturatingExponent(text: []const u8) i64 {
 /// `p` is a power of two, so the value is the mantissa's odd part times a power of two and the test is exact in base 2,
 /// whatever the number of digits. The value is whole when the mantissa's trailing zero bits cover the negative exponent.
 pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !T {
-    const bits = @typeInfo(T).int.bits;
+    const bits: comptime_int = @typeInfo(T).int.bits;
     // The text after `0x`.
     var at: usize = 2;
     // The digits from the first that is not zero: how many, the bit length of that first digit, the position and the trailing
@@ -138,7 +138,8 @@ pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !
     if (shift < 0) return error.UnexpectedType;
     // `bits + 1` holds the magnitude of the smallest signed value.
     if (odd_bits + shift > bits + 1) return error.IntegerOverflow;
-    const Wide = @Int(.unsigned, bits + 5);
+    // The mantissa has at most `odd_bits + 3` bits before its trailing zero bits are dropped, and a digit is added below 4 more.
+    const Wide = @Int(.unsigned, @max(bits, 4) + 8);
     var mantissa: Wide = 0;
     var index: usize = 0;
     var position: usize = 2;
@@ -153,7 +154,7 @@ pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !
         index += 1;
     }
     const magnitude: Wide = (mantissa >> @intCast(last_zero_bits)) << @intCast(shift);
-    const Signed = @Int(.signed, bits + 6);
+    const Signed = @Int(.signed, @max(bits, 4) + 9);
     const signed: Signed = if (negative) -@as(Signed, @intCast(magnitude)) else @as(Signed, @intCast(magnitude));
     return std.math.cast(T, signed) orelse error.IntegerOverflow;
 }

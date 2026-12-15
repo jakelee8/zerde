@@ -1406,6 +1406,11 @@ fn decodeFloatNumber(comptime T: type, number: Number) Error!T {
 /// it to infinity would turn an out-of-range number into a different, valid-looking one. An input
 /// that is already infinite or NaN keeps that value.
 pub fn narrowFloat(comptime T: type, wide: f64) Error!T {
+    return narrowFloatFrom(T, wide);
+}
+
+/// `narrowFloat` for a source of any float width (ZON holds its literals as `f128`).
+pub fn narrowFloatFrom(comptime T: type, wide: anytype) Error!T {
     const narrowed: T = @floatCast(wide);
     if (std.math.isInf(narrowed) and !std.math.isInf(wide)) return error.FloatOutOfRange;
     return narrowed;

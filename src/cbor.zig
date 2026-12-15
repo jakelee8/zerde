@@ -3156,7 +3156,6 @@ fn isFloatZero(header: Header) bool {
     return header.major == 7 and header.ai >= 25 and header.ai <= 27 and floatValue(header) == 0;
 }
 
-/// The number a head holds: an integer, or a float of any width widened to a double.
 /// Whether `header` is an integer (major type 0 or 1) that fits `T`.
 pub fn headerIntegerFits(comptime T: type, header: Header) bool {
     if (header.major > 1) return false;
@@ -3164,6 +3163,7 @@ pub fn headerIntegerFits(comptime T: type, header: Header) bool {
     return std.math.cast(T, number.integer) != null;
 }
 
+/// The number a head holds: an integer, or a float of any width widened to a double.
 pub fn headerNumber(header: Header) !Number {
     return switch (header.major) {
         0 => .{ .integer = @as(i128, @intCast(header.value)) },
