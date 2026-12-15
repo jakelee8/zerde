@@ -592,7 +592,7 @@ const Parser = struct {
     /// `_` may stand between two digits, and nowhere else. A decimal integer part has no leading zero (`0123`, `00.5`), a
     /// fraction or an exponent needs a digit (`1.`, `1e`), and a prefixed integer has no sign. The text is never rounded to
     /// decide what a number is: an integer and a float are each parsed from the text (`parseInt` skips the `_` that
-    /// `scanDigits` placed, `parseFloat` takes them).
+    /// `scanDigits` accepted, `parseFloat` takes them).
     fn parseNumber(self: *Parser) Error!Node {
         const start = self.index;
         const negative = self.peek() == '-';
