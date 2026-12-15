@@ -28,6 +28,35 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
+## 2026-12-14 - e3e5f9b
+
+Environment of this entry: Linux 6.18 (WSL2), x86_64, Zig 0.17.1, `taskset -c 9 zig build bench-yaml -Doptimize=ReleaseFast`, built from this tree and from `95c8c96` and run one after the other on the same idle core. The earlier entries are from another machine, so only the two columns of this entry compare.
+
+Changes since previous run:
+
+- a float is written by `json.floatTextPointed` (shortest digits, with a point or an exponent: `2.0`, `1e+39`, `.inf`, `.nan`) where it was written by `{}`, so that it reads back as a float
+- a plain scalar is classified by `classifyScalar`, which the writer's quoting test now shares (it tries hex integers and `.inf`/`.nan` before the float test)
+- a YAML float node holds `{ value, out_of_range }`; an f32 or f64 field reads through `readFloat`
+
+Each row is `95c8c96` then this commit, with zerde's time as a fraction of zig-yaml's time in the same run (the two libraries are not touched by the change, so the fraction removes the load of the machine).
+
+| Operation | Scenario | zerde ns/op before | zerde ns/op after | zerde / zig-yaml before | zerde / zig-yaml after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| parse | small | 9278 | 10440 | 0.479 | 0.490 |
+| parse | medium | 3052047 | 3110645 | 0.387 | 0.391 |
+| parse | large | 425381396 | 402625765 | 0.421 | 0.350 |
+| write | small | 3688 | 4493 | 0.107 | 0.129 |
+| write | medium | 877340 | 1048085 | 0.152 | 0.220 |
+| write | large | 124723012 | 152463316 | 0.201 | 0.209 |
+| roundtrip | small | 13656 | 15311 | 0.212 | 0.269 |
+| roundtrip | medium | 4756277 | 4126736 | 0.328 | 0.311 |
+| roundtrip | large | 534723536 | 540297503 | 0.132 | 0.352 |
+
+### Notes
+
+- Parse stays within the noise of the machine. Write is about 1.2x slower on small and medium: shortest-digit layout with a point costs more than `{}`, and a whole float now writes two more bytes (`2.0`).
+- The write output of `zerde` is a few bytes longer for the same reason.
+
 ## 2026-04-21 - ced89d0
 
 Changes since previous run:

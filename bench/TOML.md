@@ -37,6 +37,33 @@ The current large case produces a canonical parse input of about `68.89 MiB`, wi
 
 Runs before `8ba2955` used the older write-only harness, so the new parse numbers are not comparable to those entries.
 
+## 2026-12-14 - e3e5f9b
+
+Environment of this entry: Linux 6.18 (WSL2), x86_64, Zig 0.17.1, `taskset -c 9 zig build bench-toml -Doptimize=ReleaseFast`, built from this tree and from `95c8c96` and run one after the other on the same idle core. The earlier entries are from another machine, so only the two columns of this entry compare.
+
+Changes since previous run:
+
+- a float is written by `json.floatTextPointed` (shortest digits, with a point or an exponent: `2.0`, `1e+39`) where it was written by `{d}`, so that it reads back as a float
+- the number reader is the TOML 1.0 grammar (`_`, `inf`, `nan`, `0x`/`0o`/`0b`); a TOML float node holds `{ value, out_of_range }`; an f32 or f64 field reads through `readFloat`
+
+Each row is `95c8c96` then this commit, with zerde's time as a fraction of zig-toml's time in the same run (the two libraries are not touched by the change, so the fraction removes the load of the machine).
+
+| Operation | Scenario | zerde ns/op before | zerde ns/op after | zerde / zig-toml before | zerde / zig-toml after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| parse | small | 6615 | 6613 | 0.222 | 0.224 |
+| parse | medium | 1348209 | 1355657 | 0.449 | 0.448 |
+| parse | large | 144618537 | 145257984 | 0.436 | 0.436 |
+| write | small | 2262 | 2357 | 0.232 | 0.239 |
+| write | medium | 444095 | 463320 | 0.944 | 1.001 |
+| write | large | 44336445 | 46408024 | 0.979 | 1.031 |
+| roundtrip | small | 8907 | 9136 | 0.216 | 0.223 |
+| roundtrip | medium | 1785830 | 1833944 | 0.507 | 0.520 |
+| roundtrip | large | 185181350 | 190779362 | 0.508 | 0.525 |
+
+### Notes
+
+- Parse is unchanged. Write is 3-6% slower for the same reason as YAML (a point or an exponent on every float).
+
 ## 2026-04-21 - ced89d0
 
 Changes since previous run:
