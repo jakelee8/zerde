@@ -309,7 +309,7 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
         .integer => |n| try writer.print("{}", .{n}),
-        .float => |n| try writer.print("{}", .{n}),
+        .float => |n| try yaml_format.writeFloat(writer, n),
         .string => |s| try writeDoubleQuotedString(writer, s.bytes),
         .bytes => |bytes| try writeYamlByteArray(writer, bytes.bytes, indent),
         .array => |items| {
@@ -648,7 +648,7 @@ fn writeTomlScalarLike(writer: *std.Io.Writer, value: Value) !void {
     switch (value) {
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
         .integer => |n| try writer.print("{}", .{n}),
-        .float => |n| try writer.print("{}", .{n}),
+        .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try writeDoubleQuotedString(writer, s.bytes),
         .bytes => |bytes| {
             try writer.writeByte('[');

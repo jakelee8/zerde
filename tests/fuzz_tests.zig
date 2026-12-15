@@ -104,7 +104,7 @@ fn makeBinaryHarness(comptime Format: type) type {
     };
 }
 
-/// A value of any shape, as a union read by kind takes it.
+/// A value of any shape, as an untagged union takes it.
 const FuzzValue = union(enum) {
     none: void,
     boolean: bool,
@@ -113,14 +113,14 @@ const FuzzValue = union(enum) {
     text: []const u8,
     array: []const FuzzValue,
     object: zerde.SortedMap(FuzzValue),
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
-const by_kind_chunked = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 1024, .max_items = 4096 };
+const untagged_chunked = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 1024, .max_items = 4096 };
 
-/// What a value of a union read by kind that was read from `input` does: it is written and read again to the same bytes, and in
+/// What a value of an untagged union that was read from `input` does: it is written and read again to the same bytes, and in
 /// CBOR its deterministic encoding reads the same from strict CBOR cut at one place.
-fn exerciseByKind(comptime Format: type, input: []const u8) !void {
+fn exerciseUntagged(comptime Format: type, input: []const u8) !void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer std.testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -146,7 +146,7 @@ fn exerciseByKind(comptime Format: type, input: []const u8) !void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const cut = std.hash.Wyhash.hash(0, input) % (canonical.written().len + 1);
-    var decoder = zerde.resumable.Decoder(FuzzValue, .{}, by_kind_chunked).init(.{}, arena_state.allocator());
+    var decoder = zerde.resumable.Decoder(FuzzValue, .{}, untagged_chunked).init(.{}, arena_state.allocator());
     _ = try decoder.feed(canonical.written()[0..cut]);
     _ = try decoder.feed(canonical.written()[cut..]);
     const resumed = try decoder.finish();
@@ -156,11 +156,11 @@ fn exerciseByKind(comptime Format: type, input: []const u8) !void {
     try std.testing.expectEqualSlices(u8, canonical.written(), third.written());
 }
 
-fn makeByKindHarness(comptime Format: type, comptime binary: bool) type {
+fn makeUntaggedHarness(comptime Format: type, comptime binary: bool) type {
     return struct {
         fn run(_: void, smith: *Smith) !void {
             var buf: [512]u8 = undefined;
-            try exerciseByKind(Format, if (binary) fuzzBinarySlice(smith, &buf) else fuzzTextSlice(smith, &buf));
+            try exerciseUntagged(Format, if (binary) fuzzBinarySlice(smith, &buf) else fuzzTextSlice(smith, &buf));
         }
     };
 }
@@ -169,20 +169,20 @@ const json_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/json/wrong_type.json"),
     @embedFile("corpus_invalid/json/truncated_object.json"),
     @embedFile("corpus_invalid/json/invalid_utf8.json"),
-    @embedFile("corpus_invalid/json/float_for_int.json"),
+    @embedFile("corpus_invalid/json/float_fraction_for_int.json"),
     @embedFile("corpus_invalid/json/number_overflow.json"),
     @embedFile("corpus_invalid/json/nesting_too_deep.json"),
     @embedFile("corpus_invalid/json/duplicate_unknown_key.json"),
 };
 
-const json_by_kind_corpus: []const []const u8 = &.{
-    @embedFile("corpus/json/union_by_kind.json"),
-    @embedFile("corpus_invalid/json/union_by_kind_no_variant.json"),
+const json_untagged_corpus: []const []const u8 = &.{
+    @embedFile("corpus/json/union_untagged.json"),
+    @embedFile("corpus_invalid/json/union_untagged_no_variant.json"),
 };
 
-const cbor_by_kind_corpus: []const []const u8 = &.{
-    @embedFile("corpus/cbor/union_by_kind.cbor"),
-    @embedFile("corpus_invalid/cbor/union_by_kind_no_variant.cbor"),
+const cbor_untagged_corpus: []const []const u8 = &.{
+    @embedFile("corpus/cbor/union_untagged.cbor"),
+    @embedFile("corpus_invalid/cbor/union_untagged_no_variant.cbor"),
 };
 
 const zon_invalid_corpus: []const []const u8 = &.{
@@ -263,10 +263,10 @@ test "bin parser fuzz" {
     try std.testing.fuzz({}, makeBinaryHarness(zerde.bin).run, .{ .corpus = bin_invalid_corpus });
 }
 
-test "json by-kind union fuzz" {
-    try std.testing.fuzz({}, makeByKindHarness(zerde.json, false).run, .{ .corpus = json_by_kind_corpus });
+test "json untagged union fuzz" {
+    try std.testing.fuzz({}, makeUntaggedHarness(zerde.json, false).run, .{ .corpus = json_untagged_corpus });
 }
 
-test "cbor by-kind union fuzz" {
-    try std.testing.fuzz({}, makeByKindHarness(zerde.cbor, true).run, .{ .corpus = cbor_by_kind_corpus });
+test "cbor untagged union fuzz" {
+    try std.testing.fuzz({}, makeUntaggedHarness(zerde.cbor, true).run, .{ .corpus = cbor_untagged_corpus });
 }

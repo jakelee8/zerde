@@ -15,7 +15,7 @@ const meta = @import("meta.zig");
 const sorted = @import("sorted.zig");
 const bulk = @import("bulk.zig");
 const resume_read = @import("typed_resume.zig");
-const by_kind = @import("by_kind.zig");
+const untagged = @import("untagged.zig");
 
 pub const Error = Allocator.Error || error{
     UnsupportedType,
@@ -427,7 +427,7 @@ fn serializeValue(
             if (@typeInfo(info.child) == .optional) {
                 @compileError("a nested optional is only supported as a struct field, where an absent field and null differ: " ++ @typeName(T));
             }
-            by_kind.assertOptionalChild(info.child);
+            untagged.assertOptionalChild(info.child);
             if (@hasDecl(SerializerType, "beginOptional")) {
                 try reserveRoom(rc, atomic_room);
                 if (value) |child| {
@@ -456,12 +456,12 @@ fn serializeValue(
             }
         },
         .@"union" => |info| {
-            if (info.tag_type == null) @compileError("an untagged union cannot be serialized: " ++ @typeName(T));
+            if (info.tag_type == null) @compileError("a union without a tag type cannot be serialized: " ++ @typeName(T));
             if (!@hasDecl(SerializerType, "supports_unions")) {
                 @compileError("format " ++ @typeName(SerializerType) ++ " does not support unions: " ++ @typeName(T));
             }
             comptime meta.checkUnionRepr(T, cfg);
-            if (comptime meta.unionRepr(T) == .by_kind) return serializeByKind(serializer, value, cfg, Format, order_policy, rc);
+            if (comptime meta.unionRepr(T) == .untagged) return serializeUntagged(serializer, value, cfg, Format, order_policy, rc);
             // Externally tagged: a variant without a payload is its key; any other is a map of one
             // entry, the key and the payload. A key is the variant's name, or an integer when the
             // variant has a `key` override. Both forms say which variant it is before its payload.
@@ -701,10 +701,10 @@ fn serializeValue(
     }
 }
 
-/// A union read by kind (`by_kind.zig`): the payload alone, which is null for a variant without one. A float goes out as a float
+/// An untagged union (`untagged.zig`): the payload alone, which is null for a variant without one. A float goes out as a float
 /// token where the format could write it as an integer (`emitFloatAsFloat`). It enters no `Level`: the variant is a function
 /// of `value`, and the payload's own levels carry what a resumable write has done.
-fn serializeByKind(
+fn serializeUntagged(
     serializer: anytype,
     value: anytype,
     comptime cfg: anytype,
@@ -715,7 +715,7 @@ fn serializeByKind(
     const T = @TypeOf(value);
     const SerializerType = @TypeOf(serializer.*);
     comptime {
-        _ = by_kind.plan(T, cfg, by_kind.hasByteStrings(SerializerType));
+        _ = untagged.plan(T, cfg, untagged.hasByteStrings(SerializerType));
     }
     switch (value) {
         inline else => |payload| {
@@ -1100,7 +1100,7 @@ fn deserializeOptional(
     if (@typeInfo(info.child) == .optional) {
         @compileError("a nested optional is only supported as a struct field, where an absent field and null differ: " ++ @typeName(T));
     }
-    by_kind.assertOptionalChild(info.child);
+    untagged.assertOptionalChild(info.child);
     var local: ReadLevel = .{};
     const level = enterRead(rc, &local);
     defer leaveRead(rc);
@@ -1135,12 +1135,12 @@ fn deserializeUnion(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    if (info.tag_type == null) @compileError("an untagged union cannot be deserialized: " ++ @typeName(T));
+    if (info.tag_type == null) @compileError("a union without a tag type cannot be deserialized: " ++ @typeName(T));
     if (!@hasDecl(DeserializerType, "supports_unions")) {
         @compileError("format " ++ @typeName(DeserializerType) ++ " does not support unions: " ++ @typeName(T));
     }
     comptime meta.checkUnionRepr(T, cfg);
-    if (comptime meta.unionRepr(T) == .by_kind) return deserializeByKind(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    if (comptime meta.unionRepr(T) == .untagged) return deserializeUntagged(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
     const borrowed_strings = borrowsStrings(deserializer);
     const integer_keys = comptime unionHasIntegerKeys(T, info, cfg);
     assertIntegerKeys(T, DeserializerType, integer_keys);
@@ -1196,10 +1196,10 @@ fn deserializeUnion(
     }
 }
 
-/// A union read by kind (`by_kind.zig`): the variant is the one that takes the kind of the next value, which is only peeked.
+/// An untagged union (`untagged.zig`): the variant is the one that takes the kind of the next value, which is only peeked.
 /// A resumable read decides once (`phase` 0), at the head of the value, and goes on into the same variant (`pick`) from then
 /// on, as `deserializeOptional` does. A read of the whole input takes the same path with a local level.
-fn deserializeByKind(
+fn deserializeUntagged(
     s: anytype,
     comptime T: type,
     comptime info: std.builtin.Type.Union,
@@ -1212,7 +1212,7 @@ fn deserializeByKind(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const plan = comptime by_kind.plan(T, cfg, by_kind.hasByteStrings(DeserializerType));
+    const plan = comptime untagged.plan(T, cfg, untagged.hasByteStrings(DeserializerType));
     var local: ReadLevel = .{};
     const level = enterRead(rc, &local);
     defer leaveRead(rc);
@@ -1238,16 +1238,17 @@ fn deserializeByKind(
     level.* = .{};
 }
 
-/// The variant of a by-kind union that takes the next value, from its kind alone (nothing is taken); null when none does.
-/// With both an integer and a float variant, a number goes by the form of its token; with one of them, to it.
-fn pickVariant(comptime plan: by_kind.Plan, deserializer: anytype) anyerror!?usize {
+/// The variant of an untagged union that takes the next value, from its kind alone (nothing is taken); null when none does.
+/// With both an integer and a float variant, a number goes by its token: an integer token that fits the integer variant's type
+/// goes to it, any other number to the float variant. With one of them, to it.
+fn pickVariant(comptime plan: untagged.Plan, deserializer: anytype) anyerror!?usize {
     const kind = try deserializer.peekKind();
     if (kind != .number) return plan.by_value[@backingInt(kind)];
-    if (comptime plan.integer != null and plan.float != null) {
-        if (comptime !@hasDecl(@TypeOf(deserializer.*), "peekNumberIsFloat")) {
+    if (comptime plan.integer != null and plan.float != null and plan.integer.? != plan.float.?) {
+        if (comptime !@hasDecl(@TypeOf(deserializer.*), "peekIntegerFits")) {
             @compileError("format " ++ @typeName(@TypeOf(deserializer.*)) ++ " cannot tell an integer from a float before reading it");
         }
-        return if (try deserializer.peekNumberIsFloat()) plan.float else plan.integer;
+        return if (try deserializer.peekIntegerFits(plan.integer_type.?)) plan.integer else plan.float;
     }
     return plan.integer orelse plan.float;
 }
@@ -1388,7 +1389,8 @@ fn decodeIntNumber(comptime T: type, number: Number) Error!T {
     return switch (number) {
         .integer => |n| std.math.cast(T, n) orelse error.IntegerOverflow,
         // A float is not an integer even when its value is whole: `1.0` and `1` are different
-        // tokens in CBOR, and accepting one for the other turns a type error into a silent cast.
+        // tokens in CBOR, and accepting one for the other turns a type error into a silent cast. (JSON, whose
+        // numbers have one type, and ZON have their own `readInt`.)
         .float => error.UnexpectedType,
     };
 }
@@ -1404,6 +1406,11 @@ fn decodeFloatNumber(comptime T: type, number: Number) Error!T {
 /// it to infinity would turn an out-of-range number into a different, valid-looking one. An input
 /// that is already infinite or NaN keeps that value.
 pub fn narrowFloat(comptime T: type, wide: f64) Error!T {
+    return narrowFloatFrom(T, wide);
+}
+
+/// `narrowFloat` for a source of any float width (ZON holds its literals as `f128`).
+pub fn narrowFloatFrom(comptime T: type, wide: anytype) Error!T {
     const narrowed: T = @floatCast(wide);
     if (std.math.isInf(narrowed) and !std.math.isInf(wide)) return error.FloatOutOfRange;
     return narrowed;
@@ -1420,12 +1427,10 @@ fn borrowsStrings(deserializer: anytype) bool {
     return @hasDecl(@TypeOf(deserializer.*), "borrowStrings") and deserializer.borrowStrings();
 }
 
-/// The integer of the next number; a float is not one, whatever its value.
+/// The integer of the next number, read as an integer field of type `i128` is: where the format's integer field takes a
+/// whole number in any spelling (JSON, ZON), so does this.
 pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
-    return switch (try deserializer.readNumber()) {
-        .integer => |n| n,
-        .float => error.UnexpectedType,
-    };
+    return readIntOf(i128, deserializer);
 }
 
 /// An enum read from a number: its tag. A strict read takes only the form the writer uses, which is the name for an enum written as
@@ -2246,7 +2251,7 @@ pub fn deserializeFieldValue(
     };
 }
 
-/// The payload of a variant of a by-kind union. It has no name on the wire, so a failure adds no path segment. A mismatch of
+/// The payload of a variant of an untagged union. It has no name on the wire, so a failure adds no path segment. A mismatch of
 /// kind is not noted here: the union's own wrapper notes it with the kinds the union takes, which `noteFailure` would not do
 /// if the payload had noted its own first (it keeps the first note). Any other failure (a bound, a range) is noted as a field's.
 fn deserializeVariantPayload(
@@ -2309,8 +2314,8 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diag
         .float => Set.initMany(&.{ .integer, .float }),
         .optional => |info| expectedKinds(info.child, cfg, D).unionWith(Set.initOne(.null)),
         .@"enum" => if (meta.effectiveEnumRepr(T, cfg) == .integer) Set.initOne(.integer) else Set.initMany(&.{ .string, .integer }),
-        .@"union" => |info| if (meta.unionRepr(T) == .by_kind)
-            by_kind.plan(T, cfg, by_kind.hasByteStrings(D)).expected()
+        .@"union" => |info| if (meta.unionRepr(T) == .untagged)
+            untagged.plan(T, cfg, untagged.hasByteStrings(D)).expected()
         else if (unionHasIntegerKeys(T, info, cfg)) Set.initMany(&.{ .string, .object, .integer }) else Set.initMany(&.{ .string, .object }),
         .array => |info| if (info.child == u8) bytesKinds(D) else Set.initOne(.array),
         .pointer => |info| switch (info.size) {
@@ -2330,7 +2335,7 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diag
 
 /// Bytes are a byte string where the format has one, and text where it does not.
 fn bytesKinds(comptime D: type) diagnostic_mod.KindSet {
-    return diagnostic_mod.KindSet.initOne(if (by_kind.hasByteStrings(D)) .bytes else .string);
+    return diagnostic_mod.KindSet.initOne(if (untagged.hasByteStrings(D)) .bytes else .string);
 }
 
 /// The integer type a value out of range was read into: `T`, or the child of an optional `T`.

@@ -13,6 +13,7 @@ const Zoir = std.zig.Zoir;
 const ZonGen = std.zig.ZonGen;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
+const number_text = @import("number_text.zig");
 
 const Number = typed.Number;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
@@ -191,15 +192,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
                     .small => |small| std.math.cast(T, small) orelse return self.failCurrent(error.IntegerOverflow),
                     .big => |big| big.toInt(T) catch return self.failCurrent(error.IntegerOverflow),
                 },
-                .float_literal => |value| blk: {
-                    const rounded = @round(value);
-                    if (rounded != value) return self.failCurrent(error.UnexpectedType);
-                    break :blk switch (@typeInfo(T)) {
-                        .comptime_int => @as(T, @intFromFloat(rounded)),
-                        .int => std.math.cast(T, @as(i128, @intFromFloat(rounded))) orelse return self.failCurrent(error.IntegerOverflow),
-                        else => return self.failCurrent(error.UnsupportedType),
-                    };
-                },
+                // A whole float literal is an integer, decided on the text of the literal (see `integerFromFloatLiteral`).
+                .float_literal => self.integerFromFloatLiteral(T) catch |err| return self.failCurrent(err),
                 .char_literal => |value| std.math.cast(T, value) orelse return self.failCurrent(error.IntegerOverflow),
                 else => return self.failCurrent(error.UnexpectedType),
             };
@@ -209,16 +203,48 @@ pub fn ZonDeserializer(comptime Config: type) type {
             try self.ensureParsed();
             return switch (self.currentNode()) {
                 .int_literal => |value| switch (value) {
-                    .small => |small| @as(T, @floatFromInt(small)),
-                    .big => |big| big.toFloat(T, .nearest_even)[0],
+                    .small => |small| typed.narrowFloat(T, @as(f64, @floatFromInt(small))) catch |err| return self.failCurrent(err),
+                    .big => |big| blk: {
+                        const wide = big.toFloat(T, .nearest_even)[0];
+                        // An integer is finite, so an infinity is a value too large for `T`.
+                        if (std.math.isInf(wide)) return self.failCurrent(error.FloatOutOfRange);
+                        break :blk wide;
+                    },
                 },
-                .float_literal => |value| @as(T, @floatCast(value)),
+                .float_literal => |value| blk: {
+                    // An infinity is the identifier `inf` (`.pos_inf`), never a literal: an infinite `f128` is a number beyond its range.
+                    if (std.math.isInf(value)) return self.failCurrent(error.FloatOutOfRange);
+                    break :blk typed.narrowFloatFrom(T, value) catch |err| return self.failCurrent(err);
+                },
                 .pos_inf => std.math.inf(T),
                 .neg_inf => -std.math.inf(T),
                 .nan => std.math.nan(T),
                 .char_literal => |value| @as(T, @floatFromInt(value)),
                 else => return self.failCurrent(error.UnexpectedType),
             };
+        }
+
+        /// The integer that the current float literal has as its exact value, from the text of the literal: the token of
+        /// the number, or of its operand when it is negated (`-1e2` is a negation node). A decimal literal goes to
+        /// `number_text.integerFromDecimal`, a hex float to `integerFromHexFloat`, so no value is rounded, and a literal with
+        /// a fraction left is `error.UnexpectedType`, one out of range `error.IntegerOverflow`.
+        fn integerFromFloatLiteral(self: *Self, comptime T: type) !T {
+            const Int = switch (@typeInfo(T)) {
+                .int => T,
+                else => return error.UnsupportedType,
+            };
+            const ast = self.ast.?;
+            var node = self.currentNodeIndex().getAstNode(&self.zoir.?);
+            var negative = false;
+            if (ast.nodeTag(node) == .negation) {
+                negative = true;
+                node = ast.nodeData(node).node;
+            }
+            const text = ast.tokenSlice(ast.nodeMainToken(node));
+            if (text.len > 1 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) {
+                return number_text.integerFromHexFloat(Int, negative, text);
+            }
+            return number_text.integerFromDecimal(Int, negative, text);
         }
 
         pub fn readEnumTag(self: *Self, comptime T: type) !T {

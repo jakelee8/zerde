@@ -21,10 +21,17 @@ pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
 };
 
+/// A TOML float: its value, and whether it is infinite only because its text is too large for a double (`1e999`), which a
+/// float field refuses (`error.FloatOutOfRange`) where an `inf` literal is a value.
+const Float = struct {
+    value: f64,
+    out_of_range: bool = false,
+};
+
 const Node = union(enum) {
     bool: bool,
     integer: i128,
-    float: f64,
+    float: Float,
     string: StringToken,
     array: *ArrayNode,
     table: *Table,
@@ -273,7 +280,16 @@ pub fn TomlDeserializer(comptime Config: type) type {
         pub fn readNumber(self: *Self) !Number {
             return switch (self.currentNode()) {
                 .integer => |value| .{ .integer = value },
-                .float => |value| .{ .float = value },
+                .float => |float| .{ .float = float.value },
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// A float field takes an integer or a float, and refuses a number too large for `T` as JSON does.
+        pub fn readFloat(self: *Self, comptime T: type) !T {
+            return switch (self.currentNode()) {
+                .integer => |value| typed.narrowFloat(T, @floatFromInt(value)),
+                .float => |float| if (float.out_of_range) error.FloatOutOfRange else typed.narrowFloat(T, float.value),
                 else => error.UnexpectedType,
             };
         }
@@ -519,7 +535,7 @@ const Parser = struct {
             '"' => .{ .string = try self.parseStringToken(allocator) },
             '[' => try self.parseArray(allocator),
             't', 'f' => .{ .bool = try self.parseBool() },
-            '-', '+', '0'...'9' => try self.parseNumber(),
+            '-', '+', '0'...'9', 'i', 'n' => try self.parseNumber(),
             '{', '\'' => error.UnsupportedTomlFeature,
             else => error.UnexpectedToken,
         };
@@ -536,13 +552,6 @@ const Parser = struct {
                 break :blk false;
             },
             else => error.UnexpectedToken,
-        };
-    }
-
-    fn parseNumber(self: *Parser) Error!Node {
-        return switch (try self.parseNumberToken()) {
-            .integer => |value| .{ .integer = value },
-            .float => |value| .{ .float = value },
         };
     }
 
@@ -579,36 +588,49 @@ const Parser = struct {
         }
     }
 
-    fn parseNumberToken(self: *Parser) Error!Number {
+    /// A TOML 1.0 number: a decimal integer, a `0x`, `0o` or `0b` integer, a float, or `inf` and `nan` with an optional sign.
+    /// `_` may stand between two digits, and nowhere else. A decimal integer part has no leading zero (`0123`, `00.5`), a
+    /// fraction or an exponent needs a digit (`1.`, `1e`), and a prefixed integer has no sign. The text is never rounded to
+    /// decide what a number is: an integer is built digit by digit, and a float is read by `parseFloat` from the text.
+    fn parseNumber(self: *Parser) Error!Node {
         const start = self.index;
-        var is_float = false;
-
+        var negative = false;
+        var signed = false;
         if (self.peek()) |sign| {
-            if (sign == '-' or sign == '+') _ = self.consume();
+            if (sign == '-' or sign == '+') {
+                signed = true;
+                negative = sign == '-';
+                _ = self.consume();
+            }
         }
 
-        const first_digit = self.peek() orelse return error.UnexpectedEndOfInput;
-        switch (first_digit) {
+        const first = self.peek() orelse return error.UnexpectedEndOfInput;
+        if (first == 'i' or first == 'n') return self.parseSpecialFloat(negative);
+        if (first == '0' and self.index + 1 < self.input.len) {
+            const radix: ?u8 = switch (self.input[self.index + 1]) {
+                'x' => 16,
+                'o' => 8,
+                'b' => 2,
+                else => null,
+            };
+            if (radix) |base| {
+                if (signed) return error.InvalidNumber;
+                self.index += 2;
+                return .{ .integer = try self.parseRadixInteger(base) };
+            }
+        }
+
+        var is_float = false;
+        switch (first) {
             '0' => _ = self.consume(),
-            '1'...'9' => {
-                _ = self.consume();
-                while (self.peek()) |c| {
-                    if (!std.ascii.isDigit(c)) break;
-                    _ = self.consume();
-                }
-            },
+            '1'...'9' => try self.scanDigits(10),
             else => return error.InvalidNumber,
         }
 
         if (self.peek() == '.') {
             is_float = true;
             _ = self.consume();
-            const first_fraction = self.peek() orelse return error.InvalidNumber;
-            if (!std.ascii.isDigit(first_fraction)) return error.InvalidNumber;
-            while (self.peek()) |c| {
-                if (!std.ascii.isDigit(c)) break;
-                _ = self.consume();
-            }
+            try self.scanDigits(10);
         }
 
         if (self.peek()) |c| {
@@ -617,22 +639,49 @@ const Parser = struct {
                 _ = self.consume();
                 if (self.peek()) |sign| {
                     if (sign == '+' or sign == '-') _ = self.consume();
-                } else return error.InvalidNumber;
-
-                const first_exp = self.peek() orelse return error.InvalidNumber;
-                if (!std.ascii.isDigit(first_exp)) return error.InvalidNumber;
-                while (self.peek()) |digit| {
-                    if (!std.ascii.isDigit(digit)) break;
-                    _ = self.consume();
                 }
+                try self.scanDigits(10);
             }
         }
 
-        const slice = self.input[start..self.index];
-        if (is_float) {
-            return .{ .float = std.fmt.parseFloat(f64, slice) catch return error.InvalidNumber };
+        const text = self.input[start..self.index];
+        if (is_float) return .{ .float = try parseFloatText(text) };
+        return .{ .integer = try integerFromDigits(negative, text[@intFromBool(signed)..], 10) };
+    }
+
+    /// `inf` or `nan`, the sign (if any) consumed by the caller.
+    fn parseSpecialFloat(self: *Parser, negative: bool) Error!Node {
+        const rest = self.input[self.index..];
+        const value: f64 = if (std.mem.startsWith(u8, rest, "inf"))
+            if (negative) -std.math.inf(f64) else std.math.inf(f64)
+        else if (std.mem.startsWith(u8, rest, "nan"))
+            if (negative) -std.math.nan(f64) else std.math.nan(f64)
+        else
+            return error.UnexpectedToken;
+        self.index += 3;
+        return .{ .float = .{ .value = value } };
+    }
+
+    /// The digits of an integer in `base` after its prefix, at least one, with `_` between digits only.
+    fn parseRadixInteger(self: *Parser, base: u8) Error!i128 {
+        const start = self.index;
+        try self.scanDigits(base);
+        return integerFromDigits(false, self.input[start..self.index], base);
+    }
+
+    /// One digit of `base` and then digits, each of them alone or after one `_`: `1_000`, not `1__0`, `_1`, `1_`.
+    fn scanDigits(self: *Parser, base: u8) Error!void {
+        if (!isDigitOf(self.peek() orelse return error.InvalidNumber, base)) return error.InvalidNumber;
+        _ = self.consume();
+        while (self.peek()) |c| {
+            if (isDigitOf(c, base)) {
+                _ = self.consume();
+            } else if (c == '_') {
+                _ = self.consume();
+                if (!isDigitOf(self.peek() orelse return error.InvalidNumber, base)) return error.InvalidNumber;
+                _ = self.consume();
+            } else break;
         }
-        return .{ .integer = std.fmt.parseInt(i128, slice, 10) catch return error.InvalidNumber };
     }
 
     fn parseStringToken(self: *Parser, allocator: Allocator) Error!StringToken {
@@ -1133,4 +1182,31 @@ test "toml reader entrypoint works" {
 
     try std.testing.expectEqualStrings("api", decoded.serviceName);
     try std.testing.expectEqual(@as(u16, 8080), decoded.port);
+}
+
+fn isDigitOf(c: u8, base: u8) bool {
+    const digit = std.fmt.charToDigit(c, 16) catch return false;
+    return digit < base;
+}
+
+/// The integer of `digits` in `base` (`_` skipped), `negative` or not. A value that does not fit `i128` is not a number
+/// this reader holds: `error.InvalidNumber`.
+fn integerFromDigits(negative: bool, digits: []const u8, base: u8) error{InvalidNumber}!i128 {
+    var magnitude: u128 = 0;
+    for (digits) |c| {
+        if (c == '_') continue;
+        const digit = std.fmt.charToDigit(c, base) catch return error.InvalidNumber;
+        magnitude = std.math.mul(u128, magnitude, base) catch return error.InvalidNumber;
+        magnitude = std.math.add(u128, magnitude, digit) catch return error.InvalidNumber;
+    }
+    if (!negative) return std.math.cast(i128, magnitude) orelse error.InvalidNumber;
+    if (magnitude > @as(u128, 1) << 127) return error.InvalidNumber;
+    return @bitCast(0 -% magnitude);
+}
+
+/// The float of a decimal text whose `_` stand between digits (`parseFloat` takes those), in place: no copy, so no number is
+/// refused for its length.
+fn parseFloatText(text: []const u8) error{InvalidNumber}!Float {
+    const value = std.fmt.parseFloat(f64, text) catch return error.InvalidNumber;
+    return .{ .value = value, .out_of_range = std.math.isInf(value) };
 }

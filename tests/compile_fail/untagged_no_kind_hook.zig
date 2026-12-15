@@ -18,7 +18,7 @@ const Hooked = struct {
 const Bad = union(enum) {
     hooked: Hooked,
     text: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 test "no kind" {

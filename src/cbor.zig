@@ -305,7 +305,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         /// A tagged union is a one-entry map, and a struct field may have an integer key.
         pub const supports_unions = true;
-        /// A byte string is a kind of its own, apart from text (`by_kind.hasByteStrings`).
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
@@ -680,9 +680,10 @@ pub fn CborDeserializer(comptime Config: type) type {
             return headerKind(try self.peekHeader());
         }
 
-        /// After `peekKind` said `.number`: whether the head is a float (major type 7) and not an integer.
-        pub fn peekNumberIsFloat(self: *Self) !bool {
-            return (try self.peekHeader()).major == 7;
+        /// After `peekKind` said `.number`: whether the head is an integer (major type 0 or 1) that fits `T`, which is not
+        /// taken. A float (major type 7) is not one, whatever its value: an untagged union goes by the encoded kind.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            return headerIntegerFits(T, try self.peekHeader());
         }
 
         pub fn readNull(self: *Self) !void {
@@ -3153,6 +3154,13 @@ pub fn checkDeterministicHead(header: Header) !void {
 /// Whether a head is a float of any width that is a zero, of either sign.
 fn isFloatZero(header: Header) bool {
     return header.major == 7 and header.ai >= 25 and header.ai <= 27 and floatValue(header) == 0;
+}
+
+/// Whether `header` is an integer (major type 0 or 1) that fits `T`.
+pub fn headerIntegerFits(comptime T: type, header: Header) bool {
+    if (header.major > 1) return false;
+    const number = headerNumber(header) catch return false;
+    return std.math.cast(T, number.integer) != null;
 }
 
 /// The number a head holds: an integer, or a float of any width widened to a double.

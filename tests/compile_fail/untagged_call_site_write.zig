@@ -7,5 +7,5 @@ const Plain = union(enum) { number: i64, text: []const u8 };
 test "call site" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    zerde.serializeWith(zerde.json, &out.writer, Plain{ .number = 1 }, .{ .union_repr = .by_kind }, .{}) catch {};
+    zerde.serializeWith(zerde.json, &out.writer, Plain{ .number = 1 }, .{ .union_repr = .untagged }, .{}) catch {};
 }

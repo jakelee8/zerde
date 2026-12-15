@@ -5,7 +5,7 @@ const zerde = @import("zerde");
 const Bad = union(enum) {
     text: []const u8,
     blob: zerde.ByteString,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 test "overlap" {

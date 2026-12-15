@@ -21,11 +21,18 @@ pub const ReadConfig = struct {
     borrow_strings: bool = false,
 };
 
+/// A YAML float: its value, and whether it is infinite only because its text is too large for a double (`1e999`), which a
+/// float field refuses (`error.FloatOutOfRange`) where `.inf` is a value.
+pub const Float = struct {
+    value: f64,
+    out_of_range: bool = false,
+};
+
 const Node = union(enum) {
     null,
     bool: bool,
     integer: i128,
-    float: f64,
+    float: Float,
     string: StringToken,
     array: *ArrayNode,
     table: *Table,
@@ -285,7 +292,16 @@ pub fn YamlDeserializer(comptime Config: type) type {
         pub fn readNumber(self: *Self) !Number {
             return switch (self.currentNode().*) {
                 .integer => |value| .{ .integer = value },
-                .float => |value| .{ .float = value },
+                .float => |float| .{ .float = float.value },
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// A float field takes an integer or a float, and refuses a number too large for `T` as JSON does.
+        pub fn readFloat(self: *Self, comptime T: type) !T {
+            return switch (self.currentNode().*) {
+                .integer => |value| typed.narrowFloat(T, @floatFromInt(value)),
+                .float => |float| if (float.out_of_range) error.FloatOutOfRange else typed.narrowFloat(T, float.value),
                 else => error.UnexpectedType,
             };
         }
@@ -557,25 +573,13 @@ const Parser = struct {
             return .{ .string = try self.parseQuotedToken(allocator, text) };
         }
 
-        if (parseNull(text)) {
-            return .null;
-        }
-
-        if (parseBool(text)) |value| {
-            return .{ .bool = value };
-        }
-
-        if (looksLikeFloat(text)) {
-            if (std.fmt.parseFloat(f64, text)) |value| {
-                return .{ .float = value };
-            } else |_| {}
-        } else {
-            if (std.fmt.parseInt(i128, text, 0)) |value| {
-                return .{ .integer = value };
-            } else |_| {}
-        }
-
-        return .{ .string = self.borrowedToken(text) };
+        return switch (classifyScalar(text)) {
+            .null => .null,
+            .bool => |value| .{ .bool = value },
+            .integer => |value| .{ .integer = value },
+            .float => |float| .{ .float = float },
+            .string => .{ .string = self.borrowedToken(text) },
+        };
     }
 
     fn parseFlowList(self: *Parser, allocator: Allocator, text: []const u8) ParseError!*ArrayNode {
@@ -775,6 +779,53 @@ fn findMapSeparator(text: []const u8) ?usize {
         }
     }
 
+    return null;
+}
+
+/// What a plain scalar is: the one rule for the reader and for the writer's quoting (`yaml.zig` `isPlainScalarString`), so a
+/// string that reads back as anything else is quoted. `null`, a bool (`true`, `yes`, `on`, `y` and their opposites in any
+/// case), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include `e` and `E`, which
+/// make a decimal text look like a float), a float (a text with `.`, `e` or `E` that `parseFloat` takes, or one of the YAML 1.2
+/// core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string.
+pub const Scalar = union(enum) {
+    null,
+    bool: bool,
+    integer: i128,
+    float: Float,
+    string,
+};
+
+pub fn classifyScalar(text: []const u8) Scalar {
+    if (parseNull(text)) return .null;
+    if (parseBool(text)) |value| return .{ .bool = value };
+    if (hasHexPrefix(text)) {
+        if (std.fmt.parseInt(i128, text, 0)) |value| return .{ .integer = value } else |_| {}
+    }
+    if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
+    if (looksLikeFloat(text)) {
+        if (std.fmt.parseFloat(f64, text)) |value| return .{ .float = .{ .value = value, .out_of_range = std.math.isInf(value) } } else |_| {}
+    } else {
+        if (std.fmt.parseInt(i128, text, 0)) |value| return .{ .integer = value } else |_| {}
+    }
+    return .string;
+}
+
+/// Whether `text` is `0x` or `0X`, after an optional sign.
+fn hasHexPrefix(text: []const u8) bool {
+    const digits = if (text.len > 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
+    return digits.len > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X');
+}
+
+/// `.inf`, `.Inf`, `.INF` with an optional sign, and `.nan`, `.NaN`, `.NAN`: the float words of the YAML 1.2 core schema.
+fn specialFloat(text: []const u8) ?f64 {
+    const infinity = [_][]const u8{ ".inf", ".Inf", ".INF" };
+    const not_a_number = [_][]const u8{ ".nan", ".NaN", ".NAN" };
+    const negative = text.len > 0 and text[0] == '-';
+    const word = if (text.len > 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
+    for (infinity) |name| if (std.mem.eql(u8, word, name)) return if (negative) -std.math.inf(f64) else std.math.inf(f64);
+    if (word.ptr == text.ptr) {
+        for (not_a_number) |name| if (std.mem.eql(u8, word, name)) return std.math.nan(f64);
+    }
     return null;
 }
 

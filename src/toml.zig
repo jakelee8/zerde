@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
+const json_format = @import("json.zig");
 
 pub const ReadConfig = read_impl.ReadConfig;
 pub const WriteConfig = struct {};
@@ -468,20 +469,19 @@ fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     try writer.print("{d}", .{value});
 }
 
-fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
+/// A float as a TOML float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits of
+/// `1e39`, which no reader takes); `inf`, `-inf` and `nan` are TOML's own words.
+pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     if (std.math.isNan(value)) {
         try writer.writeAll("nan");
         return;
     }
     if (std.math.isInf(value)) {
-        if (value < 0) {
-            try writer.writeAll("-inf");
-        } else {
-            try writer.writeAll("inf");
-        }
+        try writer.writeAll(if (value < 0) "-inf" else "inf");
         return;
     }
-    try writer.print("{d}", .{value});
+    var buffer: [json_format.float_text_pointed_max]u8 = undefined;
+    try writer.writeAll(json_format.floatTextPointed(&buffer, value));
 }
 
 const toml_escape_bytes = [_]u8{

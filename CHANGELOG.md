@@ -5,7 +5,7 @@
 ### Breaking
 
 - Requires Zig 0.17.0 (`minimum_zig_version`). The `toml`, `zbor` and `zbench` dependencies and the vendored benchmark baselines are updated to match.
-- An integer field rejects a float with a whole value (`1.0`, `1e2`, CBOR `0xf93c00`) in CBOR, JSON and MessagePack with `error.UnexpectedType`. JSON accepts such numbers with `ReadConfig.integral_numbers`.
+- An integer field rejects a float (`1.0`, CBOR `0xf93c00`) in CBOR, MessagePack, BSON, YAML and TOML with `error.UnexpectedType`: those formats have a float type of their own. A JSON integer field takes a whole number in any spelling (`1.0`, `1e2`, `12300e-2`), decided on the digits of the text and never on a binary64 value; ZON does the same for a float literal. `2.5` is `error.UnexpectedType`.
 - A float field rejects a finite number too large for its type (JSON `1e999`, a CBOR or MessagePack double read into `f32`) with `error.FloatOutOfRange`. It no longer rounds to infinity.
 - CBOR, MessagePack and BSON read a byte field (`[N]u8`, `zerde.ByteString`) only from a byte string, and a text field only from text. Other types give `error.UnexpectedType`.
 - CBOR writes a `[N]u8` field as a byte string, as MessagePack, BSON and the binary format do. It was a text string. A string literal (`*const [N:0]u8`) is still written as text.
@@ -42,7 +42,7 @@
 - `serde.extras` (CBOR and JSON): a `cbor.Raw` or `json.Raw` field, or an optional one, collects the unknown text-keyed members as one map. A write merges them back in key order. An entry that repeats a declared member gives `error.DuplicateField`.
 - Tagged unions (`union(enum)`) for CBOR and JSON. A variant without a payload is its name. Other variants are a one-entry map of name and payload. CBOR supports integer variant keys (`.fields = .{ .v = .{ .key = N } }`). Other formats reject a union at compile time.
 - `serde.enum_repr = .integer`: an enum is written as its number and read only from a number.
-- `serde.union_repr = .by_kind` on a tagged union (CBOR and JSON): the union is written as its payload alone and read by the kind of the next value, with one variant for each kind (a compile error otherwise). A number is an integer or a float by its token; a JSON float variant is written with `.0` (`2.0`). Whole-input and resumable reads, both writes and `Wire` take it, and a mismatch names the kinds the union takes. See README, "Unions by kind". `reflect.unionRepr` and `reflect.variantKinds` describe it.
+- `serde.union_repr = .untagged` on a tagged union (CBOR and JSON): the union is written as its payload alone and read by the kind of the next value, with one variant for each kind (a compile error otherwise). A number goes to a variant by its token (`2` is an integer, `2.0` a float; a JSON float variant is written with `.0`), except that an integer token that the integer variant's type cannot hold goes to the float variant; an integer variant read through `usize`, `isize` or a C integer type beside a float variant is a compile error. Whole-input and resumable reads, both writes and `Wire` take it, and a mismatch names the kinds the union takes. See README, "Untagged unions". `reflect.unionRepr` and `reflect.variantKinds` describe it.
 - `zerde.ByteString`, a variable-length byte string: a CBOR byte string, MessagePack `bin`, BSON binary, or a JSON string in the configured `bytes` encoding. `[]const u8` stays text.
 - JSON `WriteConfig.bytes` and `ReadConfig.bytes` (`.string` by default, `.base64`, `.base64url`) select the byte-field encoding. A base64 field that does not decode gives `error.InvalidBytes`.
 - `zerde.SortedMap(V)`: a map with text keys, stored as a slice of entries sorted by encoded key. It provides `get`, `getPtr` and `index` by binary search, `max_len` and `.elem` bounds, and the wire layout `{ entries: Span }`. Reads reject a repeated key (`error.DuplicateField`). A strict CBOR read also rejects a key that does not sort after its predecessor (`error.NonDeterministicEncoding`). Other reads (lenient CBOR, JSON) sort the entries. A write rejects entries out of order. Serializers write a map entry's key between `beginMapEntry` and `endMapKey`.
@@ -65,7 +65,6 @@
 - CBOR `WriteConfig.normalize_negative_zero` (default `false`): the typed, value, hook and resumable writers write a float zero as +0. A typed or hook write rejects a `Raw` or extras item that holds -0.0. `cbor.canonicalizeWith` and `cbor.canonicalizeIntoWith` take the write options.
 - CBOR `WriteConfig.deterministic` (default `false`): the core deterministic encoding of RFC 8949 §4.2.1: definite lengths, keys in bytewise order of their encoding, shortest exact float width, canonical NaN.
 - CBOR reads indefinite-length byte and text strings and tag 55799 (self-described CBOR).
-- JSON `ReadConfig.integral_numbers` (default `false`): an integer field accepts `1.0`, `1e2` or `12300e-2` when the exact decimal value is an in-range integer. A remaining fraction gives `error.UnexpectedType`. An out-of-range value gives `error.IntegerOverflow`.
 - `trusted_text` in the CBOR and JSON read and write configs (default `false`) skips the UTF-8 check of text known to be valid. See `bench/BULK.md`.
 - `cbor.canonicalize` returns the deterministic form of an item. `cbor.validate` checks an item.
 - `cbor.canonicalizeInto(dst, scratch, bytes)` and `cbor.canonicalScratchSize(n)` canonicalize into caller buffers without an allocator. The result is never longer than the input. A map key that is an array or map gives `error.UnexpectedType`.
@@ -121,6 +120,11 @@
 
 ### Fixed
 
+- TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.
+- YAML reads `.inf` and `.nan` as floats, and a hex integer with an `e` or `E` digit (`0x1E`) as an integer. A string such as `.nan` or `0x1E` is written quoted.
+- A float field refuses a number too large for a double in YAML, TOML and ZON (`1e999`: `error.FloatOutOfRange`), as JSON does; they read infinity.
+- A ZON integer field takes a whole float literal (`2.0`, `1e2`, `0x1p4`) exactly from its text; `1e100` for an `i64` is `error.IntegerOverflow` where it was a panic.
+- A JSON integer field takes `1.0`, `1e2` and `12300e-2` by the digits of the text, for any integer width (a `u256` takes `1e50`). An enum's number tag follows it; a tag beyond 128 bits is `error.IntegerOverflow`.
 - JSON: `-0` read into an unsigned integer is 0. It was `error.IntegerOverflow`.
 - A fixed-length array of elements that own memory (`[2][]const u8`) leaked the elements already read when a later one failed. A slice whose allocation failed leaked the same way.
 - `parseSliceAliasedWith` ignored every read option except `max_input_bytes`.

@@ -1,4 +1,4 @@
-//! Unions read by kind (`serde.union_repr = .by_kind`): the variant is chosen by the kind of the value in the input, and the
+//! Untagged unions (`serde.union_repr = .untagged`): the variant is chosen by the kind of the value in the input, and the
 //! write puts out the payload alone. CBOR and JSON, the whole-input read, the resumable read and write, `wire`, diagnostics.
 
 const std = @import("std");
@@ -18,19 +18,78 @@ fn kinds(comptime list: []const zerde.DiagnosticKind) KindSet {
 const Num2 = union(enum) {
     integer: i64,
     float: f64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const IntOnly = union(enum) {
     integer: i64,
     text: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const FloatOnly = union(enum) {
     float: f64,
     text: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const U8OrFloat = union(enum) {
+    integer: u8,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const U32OrFloat = union(enum) {
+    integer: u32,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const Level = enum(u8) {
+    low = 1,
+    pub const serde = .{ .enum_repr = .integer };
+};
+
+const EnumOrFloat = union(enum) {
+    level: Level,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const BoundedOrFloat = union(enum) {
+    integer: u16,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged, .fields = .{ .integer = .{ .max = 100 } } };
+};
+
+const Flags = packed struct(u8) {
+    low: u4,
+    high: u4,
+};
+
+const FlagsOrFloat = union(enum) {
+    flags: Flags,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const SmallOrText = union(enum) {
+    small: u8,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+const NestedOrFloat = union(enum) {
+    nested: SmallOrText,
+    float: f64,
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+/// `usize` is refused beside a float variant (its pick would depend on the target), and fine beside any other kind.
+const SizeOrText = union(enum) {
+    count: usize,
+    text: []const u8,
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const Scalar = union(enum) {
@@ -39,20 +98,20 @@ const Scalar = union(enum) {
     integer: i64,
     float: f64,
     text: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const Member = union(enum) {
     scalar: Scalar,
     list: []const Scalar,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const Item = union(enum) {
     scalar: Scalar,
     list: []const Scalar,
     object: zerde.SortedMap(Member),
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const Items = zerde.SortedMap(Item);
@@ -65,7 +124,7 @@ const Json = union(enum) {
     text: []const u8,
     array: []const Json,
     object: zerde.SortedMap(Json),
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 /// The same variants as `Num2`, tagged.
@@ -74,13 +133,13 @@ const Num2Tagged = union(enum) { integer: i64, float: f64 };
 const TextOrBlob = union(enum) {
     text: []const u8,
     blob: zerde.ByteString,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const OnlyBlob = union(enum) {
     blob: zerde.ByteString,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const Mode = enum { fast, slow };
@@ -88,13 +147,13 @@ const Mode = enum { fast, slow };
 const ModeOrText = union(enum) {
     mode: Mode,
     list: []const u16,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 const ModeOrInt = union(enum) {
     mode: Mode,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 // ---- helpers ------------------------------------------------------------------------------------------------------
@@ -186,7 +245,7 @@ fn roundTrip(comptime T: type, value: T) !void {
 
 // ---- 1. a round trip for every variant ----------------------------------------------------------------------------
 
-test "every variant of a union read by kind round-trips in JSON, CBOR and deterministic CBOR" {
+test "every variant of an untagged union round-trips in JSON, CBOR and deterministic CBOR" {
     const scalars = [_]Scalar{ .none, .{ .boolean = true }, .{ .integer = -7 }, .{ .float = 2.5 }, .{ .text = "hi" } };
     for (scalars) |scalar| try roundTrip(Scalar, scalar);
     const none: Scalar = .none;
@@ -288,22 +347,55 @@ test "a JSON number goes to the variant of its token: a fraction or an exponent 
     const negative_zero = try readJson(Num2, .{}, "-0.0");
     try std.testing.expect(negative_zero == .float and negative_zero.float == 0 and std.math.signbit(negative_zero.float));
 
-    // An integer too large for the integer variant is an overflow; it is never offered to the float variant.
-    try expectJsonError(Num2, .{}, error.IntegerOverflow, "9223372036854775808");
+    // An integer token that the integer variant's type cannot hold goes to the float variant, rounded as a float is.
+    try expectJsonRead(Num2, .{}, "9223372036854775808", .{ .float = 9223372036854775808.0 });
+    try expectJsonRead(Num2, .{}, "-9223372036854775809", .{ .float = -9223372036854775808.0 });
+    try expectJsonRead(Num2, .{}, "100000000000000000000", .{ .float = 1e20 });
     try expectJsonError(Num2, .{}, error.FloatOutOfRange, "1e999");
+    const huge: [401]u8 = comptime blk: {
+        var digits: [401]u8 = @splat('0');
+        digits[0] = '1';
+        break :blk digits;
+    };
+    try expectJsonError(Num2, .{}, error.FloatOutOfRange, &huge);
+}
+
+test "an integer token that the integer variant's type cannot hold goes to the float variant, whatever the type" {
+    try expectJsonRead(U8OrFloat, .{}, "255", .{ .integer = 255 });
+    try expectJsonRead(U8OrFloat, .{}, "300", .{ .float = 300.0 });
+    try expectJsonRead(U8OrFloat, .{}, "-1", .{ .float = -1.0 });
+    try expectJsonRead(U8OrFloat, .{}, "3.0", .{ .float = 3.0 });
+    try expectJsonRead(U32OrFloat, .{}, "-1", .{ .float = -1.0 });
+    try expectJsonRead(U32OrFloat, .{}, "4294967295", .{ .integer = 4294967295 });
+    try expectJsonRead(U32OrFloat, .{}, "4294967296", .{ .float = 4294967296.0 });
+    try expectCborRead(U8OrFloat, .{}, &.{ 0x19, 0x01, 0x2c }, .{ .float = 300.0 });
+    try expectCborRead(U8OrFloat, strict, &.{ 0x20 }, .{ .float = -1.0 });
+    try expectCborRead(U8OrFloat, strict, &.{ 0x18, 0xff }, .{ .integer = 255 });
+    try expectCborRead(Num2, .{}, &.{ 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = 18446744073709551615.0 });
+    try expectCborRead(Num2, strict, &.{ 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = -18446744073709551616.0 });
+    // A packed struct is read through its backing integer, a nested untagged union through its own integer variant.
+    try expectJsonRead(FlagsOrFloat, .{}, "300", .{ .float = 300.0 });
+    try expectJsonRead(FlagsOrFloat, .{}, "255", .{ .flags = .{ .low = 15, .high = 15 } });
+    try expectJsonRead(NestedOrFloat, .{}, "300", .{ .float = 300.0 });
+    try expectJsonRead(NestedOrFloat, .{}, "255", .{ .nested = .{ .small = 255 } });
+    try expectJsonRead(NestedOrFloat, .{}, "\"t\"", .{ .nested = .{ .text = "t" } });
+    try expectJsonRead(SizeOrText, .{}, "255", .{ .count = 255 });
+    // The pick looks at the range of the variant's type alone: an enum, or a bound, still refuses what is not valid for it.
+    try expectJsonError(EnumOrFloat, .{}, error.InvalidEnumTag, "2");
+    try expectJsonRead(EnumOrFloat, .{}, "1", .{ .level = .low });
+    try expectJsonError(BoundedOrFloat, .{}, error.ValueOutOfRange, "200");
+    try expectJsonRead(BoundedOrFloat, .{}, "100", .{ .integer = 100 });
+    try expectJsonError(BoundedOrFloat, .{}, error.ValueOutOfRange, "300");
+    try expectJsonRead(BoundedOrFloat, .{}, "70000", .{ .float = 70000.0 });
 }
 
 test "a union with one number variant gives it every number, which reads it as a field of its type does" {
-    // Integer only: a float token is refused, as an integer field refuses it, and `integral_numbers` is that field's option.
+    // Integer only: a JSON number takes the integer field's rule, which accepts a whole number by its digits.
     try expectJsonRead(IntOnly, .{}, "2", .{ .integer = 2 });
-    try expectJsonError(IntOnly, .{}, error.UnexpectedType, "2.0");
+    try expectJsonRead(IntOnly, .{}, "2.0", .{ .integer = 2 });
+    try expectJsonRead(IntOnly, .{}, "1e2", .{ .integer = 100 });
     try expectJsonError(IntOnly, .{}, error.UnexpectedType, "1.5");
-    try expectJsonError(IntOnly, .{}, error.UnexpectedType, "1e30");
-    const integral = .{ .integral_numbers = true };
-    try expectJsonRead(IntOnly, integral, "2.0", .{ .integer = 2 });
-    try expectJsonRead(IntOnly, integral, "1e2", .{ .integer = 100 });
-    try expectJsonError(IntOnly, integral, error.UnexpectedType, "1.5");
-    try expectJsonError(IntOnly, integral, error.IntegerOverflow, "1e30");
+    try expectJsonError(IntOnly, .{}, error.IntegerOverflow, "1e30");
     // Float only: an integer token is widened, as a float field widens it.
     try expectJsonRead(FloatOnly, .{}, "3", .{ .float = 3.0 });
     try expectJsonRead(FloatOnly, .{}, "3.5", .{ .float = 3.5 });
@@ -317,8 +409,6 @@ test "a CBOR number goes to the variant of its head: major type 7 is a float" {
         try expectCborRead(Num2, read_cfg, &.{0x02}, .{ .integer = 2 });
         try expectCborRead(Num2, read_cfg, &.{0x20}, .{ .integer = -1 });
         try expectCborRead(Num2, read_cfg, &.{ 0xf9, 0x40, 0x00 }, .{ .float = 2.0 });
-        try expectCborError(Num2, read_cfg, error.IntegerOverflow, &.{ 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff });
-        try expectCborError(Num2, read_cfg, error.IntegerOverflow, &.{ 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff });
         // A float where only an integer variant is, and the reverse.
         try expectCborError(IntOnly, read_cfg, error.UnexpectedType, &.{ 0xf9, 0x40, 0x00 });
         try expectCborRead(FloatOnly, read_cfg, &.{0x02}, .{ .float = 2.0 });
@@ -354,7 +444,7 @@ test "a float variant writes a float token: JSON gets a point, and every other f
     try std.testing.expectError(error.NonFiniteFloat, jsonBytes(Num2{ .float = std.math.nan(f64) }, .{}));
 }
 
-test "a deterministic CBOR write of a union read by kind keeps an integer and a float apart" {
+test "a deterministic CBOR write of an untagged union keeps an integer and a float apart" {
     try expectDetCbor(&.{0x02}, Num2{ .integer = 2 });
     try expectDetCbor(&.{ 0xf9, 0x40, 0x00 }, Num2{ .float = 2.0 });
     try expectDetCbor(&.{ 0xf9, 0x80, 0x00 }, Num2{ .float = -0.0 });
@@ -366,7 +456,7 @@ test "infinity is refused by a JSON float variant as by any JSON float" {
 
 // ---- 5. kinds survive a transcode ----------------------------------------------------------------------------------
 
-test "JSON to CBOR to JSON through a union read by kind keeps the kind, and a second pass is the first" {
+test "JSON to CBOR to JSON through an untagged union keeps the kind, and a second pass is the first" {
     const cases = [_][2][]const u8{
         .{ "2", "2" },
         .{ "2.0", "2.0" },
@@ -480,7 +570,7 @@ test "what a payload checks that is not a kind is reported by the payload" {
     const Bounded = union(enum) {
         small: i8,
         text: []const u8,
-        pub const serde = .{ .union_repr = .by_kind, .fields = .{ .small = .{ .max = 10 }, .text = .{ .max_len = 3 } } };
+        pub const serde = .{ .union_repr = .untagged, .fields = .{ .small = .{ .max = 10 }, .text = .{ .max_len = 3 } } };
     };
     var diagnostic: zerde.Diagnostic = .{};
     try std.testing.expectError(error.ValueOutOfRange, zerde.parseSliceWithDiagnostics(zerde.json, Bounded, allocator, "11", &diagnostic, .{}, .{}));
@@ -499,7 +589,7 @@ test "a wrong field inside a payload reports that field, with its path" {
     const Either = union(enum) {
         thing: Payload,
         number: i64,
-        pub const serde = .{ .union_repr = .by_kind };
+        pub const serde = .{ .union_repr = .untagged };
     };
     var diagnostic: zerde.Diagnostic = .{};
     try std.testing.expectError(error.InvalidNumber, zerde.parseSliceWithDiagnostics(zerde.json, Either, allocator, "{\"n\": \"x\"}", &diagnostic, .{}, .{}));
@@ -522,7 +612,7 @@ test "a CBOR tag is not a kind" {
 
 // ---- 9. the payload's own rules ------------------------------------------------------------------------------------
 
-test "the rules of a payload hold in a union read by kind" {
+test "the rules of a payload hold in an untagged union" {
     // Strict CBOR: definite lengths, keys in order, no repeats.
     try expectCborError(Item, strict, error.NonDeterministicEncoding, &.{ 0x9f, 0x01, 0xff });
     try expectCborError(Items, strict, error.NonDeterministicEncoding, &.{ 0xa2, 0x61, 'b', 0x01, 0x61, 'a', 0x02 });
@@ -575,12 +665,12 @@ const Keyed = union(enum) {
 const HoldsTagged = union(enum) {
     state: Tagged2,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 const HoldsKeyed = union(enum) {
     keyed: Keyed,
     text: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 test "a tagged union as a payload takes the kinds it is written in" {
@@ -594,8 +684,8 @@ test "a tagged union as a payload takes the kinds it is written in" {
     try expectCborRead(HoldsKeyed, .{}, &.{0x04}, .{ .keyed = .idle });
 }
 
-test "reflection tells a union read by kind and what each variant takes" {
-    try std.testing.expectEqual(zerde.reflect.unionRepr(Scalar), .by_kind);
+test "reflection tells an untagged union and what each variant takes" {
+    try std.testing.expectEqual(zerde.reflect.unionRepr(Scalar), .untagged);
     try std.testing.expectEqual(zerde.reflect.unionRepr(Num2Tagged), .external);
     const scalar_kinds = comptime zerde.reflect.variantKinds(Scalar, .{});
     try std.testing.expectEqual(@as(usize, 5), scalar_kinds.len);
@@ -624,7 +714,7 @@ const Point = struct {
 const PointOrNumber = union(enum) {
     point: Point,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
 fn deterministicBytes(comptime T: type, value: T) ![]u8 {
@@ -665,7 +755,7 @@ fn expectChunked(comptime T: type, value: T) !void {
     try std.testing.expectEqualDeep(whole, try decoder.finish());
 }
 
-test "a resumable read of a union read by kind is the whole read, cut anywhere" {
+test "a resumable read of an untagged union is the whole read, cut anywhere" {
     const scalars = [_]Scalar{ .none, .{ .boolean = false }, .{ .integer = -1000 }, .{ .float = 1.5 }, .{ .text = "a longer text than a head" } };
     for (scalars) |scalar| try expectChunked(Scalar, scalar);
     try expectChunked(Num2, .{ .float = 2.0 });
@@ -686,10 +776,36 @@ test "a resumable read of a union read by kind is the whole read, cut anywhere" 
     try expectChunked(Items, .{ .entries = &entries });
 }
 
+/// `input` (strict CBOR) reads as `expected` when fed whole, cut at every offset and byte by byte.
+fn expectChunkedInput(comptime T: type, input: []const u8, expected: T) !void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (0..input.len + 1) |cut| {
+        _ = arena_state.reset(.retain_capacity);
+        try std.testing.expectEqualDeep(expected, try readInChunks(T, arena, input, &.{cut}));
+    }
+    _ = arena_state.reset(.retain_capacity);
+    var decoder = zerde.resumable.Decoder(T, .{}, chunk_read).init(.{}, arena);
+    for (input) |byte| _ = try decoder.feed(&.{byte});
+    try std.testing.expectEqualDeep(expected, try decoder.finish());
+}
+
+test "a resumable read picks a number's variant by its head and its size, cut anywhere" {
+    try expectChunkedInput(Num2, &.{0x02}, .{ .integer = 2 });
+    try expectChunkedInput(Num2, &.{ 0xf9, 0x40, 0x00 }, .{ .float = 2.0 });
+    try expectChunkedInput(Num2, &.{ 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = 18446744073709551615.0 });
+    try expectChunkedInput(Num2, &.{ 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = -18446744073709551616.0 });
+    try expectChunkedInput(Num2, &.{ 0x1b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .integer = std.math.maxInt(i64) });
+    try expectChunkedInput(U8OrFloat, &.{ 0x19, 0x01, 0x2c }, .{ .float = 300.0 });
+    try expectChunkedInput(U8OrFloat, &.{0x20}, .{ .float = -1.0 });
+    try expectChunkedInput(U8OrFloat, &.{ 0x18, 0xff }, .{ .integer = 255 });
+}
+
 test "a resumable read keeps text and bytes apart, and sizes its state by the frames a union holds" {
     try expectChunked(TextOrBlob, .{ .text = "some text" });
     try expectChunked(TextOrBlob, .{ .blob = .{ .bytes = "some bytes" } });
-    // A union read by kind is one frame and its payload's: a struct below it is the second, and nothing is held for the steps below.
+    // An untagged union is one frame and its payload's: a struct below it is the second, and nothing is held for the steps below.
     const PointDecoder = zerde.resumable.Decoder(PointOrNumber, .{}, chunk_read);
     try std.testing.expectEqual(@as(usize, 2), @typeInfo(@FieldType(@FieldType(PointDecoder, "state"), "levels")).array.len);
 }
@@ -715,7 +831,7 @@ fn nest(arena: std.mem.Allocator, depth: usize, innermost: Json) !Json {
     return current;
 }
 
-test "a recursive union read by kind reads to the depth the config allows, and no further" {
+test "a recursive untagged union reads to the depth the config allows, and no further" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -764,7 +880,7 @@ fn writeInWindows(comptime Format: type, comptime T: type, comptime format_cfg: 
     return out.toOwnedSlice(allocator);
 }
 
-test "a resumable write of a union read by kind is the whole write, in the smallest windows" {
+test "a resumable write of an untagged union is the whole write, in the smallest windows" {
     const list: Item = .{ .list = &.{ .{ .integer = 1 }, .{ .float = 2.0 }, .{ .text = "text of some length" }, .none } };
     const entries = [_]Items.Entry{
         .{ .key = "n", .value = .{ .scalar = .{ .float = -0.0 } } },
@@ -790,24 +906,24 @@ const LongNamesTagged = union(enum) {
     another_variant_with_a_name_that_is_long_enough_to_matter_too: []const u8,
 };
 
-const LongNamesByKind = union(enum) {
+const LongNamesUntagged = union(enum) {
     a_variant_with_a_name_that_is_long_enough_to_matter_for_the_window: i64,
     another_variant_with_a_name_that_is_long_enough_to_matter_too: []const u8,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
-test "a union read by kind has no names, so its window and its key buffer are smaller" {
+test "an untagged union has no names, so its window and its key buffer are smaller" {
     const tagged_window = zerde.resumable.Writer(zerde.json, LongNamesTagged, .{}, .{}).min_window;
-    const by_kind_window = zerde.resumable.Writer(zerde.json, LongNamesByKind, .{}, .{}).min_window;
-    try std.testing.expect(by_kind_window < tagged_window);
-    try std.testing.expectEqual(zerde.resumable.Writer(zerde.json, i64, .{}, .{}).min_window, by_kind_window);
+    const untagged_window = zerde.resumable.Writer(zerde.json, LongNamesUntagged, .{}, .{}).min_window;
+    try std.testing.expect(untagged_window < tagged_window);
+    try std.testing.expectEqual(zerde.resumable.Writer(zerde.json, i64, .{}, .{}).min_window, untagged_window);
 
     const TaggedDecoder = zerde.resumable.Decoder(LongNamesTagged, .{}, chunk_read);
-    const ByKindDecoder = zerde.resumable.Decoder(LongNamesByKind, .{}, chunk_read);
+    const UntaggedDecoder = zerde.resumable.Decoder(LongNamesUntagged, .{}, chunk_read);
     const tagged_key = @typeInfo(@FieldType(@FieldType(TaggedDecoder, "state"), "key")).array.len;
-    const by_kind_key = @typeInfo(@FieldType(@FieldType(ByKindDecoder, "state"), "key")).array.len;
+    const untagged_key = @typeInfo(@FieldType(@FieldType(UntaggedDecoder, "state"), "key")).array.len;
     try std.testing.expect(tagged_key > 0);
-    try std.testing.expectEqual(@as(usize, 0), by_kind_key);
+    try std.testing.expectEqual(@as(usize, 0), untagged_key);
 }
 
 // ---- 13. wire ----------------------------------------------------------------------------------------------------
@@ -845,7 +961,7 @@ const Leaf = struct {
 const Ladder = union(enum) {
     leaf: u8,
     rungs: []const Ladder,
-    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .rungs = .{ .max_len = 2 } } };
+    pub const serde = .{ .union_repr = .untagged, .fields = .{ .rungs = .{ .max_len = 2 } } };
 };
 
 const checked_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 128 };
@@ -866,44 +982,44 @@ fn ladder(arena: std.mem.Allocator, depth: usize) !Ladder {
 const Chain4 = union(enum) {
     leaf: Leaf,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 const Chain3 = union(enum) {
     next: []const Chain4,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+    pub const serde = .{ .union_repr = .untagged, .fields = .{ .next = .{ .max_len = 1 } } };
 };
 const Chain2 = union(enum) {
     next: []const Chain3,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+    pub const serde = .{ .union_repr = .untagged, .fields = .{ .next = .{ .max_len = 1 } } };
 };
 const Chain1 = union(enum) {
     next: []const Chain2,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+    pub const serde = .{ .union_repr = .untagged, .fields = .{ .next = .{ .max_len = 1 } } };
 };
 const Checked = union(enum) {
     next: []const Chain1,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind, .fields = .{ .next = .{ .max_len = 1 } } };
+    pub const serde = .{ .union_repr = .untagged, .fields = .{ .next = .{ .max_len = 1 } } };
 };
 
 const TaggedWire = union(enum) { text: []const u8, number: i64 };
-const ByKindWire = union(enum) {
+const UntaggedWire = union(enum) {
     text: []const u8,
     number: i64,
-    pub const serde = .{ .union_repr = .by_kind };
+    pub const serde = .{ .union_repr = .untagged };
 };
 
-test "a union read by kind has the layout of the tagged one, and the same region sizes" {
-    try std.testing.expectEqual(@sizeOf(wire.Wire(TaggedWire)), @sizeOf(wire.Wire(ByKindWire)));
-    try std.testing.expectEqual(wire.regionSizes(zerde.cbor, TaggedWire, .{}, wire_read), wire.regionSizes(zerde.cbor, ByKindWire, .{}, wire_read));
-    try std.testing.expectEqual(wire.maxArenaSize(zerde.cbor, TaggedWire, .{}, wire_read), wire.maxArenaSize(zerde.cbor, ByKindWire, .{}, wire_read));
+test "an untagged union has the layout of the tagged one, and the same region sizes" {
+    try std.testing.expectEqual(@sizeOf(wire.Wire(TaggedWire)), @sizeOf(wire.Wire(UntaggedWire)));
+    try std.testing.expectEqual(wire.regionSizes(zerde.cbor, TaggedWire, .{}, wire_read), wire.regionSizes(zerde.cbor, UntaggedWire, .{}, wire_read));
+    try std.testing.expectEqual(wire.maxArenaSize(zerde.cbor, TaggedWire, .{}, wire_read), wire.maxArenaSize(zerde.cbor, UntaggedWire, .{}, wire_read));
     const tagged = comptime wire.describe(TaggedWire, .{});
-    const by_kind = comptime wire.describe(ByKindWire, .{});
-    try std.testing.expectEqual(tagged.size, by_kind.size);
-    try std.testing.expectEqual(tagged.members.len, by_kind.members.len);
+    const untagged = comptime wire.describe(UntaggedWire, .{});
+    try std.testing.expectEqual(tagged.size, untagged.size);
+    try std.testing.expectEqual(tagged.members.len, untagged.members.len);
 }
 
 test "a wire decode of the deepest value the config allows fits a region of exactly regionSizes, and encodes back" {
@@ -936,7 +1052,7 @@ test "a wire decode of the deepest value the config allows fits a region of exac
     try std.testing.expectError(error.CborNestingTooDeep, wire.decodeInto(zerde.cbor, Json, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..deeper_input.len], .{}, wire_read));
 }
 
-test "the bounds of a union read by kind count each level of nesting once, in a decode and in the rebuild of an encode" {
+test "the bounds of an untagged union count each level of nesting once, in a decode and in the rebuild of an encode" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const value = try ladder(arena_state.allocator(), 8);
@@ -995,15 +1111,15 @@ test "the rebuild for a check below union nesting is in regionSizes" {
     try std.testing.expect(resumed.used <= resumable_sizes.output);
 }
 
-test "a union read by kind round-trips through the wire layout" {
+test "an untagged union round-trips through the wire layout" {
     const input = [_]u8{ 0x63, 'a', 'b', 'c' };
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], &input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const decoded = try wire.decode(zerde.cbor, ByKindWire, &arena, region.base(), region.bytes[0..input.len], .{}, wire_read);
+    const decoded = try wire.decode(zerde.cbor, UntaggedWire, &arena, region.base(), region.bytes[0..input.len], .{}, wire_read);
     try std.testing.expectEqual(@as(u8, 0), decoded.tag);
     try std.testing.expectEqualStrings("abc", try region.memory().bytesOf(decoded.payload.text));
-    const number = try wire.decode(zerde.cbor, ByKindWire, &arena, region.base(), &.{0x07}, .{}, wire_read);
+    const number = try wire.decode(zerde.cbor, UntaggedWire, &arena, region.base(), &.{0x07}, .{}, wire_read);
     try std.testing.expectEqual(@as(u8, 1), number.tag);
     try std.testing.expectEqual(@as(i64, 7), number.payload.number);
 }
@@ -1164,42 +1280,73 @@ fn takes(comptime P: type, tag: TreeTag) bool {
     }
 }
 
-/// The variant of union `U` that a value of kind `tag` goes to: the one that takes the kind, and for a number the one of the kind of
-/// its token, or else the one number variant there is.
-fn variantOf(comptime U: type, tag: TreeTag) ?usize {
-    const fields = @typeInfo(U).@"union".field_types;
-    const want: [2]TreeTag = switch (tag) {
-        .integer => .{ .integer, .float },
-        .float => .{ .float, .integer },
-        else => .{ tag, tag },
+/// Whether integer `n` fits the type that variant payload `P` is read through (an integer's own type; anything else is not
+/// limited by its range here).
+fn fitsVariant(comptime P: type, n: i64) bool {
+    return switch (@typeInfo(P)) {
+        .int => std.math.cast(P, n) != null,
+        else => true,
     };
-    for (want) |kind| {
-        inline for (fields, 0..) |Variant, i| if (takes(Variant, kind)) return i;
-    }
-    return null;
 }
 
-/// Whether a read of `tree` as a `T` succeeds, by the rules of this feature and nothing of its code.
-fn accepts(comptime T: type, tree: Tree) bool {
+/// The variant of union `U` that `tree` goes to: the one that takes its kind. A number goes by its token: an integer to the
+/// integer variant when the variant's type holds it, else to the float variant, and a float to the float variant; with one
+/// number variant, to it.
+fn variantOf(comptime U: type, tree: Tree) ?usize {
+    const fields = @typeInfo(U).@"union".field_types;
+    const tag: TreeTag = tree;
+    var integer_variant: ?usize = null;
+    var float_variant: ?usize = null;
+    inline for (fields, 0..) |Variant, i| {
+        if (integer_variant == null and takes(Variant, .integer)) integer_variant = i;
+        if (float_variant == null and takes(Variant, .float)) float_variant = i;
+    }
+    switch (tag) {
+        .integer => {
+            if (integer_variant != null and float_variant != null and integer_variant.? != float_variant.?) {
+                inline for (fields, 0..) |Variant, i| {
+                    if (i == integer_variant.?) return if (fitsVariant(Variant, tree.integer)) integer_variant else float_variant;
+                }
+            }
+            return integer_variant orelse float_variant;
+        },
+        .float => return float_variant orelse integer_variant,
+        else => {
+            inline for (fields, 0..) |Variant, i| if (takes(Variant, tag)) return i;
+            return null;
+        },
+    }
+}
+
+/// Whether a read of `tree` as a `T` succeeds, by the rules of this feature and nothing of its code. `json` says that an
+/// integer field takes a float of the tree whose value is whole and in range, as JSON does and CBOR does not.
+fn accepts(comptime T: type, comptime json: bool, tree: Tree) bool {
     switch (@typeInfo(T)) {
         .void => return tree == .null,
         .bool => return tree == .boolean,
-        .int => return tree == .integer,
+        .int => {
+            if (tree == .integer) return fitsVariant(T, tree.integer);
+            if (json and tree == .float) {
+                const f = tree.float;
+                return f == @floor(f) and f >= -9223372036854775808.0 and f < 9223372036854775808.0 and fitsVariant(T, @intFromFloat(f));
+            }
+            return false;
+        },
         .float => return tree == .float or tree == .integer,
         .pointer => |p| {
             if (p.child == u8) return tree == .text;
             if (tree != .array) return false;
-            for (tree.array) |item| if (!accepts(p.child, item)) return false;
+            for (tree.array) |item| if (!accepts(p.child, json, item)) return false;
             return true;
         },
         .@"struct" => {
             if (tree != .object) return false;
-            for (tree.object) |member| if (!accepts(T.Value, member.value)) return false;
+            for (tree.object) |member| if (!accepts(T.Value, json, member.value)) return false;
             return true;
         },
         .@"union" => |u| {
             const index = variantOf(T, tree) orelse return false;
-            inline for (u.field_types, 0..) |Variant, i| if (i == index) return accepts(Variant, tree);
+            inline for (u.field_types, 0..) |Variant, i| if (i == index) return accepts(Variant, json, tree);
             return false;
         },
         else => return false,
@@ -1223,7 +1370,7 @@ fn differentialOnce(comptime T: type, comptime Format: type, comptime writes_bac
     }
 
     const result = zerde.parseSlice(Format, T, allocator, input.written());
-    if (accepts(T, tree)) {
+    if (accepts(T, Format == zerde.json, tree)) {
         const read = try result;
         defer zerde.free(allocator, read);
         if (!writes_back) return;
@@ -1246,8 +1393,10 @@ fn differentialAll(seed: u64) !void {
         try differentialOnce(Items, Format, true, seed);
         try differentialOnce(Json, Format, true, seed);
         try differentialOnce(Num2, Format, true, seed);
-        try differentialOnce(IntOnly, Format, true, seed);
+        // A whole float that an integer-only JSON union reads as the integer is written back as an integer.
+        try differentialOnce(IntOnly, Format, Format != zerde.json, seed);
         try differentialOnce(FloatOnly, Format, false, seed);
+        try differentialOnce(U8OrFloat, Format, false, seed);
     }
 }
 
