@@ -5251,6 +5251,8 @@ test "a ZON integer field takes a whole float literal, decided on its text" {
     try expectZonField(u8, 0, "-0.0");
     try expectZonField(i64, -2, "-2.0");
     try expectZonField(i64, 1000, "1_000.0");
+    // An underscore in the fraction is not a fraction digit.
+    try expectZonField(u8, 2, "2.0_0");
     try expectZonField(i64, -100, "-1e2");
     try expectZonField(i64, 10000000000, "1e1_0");
     try expectZonField(i64, 12, "12");
@@ -5280,6 +5282,7 @@ test "a ZON integer field decides a hex float literal from its text, in base 2" 
     try expectZonField(u8, 12, "0x1.8p3");
     try expectZonField(i64, -16, "-0x1p4");
     try expectZonField(u64, 0x1000, "0x1_0p8");
+    try expectZonField(u8, 0, "0x0.0p4");
     try expectZonFieldError(u8, error.UnexpectedType, "0x1.8p0");
     try expectZonFieldError(u8, error.UnexpectedType, "0x1p-1");
     try expectZonFieldError(u128, error.IntegerOverflow, "0x1p200");
@@ -5452,6 +5455,7 @@ test "TOML refuses a number that the TOML 1.0 grammar does not allow" {
     try expectTomlNumberError(error.InvalidNumber, "+0x1");
     try expectTomlNumberError(error.InvalidNumber, "-0b1");
     try expectTomlNumberError(error.InvalidNumber, "1.");
+    try expectTomlNumberError(error.InvalidNumber, "1.e5");
     try expectTomlNumberError(error.InvalidNumber, "1e");
     try expectTomlNumberError(error.UnexpectedToken, ".5");
     try expectTomlNumberError(error.TrailingCharacters, "0123");

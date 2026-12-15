@@ -20,7 +20,11 @@ fn digitCap(comptime T: type) comptime_int {
 /// exponent saturates at a value no text can reach by its fraction digits, so a long exponent costs nothing.
 pub fn integerFromDecimal(comptime T: type, negative: bool, text: []const u8) !T {
     const max_digits = digitCap(T);
-    var significant: [max_digits]u8 = undefined;
+    // The text `parseInt` reads: the sign, the significant digits that fit, then the zeros of the scale.
+    var digits: [max_digits + 1]u8 = undefined;
+    if (negative) digits[0] = '-';
+    const sign_length: usize = @intFromBool(negative);
+    const significant = digits[sign_length..][0..max_digits];
     var stored: usize = 0;
     // Significant digits so far, whether or not they fit in `significant`, and zeros after the last of them.
     var count: usize = 0;
@@ -41,19 +45,15 @@ pub fn integerFromDecimal(comptime T: type, negative: bool, text: []const u8) !T
             continue;
         }
         // A digit that is not zero: the zeros before it are significant.
-        for (0..pending_zeros) |_| {
-            if (stored < max_digits) {
-                significant[stored] = '0';
-                stored += 1;
-            }
-        }
-        count += pending_zeros;
-        pending_zeros = 0;
+        const zeros = @min(pending_zeros, max_digits - stored);
+        @memset(significant[stored..][0..zeros], '0');
+        stored += zeros;
         if (stored < max_digits) {
             significant[stored] = c;
             stored += 1;
         }
-        count += 1;
+        count += pending_zeros + 1;
+        pending_zeros = 0;
     }
     if (count == 0) return 0;
     var exponent: i64 = 0;
@@ -64,16 +64,8 @@ pub fn integerFromDecimal(comptime T: type, negative: bool, text: []const u8) !T
     const scale = exponent - fraction_digits + @as(i64, @intCast(pending_zeros));
     if (scale < 0) return error.UnexpectedType;
     if (@as(i64, @intCast(count)) + scale > max_digits - 1) return error.IntegerOverflow;
-    var digits: [max_digits + 1]u8 = undefined;
-    var length: usize = 0;
-    if (negative) {
-        digits[0] = '-';
-        length = 1;
-    }
-    @memcpy(digits[length..][0..stored], significant[0..stored]);
-    length += stored;
-    @memset(digits[length..][0..@intCast(scale)], '0');
-    length += @intCast(scale);
+    const length = sign_length + stored + @as(usize, @intCast(scale));
+    @memset(digits[sign_length + stored .. length], '0');
     return std.fmt.parseInt(T, digits[0..length], 10) catch |err| switch (err) {
         error.Overflow => error.IntegerOverflow,
         error.InvalidCharacter => error.InvalidNumber,

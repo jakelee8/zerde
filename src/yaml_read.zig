@@ -812,8 +812,13 @@ pub fn classifyScalar(text: []const u8) Scalar {
 
 /// Whether `text` is `0x` or `0X`, after an optional sign.
 fn hasHexPrefix(text: []const u8) bool {
-    const digits = if (text.len > 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
+    const digits = withoutSign(text);
     return digits.len > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X');
+}
+
+/// `text` without a leading `-` or `+`.
+fn withoutSign(text: []const u8) []const u8 {
+    return if (text.len > 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
 }
 
 /// `.inf`, `.Inf`, `.INF` with an optional sign, and `.nan`, `.NaN`, `.NAN`: the float words of the YAML 1.2 core schema.
@@ -821,11 +826,9 @@ fn specialFloat(text: []const u8) ?f64 {
     const infinity = [_][]const u8{ ".inf", ".Inf", ".INF" };
     const not_a_number = [_][]const u8{ ".nan", ".NaN", ".NAN" };
     const negative = text.len > 0 and text[0] == '-';
-    const word = if (text.len > 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
-    for (infinity) |name| if (std.mem.eql(u8, word, name)) return if (negative) -std.math.inf(f64) else std.math.inf(f64);
-    if (word.ptr == text.ptr) {
-        for (not_a_number) |name| if (std.mem.eql(u8, word, name)) return std.math.nan(f64);
-    }
+    for (infinity) |name| if (std.mem.eql(u8, withoutSign(text), name)) return if (negative) -std.math.inf(f64) else std.math.inf(f64);
+    // A NaN has no sign.
+    for (not_a_number) |name| if (std.mem.eql(u8, text, name)) return std.math.nan(f64);
     return null;
 }
 
