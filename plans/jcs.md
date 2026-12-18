@@ -6,9 +6,9 @@ zerde writes, makes and checks JCS text: the one JSON form of a value that RFC 8
 - `json.canonicalize`: JSON text in, its canonical form out. It allocates.
 - `json.verifyCanonical` and `json.isCanonical`: a check that text is already canonical. It takes no allocator and keeps a fixed stack of 128 levels, so a host with no heap can run it. An example is a Durable Object that only verifies what a Worker canonicalized.
 
-Every number keeps its exact value. No path rounds a number. A value that the canonical form cannot carry exactly is refused, and a per-field option carries a large integer as a string instead (see [Integers as strings](#integers-as-strings-int_text)).
+Every number keeps its exact value. No path rounds a number. A value that the canonical form cannot carry exactly is refused with `error.InexactNumber`.
 
-Scope: JSON. Every other format keeps its behavior, except that it accepts the `int_text` field option and ignores it.
+Scope: JSON. Every other format keeps its behavior. Carrying a large integer as a JSON string, as RFC 8785 Appendix D recommends, is the separate design `plans/api.md` (a), and is not part of this work.
 
 ## Rules of the canonical form
 
@@ -32,10 +32,14 @@ What "exactly the value" means depends on what the value is:
 
 - **A float value** (`f16`, `f32`, `f64`) is a binary value. It widens to `f64` with no change. Its canonical text is the shortest text that reads back to that `f64`. So every finite float of these types is written. An `f32` `0.1` is written `0.10000000149011612`. Read into an `f32`, that text gives back the original `f32`: the text is within half an `f64` unit of that `f32`, and the nearest `f32` midpoint is about $2^{29}$ times farther away.
 - **An `f80`, `f128` or `comptime_float`** is written when `f64` holds it exactly, by the rule for a float value. Otherwise it is `error.InexactNumber`.
-- **An integer value** (any integer type, `comptime_int`, `Value.integer`) is a decimal integer. It is written only when the decimal value of its canonical text equals the integer. An integer reader reads JSON number text exactly (`number_text.integerFromDecimal`), so the integer then reads back unchanged.
+- **An integer value** (any integer type, `comptime_int`, `Value.integer`) is a decimal integer. It is written only when both hold:
+  1. `f64` holds it exactly, so that an `f64` reader gets the integer (RFC 8785 §3.1: number data MUST be expressible as a double);
+  2. the decimal value of its canonical text equals the integer, so that an integer reader gets it. zerde reads JSON number text into an integer exactly (`number_text.integerFromDecimal`).
   - An integer with $|v| \le 2^{53}$ always passes. Its text is its decimal digits, so the write is one compare and the existing integer print.
-  - Above $2^{53}$, the integer converts to `f64`, and its canonical text is compared with the integer by decimal value. $2^{54}$ (`18014398509481984`) and $10^{21}$ (`1e+21`) pass. $2^{60}$ as a `u64` (1152921504606846976) fails: its text `1152921504606847000` names another integer. An `f64` reader gets $2^{60}$ from that text, and zerde's `u64` reader gets 1152921504606847000.
-- **A number token in input text** (`json.canonicalize`) has no type. Its value is the exact decimal value of its text. It is canonicalized only when its canonical text has the same decimal value. `1.0`, `1e2`, `0.1` and `295147905179352830000` pass. `9007199254740993`, `1152921504606846976` and `333333333.33333329` fail. A token works from its text, so an integer token of any length is handled, also one beyond `i128`.
+  - Above $2^{53}$, the integer converts to `f64` and back. If that changes it, the write fails. Else its canonical text is compared with the integer by decimal value. $2^{54}$ (`18014398509481984`) and $10^{21}$ (`1e+21`) pass.
+  - $2^{60}$ as a `u64` (1152921504606846976) fails condition 2: its text `1152921504606847000` names another integer.
+  - 1152921504606847000 as a `u64`, and $10^{30}$ as an `i128`, fail condition 1: `f64` does not hold them, although their nearest `f64` prints as `1152921504606847000` and `1e+30`.
+- **A number token in input text** (`json.canonicalize`) has no type. Its value is the exact decimal value of its text. It is canonicalized only when its canonical text has the same decimal value. The token rule has no `f64` condition: the text already names its value exactly, and `canonicalize` must accept every canonical text, `295147905179352830000` of RFC 8785 Appendix B included. `1.0`, `1e2`, `0.1` and `295147905179352830000` pass. `9007199254740993`, `1152921504606846976` and `333333333.33333329` fail. A token works from its text, so an integer token of any length is handled, also one beyond `i128`.
 - NaN and infinity stay `error.NonFiniteFloat`. A token whose `f64` is infinite (`1e400`) is `error.InexactNumber`.
 
 **Zero.** RFC 8785 writes `-0` as `0`. Negative and positive zero are equal numbers, so the rule above holds. Read back into a float, the text gives `+0`. A canonical write therefore does not keep the sign of a float zero. This is the one place where RFC 8785 decides the form against the plain write, which keeps `-0` so that it reads back as itself.
@@ -48,17 +52,7 @@ What "exactly the value" means depends on what the value is:
 
 - `json.canonicalNumberText(buffer, value: f64) []const u8` returns `floatText` of the value, with a zero written `0`. Every canonical path calls it.
 - `number_text.sameDecimalValue(a: []const u8, b: []const u8) bool` compares two JSON number texts by exact decimal value. It strips the sign of a zero, leading and trailing zeros and the point, and compares the digit strings and the decimal exponents. It allocates nothing and reads each text once. The exponent saturates as in `integerFromDecimal`, so a long exponent costs nothing.
-- An integer write prints the integer's digits into a stack buffer and calls `sameDecimalValue` with its canonical text. That runs only above $2^{53}$.
-
-## Integers as strings (`int_text`)
-
-An integer that JCS cannot carry exactly, such as a 64-bit identifier, travels as a JSON string. RFC 8785 Appendix D and I-JSON §2.2 both recommend this. The design is item (a) of `plans/api.md`. This work builds it and removes the item from that file.
-
-- `serde.fields.<f> = .{ .int_text = true }` on an integer field, or on an optional integer field.
-- A JSON write puts the integer in a string of JSON integer digits: an optional `-`, no `+`, no leading zero. A canonical write does the same. A string is exact, so the integer rule does not apply.
-- A JSON read takes the field only from such a string. `"+1"`, `"01"`, `"1.0"`, `"1e2"`, `" 1"` and a JSON number are `error.UnexpectedType`. A value too large for the type is `error.IntegerOverflow`.
-- Every other format writes and reads the field as its native integer and ignores the option. Their integers are exact, so the option has no work to do there. This settles the open question of `plans/api.md` (a).
-- `zerde.Value` gets no such option. A `Value.integer` follows the integer rule.
+- An integer write above $2^{53}$ checks the `f64` round trip, then prints the integer's digits into a stack buffer and calls `sameDecimalValue` with its canonical text.
 
 ## Key order
 
@@ -67,7 +61,7 @@ RFC 8785 sorts keys by UTF-16 code units. UTF-8 byte order is code point order. 
 One comparator, `meta.utf16Order(a, b) std.math.Order`, compares two UTF-8 keys byte by byte. At the first byte that differs, it ranks a byte `0xF0`–`0xF4` between `0xED` and `0xEE`. It lives in `src/meta.zig`, which `typed.zig` and `json.zig` both import. The rule is exact:
 
 - The two keys have the same bytes before that position, so their characters start at the same places up to it.
-- If both bytes are continuation bytes, both characters have the same lead byte. With a lead byte from `0xC2` to `0xEF`, both are in one block of 4096 code points or fewer that holds no surrogate, so code point order and UTF-16 order agree. With a lead byte from `0xF0` to `0xF4`, both are supplementary characters, and surrogate pairs keep code point order among those.
+- If both bytes are continuation bytes, both characters have the same lead byte. With a lead byte from `0xC2` to `0xEF`, both are in one block of 4096 code points or fewer. Valid UTF-8 encodes no surrogate code point, so both are single UTF-16 code units, and code point order and UTF-16 order agree. With a lead byte from `0xF0` to `0xF4`, both are supplementary characters, and surrogate pairs keep code point order among those.
 - If both bytes are lead bytes, the rank above gives the UTF-16 order of the two characters.
 - A key that is a prefix of the other sorts first.
 
@@ -87,7 +81,7 @@ On ASCII keys the comparator costs a byte compare. Its callers:
 - numbers follow [Numbers](#numbers);
 - `bytes` and `trusted_text` keep their meaning.
 
-`JsonSerializer` takes the mode as a comptime parameter, `JsonSerializer(Config, mode)`, with `mode` one of `.plain`, `.canonical` and `.canonical_buffered`. `CborSerializer(Config, deterministic)` is the precedent. A plain typed write therefore gets no new runtime branch. The two canonical modes differ in the memory that they may use:
+`JsonSerializer` takes the mode as a comptime parameter, `JsonSerializer(Config, mode)`, with `mode` one of `.plain`, `.canonical` and `.canonical_buffered`. `CborSerializer(Config, deterministic)` is the precedent. A plain typed write therefore gets no new runtime branch, except in an encode hook: `json.Encoder` gets a runtime `canonical` flag (see below). The two canonical modes differ in the memory that they may use:
 
 | | `.canonical` | `.canonical_buffered` |
 |---|---|---|
@@ -139,9 +133,9 @@ pub fn serializeJsonCanonical(allocator: Allocator, writer: *std.Io.Writer, valu
 
 `format_cfg` of `serializeCanonical` may set `bytes` and `trusted_text`. It sets `canonical` itself.
 
-`canonicalize` reads the text with the JSON reader, so a repeated key, invalid UTF-8 and a lone surrogate escape get the reader's errors. It writes through a canonical `ValueWriter`. Each number goes from its token text through the token rule of [Numbers](#numbers), not through the reader's `i128` or `f64`.
+`canonicalize` walks a `JsonDeserializer` over the input (`sliceDeserializer` with the read limits), so a repeated key, invalid UTF-8 and a lone surrogate escape get the reader's errors. It writes each value to a canonical `ValueWriter`. It reads a value by its kind (`peekKind`): strings with `readString`, keys with `nextObjectField`, containers with `beginArray`/`nextArrayItem` and `beginObject`. A number is read with `readRaw`, which returns the token text and scans it once without converting it. The pull reader's events do not serve here, because `readNumber` converts the token to `i128` or `f64` first, and fails beyond `i128`. The token text then goes through the token rule of [Numbers](#numbers), with `std.fmt.parseFloat` for its `f64`. A text whose `f64` is infinite, such as `1e400`, is `error.InexactNumber`. The canonical text goes to a new `ValueWriter.writeCanonicalNumber(text)`, which writes a number text that the caller has checked, with no second parse.
 
-The transcoder `bin/zerde-transcode.zig` gets a `--canonical` flag for JSON output. It writes the parsed `Value` with `serializeJsonCanonical`. The flag with any other output format is a usage error. The JSON reader holds an integer token as an `i128`, so a canonical integer token beyond `i128` makes the transcoder fail where `canonicalize` succeeds. The flag's help text says so and names `canonicalize`.
+The transcoder `bin/zerde-transcode.zig` gets a `--canonical` flag for JSON output. It writes the parsed `Value` with `serializeJsonCanonical`. The flag with any other output format is a usage error. The transcoder goes through `Value`, so the typed integer rule applies to every integer token, where `canonicalize` applies the token rule. The JSON reader also holds an integer token as an `i128`. So the transcoder refuses some text that `canonicalize` accepts: an integer token beyond `i128` (`error.InvalidNumber`), and one that `f64` does not hold exactly, such as `1152921504606847000` or `1000000000000000000000000000000` (`error.InexactNumber`; `canonicalize` writes the latter as `1e+30`). The flag's help text says so and names `canonicalize`.
 
 ### Errors
 
@@ -168,7 +162,7 @@ The string scan uses `bulk.findStringSpecial` and `bulk.validUtf8`, which the re
 
 ## Rejected alternatives
 
-- **Round to the nearest `f64`, as the RFC's reference code does.** It changes values: `9007199254740993` becomes `9007199254740992`, and a `u64` 1152921504606846976 reads back as 1152921504606847000. The exactness rule refuses these, and `int_text` carries such integers exactly.
+- **Round to the nearest `f64`, as the RFC's reference code does.** It changes values: `9007199254740993` becomes `9007199254740992`, and a `u64` 1152921504606846976 reads back as 1152921504606847000. The exactness rule refuses these.
 - **Write integers as their exact digits.** The output would differ from every other JCS implementation for integers above $2^{53}$, so a signature made elsewhere would not verify.
 - **Sort a `SortedMap` without memory.** A merge of its length groups needs a cursor for each distinct key length, which has no fixed bound. A selection pass costs $O(n^2)$.
 - **Refuse a non-canonical `Raw` or extras item in every canonical write.** That is the CBOR precedent. A Worker that reads client JSON into a struct with extras and writes it canonical would then fail on most requests. The buffered mode has an allocator, so it canonicalizes. The streaming mode cannot, so it verifies.
@@ -178,10 +172,10 @@ The string scan uses `bulk.findStringSpecial` and `bulk.validUtf8`, which the re
 
 ## Documents to change
 
-- `README.md`: a JCS section with the rules a user needs, `int_text`, and the untagged-union note. The extras paragraph ("In JSON the object keeps the input order, and its members follow the declared ones") gets the canonical merge. The reader-modes paragraph ("JSON has one form, so it has no mode") names `verifyCanonical`.
-- `plans/api.md`: item (a) is removed, because this work builds it. Item (b) loses its open question on the RFC 8785 order: a canonical `valueWriter` ignores `sort_keys`.
+- `README.md`: a JCS section with the rules a user needs and the untagged-union note. It points to `plans/api.md` (a) for integers that JCS cannot carry. The extras paragraph ("In JSON the object keeps the input order, and its members follow the declared ones") gets the canonical merge. The reader-modes paragraph ("JSON has one form, so it has no mode") names `verifyCanonical`.
+- `plans/api.md`: item (b) loses its open question on the RFC 8785 order, because a canonical `valueWriter` ignores `sort_keys`. Item (a) states that JCS output refuses such integers, and that (a) is how to carry them.
 - `plans/untagged-unions.md` D3: a canonical write is the exception to the `.0` rule.
-- `CHANGELOG.md` `## Unreleased`: a feature entry for JCS and `int_text`. Under `### Breaking`: `JsonSerializer` takes a second comptime parameter, `mode` (the `CborSerializer` line is the precedent), and `meta.FieldOrder` gains `.utf16`, which breaks an exhaustive `switch`.
+- `CHANGELOG.md` `## Unreleased`: a feature entry for JCS. Under `### Breaking`: `JsonSerializer` takes a second comptime parameter, `mode` (the `CborSerializer` line is the precedent), and `meta.FieldOrder` gains `.utf16`, which breaks an exhaustive `switch`.
 - When the work is done, this design moves into `README.md` and the docstrings, and this file is deleted.
 
 ## Evidence
@@ -189,16 +183,15 @@ The string scan uses `bulk.findStringSpecial` and `bulk.validUtf8`, which the re
 - `tests/jcs_tests.zig`, run by `zig build test`:
   - The examples of RFC 8785 §3.2.2.3 (number table), §3.2.3 (key order, with `\u20ac`, `\r`, `\ud83d\ude00` keys) and Appendix B. They go through `canonicalNumberText`, `canonicalize`, the typed write and `verifyCanonical`. The §3.2.3 sample is `error.InexactNumber` as given, and passes with `333333333.3333333` in place of `333333333.33333329`.
   - Number vectors: `tests/jcs/numbers.txt` lists `f64` bit patterns with the text that ECMAScript writes. `tests/jcs/gen_numbers.ts` generates it under `bun` with a fixed seed. It holds the edge values (zeros, subnormals, `floatMax`, powers of ten from $10^{-7}$ to $10^{21}$, $2^{53} \pm 1$) and 10 000 random bit patterns. For each vector, `canonicalNumberText` gives the expected text, and `verifyCanonical` accepts it.
-  - The integer rule at its edges, for `u64`, `i64`, `i128` and `comptime_int`: $\pm 2^{53}$ and $2^{53} + 1$, $2^{54}$, $2^{60}$, $10^{21}$, `maxInt(u64)`. Each written value reads back into its type unchanged.
+  - The integer rule at its edges, for `u64`, `i64`, `i128` and `comptime_int`: $\pm 2^{53}$ and $2^{53} + 1$, $2^{54}$, $2^{60}$, $10^{21}$, `maxInt(u64)`, 1152921504606847000 as `u64` and $10^{30}$ as `i128` (both `error.InexactNumber`). Each written value reads back into its type unchanged.
   - Every `f32` and `f16` class (zero, subnormal, max, a random sample) written canonical reads back into its type unchanged.
   - The token rule: `1.0`, `1e2`, `-0` and `295147905179352830000` pass; `9007199254740993`, `1152921504606846976`, `1e400` and an integer token of 50 digits that is not exact fail.
   - The key order of keys with ASCII, U+E000–U+FFFF and supplementary characters, against a reference that converts each key to UTF-16 and compares code units.
   - Extras: a member that sorts before, between and after the declared fields, in both canonical modes, and one that repeats a field.
   - An encode hook in `.canonical` mode: one integer, keys in order, keys out of order, a repeated key.
-  - `int_text`: the cases of `plans/api.md` (a) (`0`, `-1`, `maxInt(u64)`, `minInt(i64)`; the refusals), and the same field through CBOR as a native integer.
   - Each refusal of `verifyCanonical`: whitespace, `\/`, uppercase hex, `1.0`, `1E2`, `-0`, keys out of order, a repeated key, `1_0`.
   - A build for `wasm32-freestanding` that calls `verifyCanonical`, so the no-heap host case compiles.
 - `tests/fuzz_tests.zig`: every output of `canonicalize` on the parser fuzz inputs passes `verifyCanonical`, and `canonicalize` of it gives the same bytes.
 - `tests/compile_fail/`: a `SortedMap` in a `.canonical` write, and `resumable.Render` with `canonical`, each with its message.
-- `tests/mutants.py`: one mutant for each new guard: the surrogate rank, the $2^{53}$ fast path, `sameDecimalValue`, the zero rule, the escape checks, the order check of `verifyCanonical` and of the encoder, the extras merge, and the `int_text` digit checks.
+- `tests/mutants.py`: one mutant for each new guard: the surrogate rank, the $2^{53}$ fast path, `sameDecimalValue`, the zero rule, the escape checks, the order check of `verifyCanonical` and of the encoder, the `f64` round-trip check of the integer rule, and the extras merge.
 - `bench/json.zig`: two new scenarios on the existing JSON inputs, a canonical typed write and `verifyCanonical`. `bench/JSON.md` records their first numbers next to the plain write and the plain parse.
