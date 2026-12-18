@@ -1074,6 +1074,14 @@ MUTANTS = [
     ('typed.zig', 'if (comptime sorted_maps == .refused) {', 'if (comptime false) {'),
     ('value.zig', 'var out = json_format.valueWriter(allocator, writer, .{ .canonical = true });', 'var out = json_format.valueWriter(allocator, writer, .{});'),
     ('resumable.zig', 'if (comptime meta.hasField(@TypeOf(json_cfg), "canonical") and json_cfg.canonical) {', 'if (comptime false) {'),
+    ('json.zig', 'if (bytes.len > effectiveMaxInputBytes(read_cfg)) return error.StreamTooLong;', '_ = read_cfg;'),
+    ('json.zig', 'if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;', 'if (is_integer and text.len <= 16 and !std.mem.eql(u8, text, "-0")) return text;'),
+    ('json.zig', 'if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;', 'if (is_integer and text.len <= 15) return text;'),
+    ('json.zig', 'const is_integer = std.mem.indexOfAny(u8, text, ".eE") == null;', 'const is_integer = true;'),
+    ('json.zig', 'if (!std.math.isFinite(value)) return error.InexactNumber;\n    const canonical_text', 'const canonical_text'),
+    ('json.zig', 'if (!number_text.sameDecimalValue(text, canonical_text)) return error.InexactNumber;', '_ = 0;'),
+    ('json.zig', '    try reader.finish();\n    try writer.finish();', '    try writer.finish();'),
+    ('json.zig', 'var writer = valueWriter(allocator, &out.writer, .{ .canonical = true, .trusted_text = true });', 'var writer = valueWriter(allocator, &out.writer, .{ .trusted_text = true });'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

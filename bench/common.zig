@@ -772,6 +772,10 @@ const ScenarioResult = struct {
     write_std: BenchStats,
     roundtrip_zerde: BenchStats,
     roundtrip_std: BenchStats,
+    /// RFC 8785 text: a typed canonical write, and `json.verifyCanonical` of what it wrote.
+    canonical_bytes: usize,
+    write_canonical: BenchStats,
+    verify_canonical: BenchStats,
 };
 
 const TomlScenarioResult = struct {
@@ -1129,6 +1133,36 @@ fn runScenario(io: std.Io, allocator: Allocator, bench_case: *BenchCase) !Scenar
         }
     };
 
+    // The canonical text is written once, to be verified; the write row writes it again each iteration.
+    const JsonZerdeCanonicalWrite = struct {
+        value: Payload,
+        out: std.Io.Writer.Allocating,
+
+        fn init(value: Payload) @This() {
+            return .{
+                .value = value,
+                .out = .init(std.heap.page_allocator),
+            };
+        }
+
+        fn deinit(self: *@This()) void {
+            self.out.deinit();
+        }
+
+        pub fn run(self: *@This(), _: Allocator) void {
+            self.out.clearRetainingCapacity();
+            zerde.json.serializeWith(&self.out.writer, self.value, .{}, .{ .canonical = true }) catch @panic("zerde JSON canonical write failed");
+        }
+    };
+
+    const JsonZerdeVerify = struct {
+        input: []const u8,
+
+        pub fn run(self: *@This(), _: Allocator) void {
+            zerde.json.verifyCanonical(self.input) catch @panic("zerde JSON verifyCanonical failed");
+        }
+    };
+
     var parse_zerde = JsonZerdeParse.init(bench_case.json());
     defer parse_zerde.deinit();
     var parse_diag = JsonZerdeDiagParse.init(bench_case.json());
@@ -1147,6 +1181,18 @@ fn runScenario(io: std.Io, allocator: Allocator, bench_case: *BenchCase) !Scenar
     defer roundtrip_zerde.deinit();
     var roundtrip_std = try JsonStdRoundTrip.init(bench_case.std_value);
     defer roundtrip_std.deinit();
+    var write_canonical = JsonZerdeCanonicalWrite.init(bench_case.zerde_value);
+    defer write_canonical.deinit();
+    write_canonical.run(allocator);
+    // The text that the write made must be canonical, and must read back as the value, before either row is timed.
+    {
+        var check_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer check_arena.deinit();
+        try zerde.json.verifyCanonical(write_canonical.out.written());
+        const check = try zerde.parseSliceAliased(zerde.json, Payload, check_arena.allocator(), write_canonical.out.written());
+        try assertRoundTripEqual(Payload, bench_case.zerde_value, check);
+    }
+    var verify_canonical = JsonZerdeVerify{ .input = write_canonical.out.written() };
 
     return .{
         .parse_bytes = bench_case.json().len,
@@ -1161,6 +1207,9 @@ fn runScenario(io: std.Io, allocator: Allocator, bench_case: *BenchCase) !Scenar
         .write_std = try runZbenchParam(io, allocator, "json write std", &write_std, bench_case.scenario.write_iterations),
         .roundtrip_zerde = try runZbenchParam(io, allocator, "json roundtrip zerde", &roundtrip_zerde, bench_case.scenario.roundtrip_iterations),
         .roundtrip_std = try runZbenchParam(io, allocator, "json roundtrip std", &roundtrip_std, bench_case.scenario.roundtrip_iterations),
+        .canonical_bytes = write_canonical.out.written().len,
+        .write_canonical = try runZbenchParam(io, allocator, "json write canonical zerde", &write_canonical, bench_case.scenario.write_iterations),
+        .verify_canonical = try runZbenchParam(io, allocator, "json verify canonical zerde", &verify_canonical, bench_case.scenario.parse_iterations),
     };
 }
 
@@ -1313,6 +1362,18 @@ fn printScenarioResult(scenario: Scenario, result: ScenarioResult) void {
     std.debug.print("  write  zerde: {d:.2} ns/op, {d:.2} MiB/s\n", .{
         result.write_zerde.nsPerOp(),
         result.write_zerde.mibPerSec(result.zerde_write_bytes),
+    });
+    std.debug.print("  canonical bytes: {d} ({d:.2} MiB)\n", .{
+        result.canonical_bytes,
+        bytesToMiB(result.canonical_bytes),
+    });
+    std.debug.print("  write  zerde canonical: {d:.2} ns/op, {d:.2} MiB/s\n", .{
+        result.write_canonical.nsPerOp(),
+        result.write_canonical.mibPerSec(result.canonical_bytes),
+    });
+    std.debug.print("  verify zerde canonical: {d:.2} ns/op, {d:.2} MiB/s\n", .{
+        result.verify_canonical.nsPerOp(),
+        result.verify_canonical.mibPerSec(result.canonical_bytes),
     });
     std.debug.print("  write std.json: {d:.2} ns/op, {d:.2} MiB/s\n", .{
         result.write_std.nsPerOp(),

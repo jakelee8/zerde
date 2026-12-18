@@ -302,6 +302,18 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&wasm_bound.step);
 
+    // `json.verifyCanonical` allocates nothing, so a freestanding host with no heap can call it.
+    const wasm_verify = b.addObject(.{
+        .name = "wasm-verify",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wasm_verify.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSmall,
+            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
+        }),
+    });
+    test_step.dependOn(&wasm_verify.step);
+
     const examples_step = b.step("examples", "Compile native and WASM examples");
     inline for (.{
         .{ "json-roundtrip", "examples/json_roundtrip.zig" },

@@ -270,3 +270,120 @@ test "json untagged union fuzz" {
 test "cbor untagged union fuzz" {
     try std.testing.fuzz({}, makeUntaggedHarness(zerde.cbor, true).run, .{ .corpus = cbor_untagged_corpus });
 }
+
+// ---- canonical JSON ---------------------------------------------------------------------------------------
+
+/// Whatever `canonicalize` accepts comes out canonical, and canonicalizing that again changes nothing; a text that is
+/// canonical already comes out as it went in.
+fn exerciseCanonicalize(input: []const u8) !void {
+    var gpa = std.heap.DebugAllocator(.{}){};
+    defer std.testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const allocator = gpa.allocator();
+
+    if (input.len != 0 and zerde.json.isCanonical(input)) {
+        const same = try zerde.json.canonicalize(allocator, input);
+        defer allocator.free(same);
+        try std.testing.expectEqualStrings(input, same);
+    }
+    const canonical = zerde.json.canonicalize(allocator, input) catch return;
+    defer allocator.free(canonical);
+    try zerde.json.verifyCanonical(canonical);
+    const again = try zerde.json.canonicalize(allocator, canonical);
+    defer allocator.free(again);
+    try std.testing.expectEqualStrings(canonical, again);
+}
+
+const canonicalize_corpus: []const []const u8 = &.{
+    @embedFile("corpus/json/object_deep_mix.json"),
+    @embedFile("corpus/json/object_escaped_fields.json"),
+    @embedFile("corpus/json/object_numeric_fields.json"),
+    @embedFile("corpus/json/array_float.json"),
+    @embedFile("corpus/json/object_mixed_scalars.json"),
+    @embedFile("corpus_invalid/json/duplicate_unknown_key.json"),
+    @embedFile("corpus_invalid/json/invalid_utf8.json"),
+    @embedFile("corpus_invalid/json/number_overflow.json"),
+    @embedFile("corpus_invalid/json/nesting_too_deep.json"),
+};
+
+test "json canonicalize fuzz" {
+    const Harness = struct {
+        fn run(_: void, smith: *Smith) !void {
+            var buf: [512]u8 = undefined;
+            try exerciseCanonicalize(fuzzTextSlice(smith, &buf));
+        }
+    };
+    try std.testing.fuzz({}, Harness.run, .{ .corpus = canonicalize_corpus });
+}
+
+/// A random JSON text with the spellings that canonicalization changes: whitespace, escapes, number forms, keys out of order.
+fn randomJson(random: std.Random, out: *std.Io.Writer, depth: usize) !void {
+    const choices: u32 = if (depth >= 4) 6 else 8;
+    switch (random.uintLessThan(u32, choices)) {
+        0 => try out.writeAll("null"),
+        1 => try out.writeAll(if (random.boolean()) "true" else "false"),
+        2 => try out.print("{d}", .{random.int(i32)}),
+        3 => {
+            const forms = [_][]const u8{ "1.0", "1E2", "-0", "0.10", "2e-3", "12300e-2", "0.000001", "1e21", "123456789.125", "1E+0", "5e-324", "0.1e1", "100e-2" };
+            try out.writeAll(forms[random.uintLessThan(usize, forms.len)]);
+        },
+        4 => try randomString(random, out),
+        5 => try out.print("{d}.{d}", .{ random.uintLessThan(u32, 1000), random.uintLessThan(u32, 1000) }),
+        6 => {
+            try out.writeAll("[");
+            const count = random.uintLessThan(usize, 5);
+            for (0..count) |index| {
+                if (index != 0) try out.writeAll(if (random.boolean()) "," else " , ");
+                try randomJson(random, out, depth + 1);
+            }
+            try out.writeAll(if (random.boolean()) "]" else " ]");
+        },
+        else => {
+            try out.writeAll("{");
+            const count = random.uintLessThan(usize, 5);
+            for (0..count) |index| {
+                if (index != 0) try out.writeAll(",");
+                // The index keeps the keys apart; their order and spelling are random.
+                const stems = [_][]const u8{ "b", "a", "\\u00e9", "\u{1f600}", "\u{fb33}", "z", "\\n" };
+                try out.print("\"{s}{d}\"", .{ stems[random.uintLessThan(usize, stems.len)], index });
+                try out.writeAll(if (random.boolean()) ":" else " : ");
+                try randomJson(random, out, depth + 1);
+            }
+            try out.writeAll("}");
+        },
+    }
+}
+
+fn randomString(random: std.Random, out: *std.Io.Writer) !void {
+    const pieces = [_][]const u8{ "a", "\\/", "\\u0041", "\\u000A", "\\n", "\\\"", "\\\\", "\u{20ac}", "\\u20ac", "\\ud83d\\ude00", "\u{1f600}", "\\u001F", "\x7f", "\\t" };
+    try out.writeAll("\"");
+    for (0..random.uintLessThan(usize, 6)) |_| try out.writeAll(pieces[random.uintLessThan(usize, pieces.len)]);
+    try out.writeAll("\"");
+}
+
+test "canonicalize of random JSON is canonical and stable" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x7493);
+    const random = prng.random();
+    var changed: usize = 0;
+    for (0..3000) |_| {
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        try randomJson(random, &text.writer, 0);
+        // Duplicate keys cannot occur (the index differs); every number form is exact.
+        const canonical = try zerde.json.canonicalize(allocator, text.written());
+        defer allocator.free(canonical);
+        try zerde.json.verifyCanonical(canonical);
+        if (!std.mem.eql(u8, canonical, text.written())) changed += 1;
+        const again = try zerde.json.canonicalize(allocator, canonical);
+        defer allocator.free(again);
+        try std.testing.expectEqualStrings(canonical, again);
+        // The same document through a Value and a canonical writer is the same text.
+        var value = try zerde.value.parseSlice(zerde.json, allocator, text.written());
+        defer value.deinit(allocator);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.value.serializeJsonCanonical(allocator, &out.writer, value);
+        try std.testing.expectEqualStrings(canonical, out.written());
+    }
+    try std.testing.expect(changed > 1000);
+}

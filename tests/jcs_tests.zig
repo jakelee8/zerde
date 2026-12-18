@@ -589,3 +589,120 @@ test "a Value is written canonically" {
     defer sink.deinit();
     try std.testing.expectError(error.InexactNumber, zerde.value.serializeJsonCanonical(allocator, &sink.writer, big));
 }
+
+// ---- canonicalize -------------------------------------------------------------------------------------------
+
+fn expectCanonicalize(expected: []const u8, input: []const u8) !void {
+    const text = try json.canonicalize(allocator, input);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(expected, text);
+    try json.verifyCanonical(text);
+}
+
+test "RFC 8785 section 3.2.3 sample, with the number that an f64 would round written as an f64 text" {
+    const sample =
+        \\{
+        \\  "numbers": [333333333.3333333, 1E30, 4.50, 2e-3, 0.000000000000000000000000001],
+        \\  "string": "\u20ac$\u000F\u000aA'\u0042\u0022\u005c\\\"\/",
+        \\  "literals": [null, true, false]
+        \\}
+    ;
+    try expectCanonicalize(
+        "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"\u{20ac}$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+        sample,
+    );
+    // As the RFC gives it, the first number is not held by its f64 text.
+    try std.testing.expectError(error.InexactNumber, json.canonicalize(allocator, "[333333333.33333329]"));
+}
+
+test "RFC 8785 section 3.2.3 key order" {
+    const sample =
+        \\{"\u20ac": "Euro Sign", "\r": "Carriage Return", "\ufb33": "Hebrew Letter Dalet With Dagesh",
+        \\ "1": "One", "\ud83d\ude00": "Emoji: Grinning Face", "\u0080": "Control", "\u00f6": "Latin Small Letter O With Diaeresis"}
+    ;
+    try expectCanonicalize(
+        "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u{80}\":\"Control\",\"\u{f6}\":\"Latin Small Letter O With Diaeresis\",\"\u{20ac}\":\"Euro Sign\"," ++
+            "\"\u{1f600}\":\"Emoji: Grinning Face\",\"\u{fb33}\":\"Hebrew Letter Dalet With Dagesh\"}",
+        sample,
+    );
+}
+
+test "canonicalize keeps a number exactly or refuses it" {
+    const same = [_]struct { []const u8, []const u8 }{
+        .{ "1.0", "1" },
+        .{ "1e2", "100" },
+        .{ "1E+2", "100" },
+        .{ "-0", "0" },
+        .{ "-0.0", "0" },
+        .{ "0.1", "0.1" },
+        .{ "0.10", "0.1" },
+        .{ "4.50", "4.5" },
+        .{ "12300e-2", "123" },
+        .{ "295147905179352830000", "295147905179352830000" },
+        .{ "9007199254740992", "9007199254740992" },
+        .{ "1000000000000000000000000000000", "1e+30" },
+        .{ "10000000000000000000000000000000000000000000000000", "1e+49" },
+        .{ "0.000000000000000000000000001", "1e-27" },
+        .{ "5e-324", "5e-324" },
+        .{ "1.7976931348623157e308", "1.7976931348623157e+308" },
+    };
+    for (same) |case| try expectCanonicalize(case[1], case[0]);
+    const inexact = [_][]const u8{
+        "9007199254740993",
+        "-9007199254740993",
+        "1152921504606846976",
+        "333333333.33333329",
+        "1e400",
+        "-1e400",
+        "1e-400",
+        "0.1000000000000000055511151231257827",
+        "12345678901234567890123456789012345678901234567890",
+        "1.0000000000000001",
+    };
+    for (inexact) |input| try std.testing.expectError(error.InexactNumber, json.canonicalize(allocator, input));
+}
+
+test "canonicalize refuses what the reader refuses" {
+    try std.testing.expectError(error.DuplicateField, json.canonicalize(allocator, "{\"a\":1,\"a\":2}"));
+    try std.testing.expectError(error.DuplicateField, json.canonicalize(allocator, "{\"a\":1,\"\\u0061\":2}"));
+    try std.testing.expectError(error.DuplicateField, json.canonicalize(allocator, "{\"x\":{\"b\":1,\"b\":2}}"));
+    try std.testing.expectError(error.InvalidUnicodeSurrogate, json.canonicalize(allocator, "\"\\ud800\""));
+    try std.testing.expectError(error.InvalidUtf8, json.canonicalize(allocator, "\"\xff\""));
+    try std.testing.expectError(error.InvalidStringCharacter, json.canonicalize(allocator, "\"\x01\""));
+    try std.testing.expectError(error.TrailingCharacters, json.canonicalize(allocator, "1 2"));
+    try std.testing.expectError(error.UnexpectedEndOfInput, json.canonicalize(allocator, "[1,"));
+    try std.testing.expectError(error.UnexpectedEndOfInput, json.canonicalize(allocator, ""));
+    try std.testing.expectError(error.UnexpectedToken, json.canonicalize(allocator, "[01]"));
+    try std.testing.expectError(error.UnexpectedToken, json.canonicalize(allocator, "[1,]"));
+}
+
+test "canonicalizeWith applies the read limits" {
+    try std.testing.expectError(error.JsonNestingTooDeep, json.canonicalizeWith(allocator, "[[[1]]]", .{ .max_depth = 2 }));
+    try expectCanonicalizeWith("[[[1]]]", "[ [ [ 1 ] ] ]", .{ .max_depth = 3 });
+    try std.testing.expectError(error.TooManyItems, json.canonicalizeWith(allocator, "[1,2,3]", .{ .max_items = 3 }));
+    try std.testing.expectError(error.StringTooLong, json.canonicalizeWith(allocator, "\"abcd\"", .{ .max_string_len = 3 }));
+    try std.testing.expectError(error.StreamTooLong, json.canonicalizeWith(allocator, "[1,2,3]", .{ .max_input_bytes = 6 }));
+    try expectCanonicalizeWith("[1,2,3]", "[1, 2, 3]", .{ .max_input_bytes = 9 });
+    var deep: [300]u8 = undefined;
+    @memset(deep[0..129], '[');
+    @memset(deep[129..258], ']');
+    try std.testing.expectError(error.JsonNestingTooDeep, json.canonicalize(allocator, deep[0..258]));
+}
+
+fn expectCanonicalizeWith(expected: []const u8, input: []const u8, comptime cfg: anytype) !void {
+    const text = try json.canonicalizeWith(allocator, input, cfg);
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(expected, text);
+}
+
+test "canonicalize of a canonical text is the same bytes" {
+    const texts = [_][]const u8{
+        "{\"a\":[1,2.5,{\"b\":null}],\"c\":\"\\u001f\\n\"}",
+        "[0,-1,1e+21,1e-7,123456789012345680,9007199254740992]",
+        "\"\u{1f600}\"",
+    };
+    for (texts) |text| {
+        try json.verifyCanonical(text);
+        try expectCanonicalize(text, text);
+    }
+}
