@@ -56,6 +56,12 @@ pub const WriteConfig = struct {
     trusted_text: bool = false,
     /// For `valueWriter`: sort each map's keys as deterministic CBOR does (shorter first, then bytewise).
     sort_keys: bool = true,
+    /// Write RFC 8785 (JSON Canonicalization Scheme) text: keys in UTF-16 order, numbers as ECMAScript writes them and only when
+    /// that text carries the exact value (`error.InexactNumber`). A typed write streams, so it takes no allocator and refuses
+    /// what needs memory (a `SortedMap`) or is not canonical already (a `Raw` or extras item, `error.NonCanonicalJson`);
+    /// `serializeCanonical` has an allocator and does both. A `valueWriter` with it sorts by UTF-16 order whatever `sort_keys` says
+    /// and canonicalizes a `writeRaw` text.
+    canonical: bool = false,
 };
 
 pub fn bytesEncoding(comptime Config: type, cfg: Config) BytesEncoding {
@@ -81,8 +87,21 @@ const ReadContainer = struct {
     keys: usize = 0,
 };
 
-pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) JsonSerializer(@TypeOf(cfg)) {
-    return JsonSerializer(@TypeOf(cfg)).init(writer, cfg);
+pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) JsonSerializer(@TypeOf(cfg), configMode(cfg)) {
+    return JsonSerializer(@TypeOf(cfg), configMode(cfg)).init(writer, cfg);
+}
+
+/// How a typed write goes: as plain JSON, as canonical JSON that streams, or as canonical JSON that may use memory (`serializeCanonical`).
+pub const SerializerMode = enum { plain, canonical, canonical_buffered };
+
+fn configMode(comptime cfg: anytype) SerializerMode {
+    return if (readLimitFlag(cfg, "canonical", false)) .canonical else .plain;
+}
+
+/// The field order of a write with `cfg`: `utf16`, and required, when it is canonical.
+pub fn fieldOrderPolicy(comptime cfg: anytype) meta.FieldOrderPolicy {
+    if (readLimitFlag(cfg, "canonical", false)) return .{ .default = .utf16, .required = true };
+    return .{};
 }
 
 /// The container stack is fixed at 128, so a larger `max_depth` cannot be honoured.
@@ -105,15 +124,61 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
     return JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
 
-/// Streaming JSON writer used by the typed layer.
-pub fn JsonSerializer(comptime Config: type) type {
+/// Streaming JSON writer used by the typed layer. `mode` is `.plain`, `.canonical` (RFC 8785, streams, no allocator) or
+/// `.canonical_buffered` (`serializeCanonical`: the same, with an allocator for what it must sort or canonicalize).
+pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type {
     return struct {
         writer: *std.Io.Writer,
         cfg: Config,
         stack: [128]Container = undefined,
         stack_len: usize = 0,
+        /// Only a `.canonical_buffered` write has them: the allocator, the items it canonicalized (kept until `deinit`, since a
+        /// cursor may still read one), and the writer an encode hook writes through.
+        allocator: if (buffered) Allocator else void = undefined,
+        scratch: if (buffered) std.ArrayList([]u8) else void = if (buffered) .empty else {},
+        values: if (buffered) ValueWriter else void = undefined,
+        values_open: if (buffered) bool else void = if (buffered) false else {},
 
         const Self = @This();
+        const canonical = mode != .plain;
+        const buffered = mode == .canonical_buffered;
+
+        /// How the typed layer writes a `SortedMap`: as it is stored, not at all (it needs memory to sort), or sorted through an index.
+        pub const sorted_maps: typed.SortedMaps = switch (mode) {
+            .plain => .stored,
+            .canonical => .refused,
+            .canonical_buffered => .indexed,
+        };
+
+        /// Releases what a `.canonical_buffered` write holds.
+        pub fn deinit(self: *Self) void {
+            if (comptime !buffered) return;
+            if (self.values_open) self.values.deinit();
+            for (self.scratch.items) |item| self.allocator.free(item);
+            self.scratch.deinit(self.allocator);
+        }
+
+        /// The order of `entries`, `SortedMap` entries, by `meta.utf16Order` of their keys: indexes the caller frees with `freeSortedOrder`.
+        pub fn sortedOrder(self: *Self, entries: anytype) ![]usize {
+            const order = try self.allocator.alloc(usize, entries.len);
+            errdefer self.allocator.free(order);
+            for (order, 0..) |*slot, index| slot.* = index;
+            const Order = struct {
+                entries: @TypeOf(entries),
+                fn less(ctx: @This(), a: usize, b: usize) bool {
+                    return meta.utf16Order(ctx.entries[a].key, ctx.entries[b].key) == .lt;
+                }
+            };
+            std.sort.pdq(usize, order, Order{ .entries = entries }, Order.less);
+            for (order[@min(1, order.len)..], 0..) |at, before| {
+                if (std.mem.eql(u8, entries[order[before]].key, entries[at].key)) return error.DuplicateField;
+            }
+            return order;
+        }
+
+        pub fn freeSortedOrder(self: *Self, order: []usize) void {
+            self.allocator.free(order);
+        }
 
         /// A tagged union is a string or a one-entry object (see `typed.zig`).
         pub const supports_unions = true;
@@ -139,20 +204,24 @@ pub fn JsonSerializer(comptime Config: type) type {
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
+            if (comptime canonical) return writeCanonicalInteger(self.writer, value);
             try self.writer.print("{}", .{value});
         }
 
         /// JSON has no NaN or infinity (RFC 8259 §6), so a float that is neither finite is
         /// refused instead of written as `nan` or `inf`, which no JSON parser accepts.
         pub fn emitFloat(self: *Self, value: anytype) !void {
-            if (!std.math.isFinite(value)) return error.NonFiniteFloat;
             var buffer: [float_text_max]u8 = undefined;
+            if (comptime canonical) return self.writer.writeAll(try canonicalFloatText(&buffer, value));
+            if (!std.math.isFinite(value)) return error.NonFiniteFloat;
             try self.writer.writeAll(floatText(&buffer, value));
         }
 
         /// `emitFloat` for the float payload of an untagged union (`untagged.zig`): the text of a whole number gets `.0`
         /// (`2` is `2.0`, `-0` is `-0.0`), so that it reads back as a float token and not as an integer one (`floatTextPointed`).
         pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {
+            // JCS cannot keep `2` and `2.0` apart, so a canonical write puts out what `emitFloat` does.
+            if (comptime canonical) return self.emitFloat(value);
             if (!std.math.isFinite(value)) return error.NonFiniteFloat;
             var buffer: [float_text_pointed_max]u8 = undefined;
             try self.writer.writeAll(floatTextPointed(&buffer, value));
@@ -170,71 +239,122 @@ pub fn JsonSerializer(comptime Config: type) type {
             }
         }
 
-        /// Where the writer is in an extras object (see `beginExtras`).
+        /// Where the writer is in an extras object (see `beginExtras`): `pos` is where the next member starts, or the end of `bytes`
+        /// when there is none.
         pub const ExtrasCursor = struct {
             bytes: []const u8,
             pos: usize,
         };
 
-        /// Starts walking an extras object: JSON text as a read leaves it, `{"key":value,...}`.
+        /// Starts walking an extras object: JSON text as a read leaves it, `{"key":value,...}`. A canonical write requires it to be
+        /// canonical already (`error.NonCanonicalJson`), so that its members come in order; `serializeCanonical` canonicalizes it.
         pub fn beginExtras(self: *Self, bytes: []const u8) !ExtrasCursor {
-            _ = self;
             if (bytes.len == 0) return .{ .bytes = bytes, .pos = 0 };
-            var parser: Parser = .{ .input = bytes };
+            var text = bytes;
+            if (comptime buffered) {
+                const owned = try canonicalize(self.allocator, bytes);
+                errdefer self.allocator.free(owned);
+                try self.scratch.append(self.allocator, owned);
+                text = owned;
+            } else if (comptime canonical) {
+                try verifyCanonical(bytes);
+            } else {
+                try verifyText(bytes);
+            }
+            var parser: Parser = .{ .input = text };
             parser.skipWhitespace();
             if (parser.consume() != '{') return error.UnexpectedToken;
-            try verifyText(bytes);
-            return .{ .bytes = bytes, .pos = parser.index };
+            return .{ .bytes = text, .pos = parser.index };
+        }
+
+        /// The member at the cursor, or null when the object has no more.
+        fn peekExtra(cursor: *const ExtrasCursor) !?ExtraMember {
+            if (cursor.pos >= cursor.bytes.len) return null;
+            var parser: Parser = .{ .input = cursor.bytes, .index = cursor.pos };
+            parser.skipWhitespace();
+            if (parser.peek() == '}') return null;
+            const key_start = parser.index;
+            try parser.skipStringTrusted();
+            const key = cursor.bytes[key_start..parser.index];
+            parser.skipWhitespace();
+            if (parser.consume() != ':') return error.UnexpectedToken;
+            parser.skipWhitespace();
+            const value_start = parser.index;
+            try parser.skipValueTrusted(0);
+            const value = cursor.bytes[value_start..parser.index];
+            parser.skipWhitespace();
+            const next: usize = switch (parser.consume() orelse return error.UnexpectedEndOfInput) {
+                ',' => parser.index,
+                '}' => cursor.bytes.len,
+                else => return error.UnexpectedToken,
+            };
+            return .{ .key = key, .value = value, .next = next };
+        }
+
+        /// Writes the member and moves the cursor past it.
+        fn takeExtra(self: *Self, cursor: *ExtrasCursor, member: ExtraMember) !void {
+            try self.separate(.object);
+            try self.writer.writeAll(member.key);
+            try self.writer.writeByte(':');
+            try self.writer.writeAll(member.value);
+            cursor.pos = member.next;
+        }
+
+        /// Writes the extras members whose key sorts before `name`, the wire name of the next declared member, by UTF-16 order, so
+        /// that the whole object stays in key order, and stops at the first that sorts after it. A member with that very key
+        /// repeats the declared one.
+        pub fn emitExtrasBeforeName(self: *Self, cursor: *ExtrasCursor, comptime name: []const u8) !void {
+            while (try peekExtra(cursor)) |member| {
+                switch (utf16KeyOrderName(member.key, name)) {
+                    .lt => {},
+                    .eq => return error.DuplicateField,
+                    .gt => return,
+                }
+                try self.takeExtra(cursor, member);
+            }
         }
 
         /// Writes the members of an extras object after the declared ones, each as it is. None may
         /// repeat a declared member.
         pub fn finishExtras(self: *Self, cursor: *ExtrasCursor, comptime declared: []const meta.FieldKey) !void {
-            if (cursor.bytes.len == 0) return;
-            var parser: Parser = .{ .input = cursor.bytes, .index = cursor.pos };
-            parser.skipWhitespace();
-            if (parser.peek() == '}') return;
-            while (true) {
-                parser.skipWhitespace();
-                const key_start = parser.index;
-                try parser.skipStringTrusted();
-                const key = cursor.bytes[key_start..parser.index];
-                inline for (declared) |member| {
-                    switch (member) {
-                        .text => |name| if (rawKeyIs(key, name)) return error.DuplicateField,
+            while (try peekExtra(cursor)) |member| {
+                inline for (declared) |field| {
+                    switch (field) {
+                        .text => |name| if (rawKeyIs(member.key, name)) return error.DuplicateField,
                         .integer => {},
                     }
                 }
-                parser.skipWhitespace();
-                if (parser.consume() != ':') return error.UnexpectedToken;
-                parser.skipWhitespace();
-                const value_start = parser.index;
-                try parser.skipValueTrusted(0);
-
-                try self.separate(.object);
-                try self.writer.writeAll(key);
-                try self.writer.writeByte(':');
-                try self.writer.writeAll(cursor.bytes[value_start..parser.index]);
-
-                parser.skipWhitespace();
-                switch (parser.consume() orelse return error.UnexpectedEndOfInput) {
-                    ',' => {},
-                    '}' => return,
-                    else => return error.UnexpectedToken,
-                }
+                try self.takeExtra(cursor, member);
             }
         }
 
-        /// A streaming writer for a wire type's encode hook; see `Encoder`.
+        /// A streaming writer for a wire type's encode hook; see `Encoder`. In a `.canonical_buffered` write it writes through a
+        /// canonical `ValueWriter`, so its keys may come in any order.
         pub fn encoder(self: *Self) Encoder {
-            return .{ .writer = self.writer, .encoding = bytesEncoding(Config, self.cfg), .trusted_text = readLimitFlag(self.cfg, "trusted_text", false) };
+            var result: Encoder = .{ .writer = self.writer, .encoding = bytesEncoding(Config, self.cfg), .trusted_text = readLimitFlag(self.cfg, "trusted_text", false), .canonical = canonical };
+            if (comptime buffered) {
+                if (self.values_open) self.values.deinit();
+                self.values = ValueWriter.init(self.allocator, self.writer, true, result.encoding);
+                self.values.trusted_text = result.trusted_text;
+                self.values.canonical = true;
+                self.values_open = true;
+                result.buffered = &self.values;
+            }
+            return result;
         }
 
         pub const raw_format: typed.RawFormat = .json;
 
-        /// Writes JSON text that was read as `json.Raw`, after checking it is one JSON value.
+        /// Writes JSON text that was read as `json.Raw`, after checking it is one JSON value. A canonical write requires the text to
+        /// be canonical (`error.NonCanonicalJson`); `serializeCanonical` canonicalizes it.
         pub fn emitRaw(self: *Self, value: []const u8) !void {
-            try verifyText(value);
+            if (comptime buffered) {
+                const text = try canonicalize(self.allocator, value);
+                defer self.allocator.free(text);
+                try self.writer.writeAll(text);
+                return;
+            }
+            if (comptime canonical) try verifyCanonical(value) else try verifyText(value);
             try self.writer.writeAll(value);
         }
 
@@ -255,7 +375,7 @@ pub fn JsonSerializer(comptime Config: type) type {
         /// `emitRaw` in pieces: the text is checked once, before the first byte.
         pub fn emitRawPart(self: *Self, value: []const u8, state: *typed.TextState) !void {
             if (!state.started) {
-                try verifyText(value);
+                if (comptime canonical) try verifyCanonical(value) else try verifyText(value);
                 state.started = true;
             }
             try typed.copyPart(self.writer, value, &state.at);
@@ -1019,29 +1139,51 @@ pub fn PullReader(comptime Config: type) type {
 /// state them, but the same hook writes CBOR), nesting is at most 128, text is UTF-8, `writeRaw` takes
 /// one valid JSON value, and `finish` says the one item is complete. Bytes follow the config's `bytes`
 /// encoding, and a NaN or infinity is refused.
+///
+/// In a canonical write (`WriteConfig.canonical`) numbers follow the exactness rule (`error.InexactNumber`), `writeRaw` takes only
+/// canonical text (`error.NonCanonicalJson`), and the keys of a map must come in strictly rising UTF-16 order (`error.NonCanonicalJson`;
+/// a repeated key is `error.DuplicateField`). The encoder keeps the key before the one being written, at most `key_capacity` bytes
+/// (`error.KeyTooLong`). In a `serializeCanonical` write the encoder writes through a canonical `ValueWriter` instead, so keys may come
+/// in any order and are sorted when the map closes.
 pub const Encoder = struct {
     writer: *std.Io.Writer,
     encoding: BytesEncoding,
     trusted_text: bool = false,
-    frames: [128]struct { kind: ContainerKind, first: bool, expect_key: bool, remaining: u64 } = undefined,
+    canonical: bool = false,
+    /// Set by a `.canonical_buffered` write: where the values go, instead of `writer`.
+    buffered: ?*ValueWriter = null,
+    frames: [128]struct { kind: ContainerKind, first: bool, expect_key: bool, remaining: u64, keys: usize = 0, prev_len: usize = 0 } = undefined,
     depth: usize = 0,
     root_done: bool = false,
+    /// The keys last written by the canonical maps that are open, one after another: a map keeps the key before the one being written
+    /// at `Frame.keys`, and the next map's start is after it.
+    key_buf: [key_capacity]u8 = undefined,
+    key_top: usize = 0,
+
+    /// The most a map key can take in a canonical write, with the key before it.
+    pub const key_capacity = 1024;
 
     pub fn writeNull(self: *Encoder) !void {
         try self.beforeValue();
-        try self.writer.writeAll("null");
+        if (self.buffered) |values| try values.writeNull() else try self.writer.writeAll("null");
         self.afterValue();
     }
 
     pub fn writeBool(self: *Encoder, value: bool) !void {
         try self.beforeValue();
-        try self.writer.writeAll(if (value) "true" else "false");
+        if (self.buffered) |values| try values.writeBool(value) else try self.writer.writeAll(if (value) "true" else "false");
         self.afterValue();
     }
 
     pub fn writeInt(self: *Encoder, value: i128) !void {
         try self.beforeValue();
-        try self.writer.print("{}", .{value});
+        if (self.buffered) |values| {
+            try values.writeInt(value);
+        } else if (self.canonical) {
+            try writeCanonicalInteger(self.writer, value);
+        } else {
+            try self.writer.print("{}", .{value});
+        }
         self.afterValue();
     }
 
@@ -1049,7 +1191,13 @@ pub const Encoder = struct {
         if (!std.math.isFinite(value)) return error.NonFiniteFloat;
         try self.beforeValue();
         var buffer: [float_text_max]u8 = undefined;
-        try self.writer.writeAll(floatText(&buffer, value));
+        if (self.buffered) |values| {
+            try values.writeFloat(value);
+        } else if (self.canonical) {
+            try self.writer.writeAll(canonicalNumberText(&buffer, value));
+        } else {
+            try self.writer.writeAll(floatText(&buffer, value));
+        }
         self.afterValue();
     }
 
@@ -1059,44 +1207,51 @@ pub const Encoder = struct {
             const frame = &self.frames[self.depth - 1];
             if (frame.kind == .object and frame.expect_key) {
                 if (frame.remaining == 0) return error.LengthMismatch;
-                if (!frame.first) try self.writer.writeByte(',');
+                if (self.buffered) |values| {
+                    try values.writeText(value);
+                } else {
+                    if (self.canonical) try self.acceptKey(frame, value);
+                    if (!frame.first) try self.writer.writeByte(',');
+                    try writeStringText(self.writer, value, self.trusted_text);
+                    try self.writer.writeByte(':');
+                }
                 frame.first = false;
-                try writeStringText(self.writer, value, self.trusted_text);
-                try self.writer.writeByte(':');
                 frame.expect_key = false;
                 frame.remaining -= 1;
                 return;
             }
         }
         try self.beforeValue();
-        try writeStringText(self.writer, value, self.trusted_text);
+        if (self.buffered) |values| try values.writeText(value) else try writeStringText(self.writer, value, self.trusted_text);
         self.afterValue();
     }
 
     pub fn writeBytes(self: *Encoder, value: []const u8) !void {
         try self.beforeValue();
-        try writeBytesText(self.writer, self.encoding, value);
+        if (self.buffered) |values| try values.writeBytes(value) else try writeBytesText(self.writer, self.encoding, value);
         self.afterValue();
     }
 
-    /// One JSON value that is already text, checked first.
+    /// One JSON value that is already text, checked first: canonical text in a canonical write.
     pub fn writeRaw(self: *Encoder, text: []const u8) !void {
-        try verifyText(text);
+        if (self.buffered == null) {
+            if (self.canonical) try verifyCanonical(text) else try verifyText(text);
+        }
         try self.beforeValue();
-        try self.writer.writeAll(text);
+        if (self.buffered) |values| try values.writeRaw(text) else try self.writer.writeAll(text);
         self.afterValue();
     }
 
     pub fn beginArray(self: *Encoder, len: usize) !void {
         try self.beforeValue();
         try self.push(.array, len);
-        try self.writer.writeByte('[');
+        if (self.buffered) |values| try values.beginArray() else try self.writer.writeByte('[');
     }
 
     pub fn endArray(self: *Encoder) !void {
         if (self.depth == 0 or self.frames[self.depth - 1].kind != .array) return error.UnbalancedContainers;
         if (self.frames[self.depth - 1].remaining != 0) return error.LengthMismatch;
-        try self.writer.writeByte(']');
+        if (self.buffered) |values| try values.endArray() else try self.writer.writeByte(']');
         self.depth -= 1;
         self.afterValue();
     }
@@ -1104,13 +1259,14 @@ pub const Encoder = struct {
     pub fn beginMap(self: *Encoder, len: usize) !void {
         try self.beforeValue();
         try self.push(.object, std.math.mul(u64, len, 2) catch return error.LengthMismatch);
-        try self.writer.writeByte('{');
+        if (self.buffered) |values| try values.beginMap() else try self.writer.writeByte('{');
     }
 
     pub fn endMap(self: *Encoder) !void {
         if (self.depth == 0 or self.frames[self.depth - 1].kind != .object or !self.frames[self.depth - 1].expect_key) return error.UnbalancedContainers;
         if (self.frames[self.depth - 1].remaining != 0) return error.LengthMismatch;
-        try self.writer.writeByte('}');
+        if (self.buffered) |values| try values.endMap() else try self.writer.writeByte('}');
+        self.key_top = self.frames[self.depth - 1].keys;
         self.depth -= 1;
         self.afterValue();
     }
@@ -1118,6 +1274,20 @@ pub const Encoder = struct {
     /// After the item: it is complete, and nothing is open.
     pub fn finish(self: *Encoder) !void {
         if (self.depth != 0 or !self.root_done) return error.LengthMismatch;
+    }
+
+    /// The key must sort after the one before it, which it then replaces in the key buffer.
+    fn acceptKey(self: *Encoder, frame: anytype, key: []const u8) !void {
+        const start = frame.keys + frame.prev_len;
+        if (key.len > key_capacity - start) return error.KeyTooLong;
+        if (frame.prev_len != 0) switch (meta.utf16Order(self.key_buf[frame.keys..][0..frame.prev_len], key)) {
+            .lt => {},
+            .eq => return error.DuplicateField,
+            .gt => return error.NonCanonicalJson,
+        };
+        std.mem.copyForwards(u8, self.key_buf[frame.keys..][0..key.len], key);
+        frame.prev_len = key.len;
+        self.key_top = frame.keys + key.len;
     }
 
     fn beforeValue(self: *Encoder) !void {
@@ -1129,7 +1299,7 @@ pub const Encoder = struct {
         if (frame.remaining == 0) return error.LengthMismatch;
         switch (frame.kind) {
             .array => {
-                if (!frame.first) try self.writer.writeByte(',');
+                if (!frame.first and self.buffered == null) try self.writer.writeByte(',');
                 frame.first = false;
             },
             .object => if (frame.expect_key) return error.UnexpectedType,
@@ -1148,7 +1318,7 @@ pub const Encoder = struct {
 
     fn push(self: *Encoder, kind: ContainerKind, len: u64) !void {
         if (self.depth >= self.frames.len) return error.JsonNestingTooDeep;
-        self.frames[self.depth] = .{ .kind = kind, .first = true, .expect_key = true, .remaining = len };
+        self.frames[self.depth] = .{ .kind = kind, .first = true, .expect_key = true, .remaining = len, .keys = self.key_top };
         self.depth += 1;
     }
 };
@@ -1158,13 +1328,16 @@ pub const Encoder = struct {
 /// `sort_keys` (the default) shorter keys come first and equal lengths bytewise, which is the order of
 /// deterministic CBOR keys, and a repeated key is `error.DuplicateField`. Arrays are written as they
 /// come. Bytes are written in the config's `bytes` encoding, and a NaN or infinity is refused.
-/// `cfg` may set `sort_keys`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
+/// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `sort_keys` says, a
+/// number must be carried exactly by its canonical text (`error.InexactNumber`), and `writeRaw` canonicalizes its text (`canonicalize`).
+/// `cfg` may set `sort_keys`, `canonical`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
 /// may hold (default unbounded). A map is held whole to be sorted, with the arrays inside it, so this bounds the one place the
 /// writer buffers: a write that would pass it is `error.ContainerTooLarge`, before anything is allocated for it. Output
 /// outside every map goes straight to `writer` and is not counted.
 pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter {
     var result = ValueWriter.init(allocator, writer, readLimitFlag(cfg, "sort_keys", true), bytesEncoding(@TypeOf(cfg), cfg));
     result.trusted_text = readLimitFlag(cfg, "trusted_text", false);
+    result.canonical = readLimitFlag(cfg, "canonical", false);
     if (comptime meta.hasField(@TypeOf(cfg), "max_container_bytes")) result.max_container_bytes = @field(cfg, "max_container_bytes");
     return result;
 }
@@ -1175,6 +1348,8 @@ pub const ValueWriter = struct {
     sort_keys: bool,
     encoding: BytesEncoding,
     trusted_text: bool = false,
+    /// RFC 8785 text; see `valueWriter`.
+    canonical: bool = false,
     max_container_bytes: usize = std.math.maxInt(usize),
     frames: [128]Frame = undefined,
     depth: usize = 0,
@@ -1249,9 +1424,16 @@ pub const ValueWriter = struct {
     }
 
     pub fn writeInt(self: *ValueWriter, value: i128) !void {
+        var buffer: [float_text_max]u8 = undefined;
+        const text = if (self.canonical) try canonicalIntegerText(&buffer, value) else null;
         try self.beforeValue();
-        try self.room(std.fmt.count("{}", .{value}) + 1);
-        try self.sink().print("{}", .{value});
+        if (text) |canonical_text| {
+            try self.room(canonical_text.len + 1);
+            try self.sink().writeAll(canonical_text);
+        } else {
+            try self.room(std.fmt.count("{}", .{value}) + 1);
+            try self.sink().print("{}", .{value});
+        }
         try self.afterValue();
     }
 
@@ -1259,7 +1441,7 @@ pub const ValueWriter = struct {
         if (!std.math.isFinite(value)) return error.NonFiniteFloat;
         try self.beforeValue();
         var buffer: [float_text_max]u8 = undefined;
-        const text = floatText(&buffer, value);
+        const text = if (self.canonical) canonicalNumberText(&buffer, value) else floatText(&buffer, value);
         try self.room(text.len + 1);
         try self.sink().writeAll(text);
         try self.afterValue();
@@ -1299,9 +1481,26 @@ pub const ValueWriter = struct {
         try self.afterValue();
     }
 
-    /// Writes JSON text that is already valid: a `Raw` that was read, say. It is checked first.
+    /// Writes JSON text that is already valid: a `Raw` that was read, say. It is checked first. A canonical writer puts it in
+    /// canonical form first (`canonicalize`), so a `Raw` read from any JSON comes out as RFC 8785 text.
     pub fn writeRaw(self: *ValueWriter, text: []const u8) !void {
+        if (self.canonical) {
+            const canonical_text = try canonicalize(self.allocator, text);
+            defer self.allocator.free(canonical_text);
+            try self.beforeValue();
+            try self.room(canonical_text.len + 1);
+            try self.sink().writeAll(canonical_text);
+            return self.afterValue();
+        }
         try verifyText(text);
+        try self.beforeValue();
+        try self.room(text.len + 1);
+        try self.sink().writeAll(text);
+        try self.afterValue();
+    }
+
+    /// Writes a number text that the caller has checked is canonical (`canonicalizeNumber`), with no second parse.
+    pub fn writeCanonicalNumber(self: *ValueWriter, text: []const u8) !void {
         try self.beforeValue();
         try self.room(text.len + 1);
         try self.sink().writeAll(text);
@@ -1335,17 +1534,19 @@ pub const ValueWriter = struct {
         const body = frame.buf.written();
         const keys = frame.keys.items;
         const entries = frame.entries.items;
-        if (self.sort_keys) {
+        if (self.sort_keys or self.canonical) {
             const Order = struct {
                 keys: []const u8,
+                canonical: bool,
                 fn less(ctx: @This(), a: Entry, b: Entry) bool {
                     const x = ctx.keys[a.key_start..][0..a.key_len];
                     const y = ctx.keys[b.key_start..][0..b.key_len];
+                    if (ctx.canonical) return meta.utf16Order(x, y) == .lt;
                     if (x.len != y.len) return x.len < y.len;
                     return std.mem.lessThan(u8, x, y);
                 }
             };
-            std.sort.pdq(Entry, entries, Order{ .keys = keys }, Order.less);
+            std.sort.pdq(Entry, entries, Order{ .keys = keys, .canonical = self.canonical }, Order.less);
             for (entries[@min(1, entries.len)..], 0..) |entry, previous| {
                 const before = entries[previous];
                 if (std.mem.eql(u8, keys[before.key_start..][0..before.key_len], keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;
@@ -1443,6 +1644,103 @@ pub fn serializeWith(
     comptime format_cfg: anytype,
 ) !void {
     try typed.serialize(@This(), writer, value, serde_cfg, format_cfg);
+}
+
+/// A typed write in canonical form (RFC 8785). Unlike a write with `WriteConfig.canonical`, which streams and takes no allocator, it
+/// allocates for what needs memory: a `SortedMap` is sorted through an index, a `Raw` item, an extras object and the text of an
+/// encode hook are canonicalized, so none of them has to be canonical already, and an encode hook's keys may come in any order.
+/// `format_cfg` may set `bytes` and `trusted_text`; `canonical` is set here.
+pub fn serializeCanonical(
+    allocator: Allocator,
+    writer: *std.Io.Writer,
+    value: anytype,
+    comptime serde_cfg: anytype,
+    comptime format_cfg: anytype,
+) !void {
+    const cfg: WriteConfig = comptime .{
+        .bytes = bytesEncoding(@TypeOf(format_cfg), format_cfg),
+        .trusted_text = readLimitFlag(format_cfg, "trusted_text", false),
+        .canonical = true,
+    };
+    var serializer_state = JsonSerializer(WriteConfig, .canonical_buffered).init(writer, cfg);
+    serializer_state.allocator = allocator;
+    defer serializer_state.deinit();
+    try typed.serializeInto(&serializer_state, value, serde_cfg, @This(), cfg);
+}
+
+/// The canonical form (RFC 8785) of one JSON text. The caller owns the result. A number is kept exactly or refused: its canonical
+/// text must have its decimal value (`error.InexactNumber`; `1.0`, `1e2` and `0.1` pass, `9007199254740993` does not). A repeated
+/// key is `error.DuplicateField`, and text that is not JSON gets the reader's errors.
+pub fn canonicalize(allocator: Allocator, bytes: []const u8) ![]u8 {
+    return canonicalizeWith(allocator, bytes, .{});
+}
+
+/// `canonicalize` with the read limits of a `ReadConfig`: `max_depth`, `max_items`, `max_string_len` and `max_input_bytes`
+/// (`error.StreamTooLong`).
+pub fn canonicalizeWith(allocator: Allocator, bytes: []const u8, comptime read_cfg: anytype) ![]u8 {
+    if (bytes.len > effectiveMaxInputBytes(read_cfg)) return error.StreamTooLong;
+    var reader = try sliceDeserializer(allocator, bytes, read_cfg);
+    defer reader.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+    // The reader has checked the text as far as its config says, and the writer takes that as it is.
+    var writer = valueWriter(allocator, &out.writer, .{ .canonical = true, .trusted_text = true });
+    defer writer.deinit();
+    try canonicalizeValue(&reader, &writer, allocator);
+    try reader.finish();
+    try writer.finish();
+    return out.toOwnedSlice();
+}
+
+fn canonicalizeValue(reader: anytype, writer: *ValueWriter, allocator: Allocator) anyerror!void {
+    switch (try reader.peekKind()) {
+        .null => {
+            try reader.readNull();
+            try writer.writeNull();
+        },
+        .bool => try writer.writeBool(try reader.readBool()),
+        .number => {
+            const token = try reader.readRaw(allocator);
+            var buffer: [float_text_max]u8 = undefined;
+            try writer.writeCanonicalNumber(try canonicalizeNumber(&buffer, token.bytes));
+        },
+        .string => {
+            const token = try reader.readString(allocator);
+            defer token.deinit(allocator);
+            try writer.writeText(token.bytes);
+        },
+        .array => {
+            try reader.beginArray();
+            try writer.beginArray();
+            while (try reader.nextArrayItem()) try canonicalizeValue(reader, writer, allocator);
+            try writer.endArray();
+        },
+        .object => {
+            try reader.beginObject();
+            try writer.beginMap();
+            while (try reader.nextObjectField(allocator)) |key| {
+                defer key.deinit(allocator);
+                try writer.writeText(key.bytes);
+                try canonicalizeValue(reader, writer, allocator);
+            }
+            try writer.endMap();
+        },
+        .bytes => unreachable,
+    }
+}
+
+/// The canonical text of a JSON number token, which must carry the token's exact decimal value (`sameDecimalValue`), in `buffer`
+/// or as `text` itself. A token has no type, so there is no `f64` condition: the text already names its value. An integer of up to
+/// 15 digits, except `-0`, is its own canonical text. `error.InexactNumber` is a token whose `f64` is infinite or whose canonical
+/// text has another value. `text` is a number `Parser.parseNumberSlice` accepted.
+fn canonicalizeNumber(buffer: *[float_text_max]u8, text: []const u8) ![]const u8 {
+    const is_integer = std.mem.indexOfAny(u8, text, ".eE") == null;
+    if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;
+    const value = std.fmt.parseFloat(f64, text) catch return error.InvalidNumber;
+    if (!std.math.isFinite(value)) return error.InexactNumber;
+    const canonical_text = canonicalNumberText(buffer, value);
+    if (!number_text.sameDecimalValue(text, canonical_text)) return error.InexactNumber;
+    return canonical_text;
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -1627,37 +1925,34 @@ fn canonicalFloatText(buffer: *[float_text_max]u8, value: anytype) error{ NonFin
 }
 
 /// The integer rule of a canonical write: an integer is written only when an `f64` holds it exactly (RFC 8785 §3.1) and its
-/// canonical text, read back as an integer, is the same integer. Up to 2^53 in magnitude both hold with no work, and the text is
-/// the integer's own digits. Above it, the integer goes to `f64` and back, and its digits are compared by decimal value with the
-/// canonical text of that `f64`: 2^54 and 10^21 pass, 2^60 (its text names another integer) and 10^30 (`f64` does not hold it) do
-/// not. `error.InexactNumber` says it fails.
-fn checkCanonicalInteger(value: anytype) error{InexactNumber}!void {
-    if (comptime @TypeOf(value) == comptime_int) {
-        if (!comptime canonicalInteger(value)) return error.InexactNumber;
-    } else if (!canonicalInteger(value)) return error.InexactNumber;
+/// canonical text, read back as an integer, is the same integer. Up to 2^53 in magnitude both hold with no work and the text is the
+/// integer's own digits, which this returns as null. Above it, the integer goes to `f64` and back, and its digits are compared by
+/// decimal value with the canonical text of that `f64`, which is what is written (in `buffer`): 2^54 is `18014398509481984` and 10^21
+/// is `1e+21`, while 2^60 (its text names another integer) and 10^30 (`f64` does not hold it) are `error.InexactNumber`. A comptime
+/// integer beyond what `u128` and `i128` hold is `error.InexactNumber` too: its text would have to be 17 digits or fewer times
+/// 10^22 or more, which `f64` does not hold above 2^128.
+fn canonicalIntegerText(buffer: *[float_text_max]u8, value: anytype) error{InexactNumber}!?[]const u8 {
+    const T = @TypeOf(value);
+    if (comptime T == comptime_int) {
+        if (value > std.math.maxInt(u128) or value < std.math.minInt(i128)) return error.InexactNumber;
+        return canonicalIntegerText(buffer, if (value < 0) @as(i128, value) else @as(u128, value));
+    }
+    const signed = @typeInfo(T).int.signedness == .signed;
+    const negative = signed and value < 0;
+    const magnitude: u128 = if (signed) @abs(value) else value;
+    if (magnitude <= 1 << 53) return null;
+    const rounded: f64 = @floatFromInt(magnitude);
+    if (rounded >= 0x1p128 or @as(u128, @intFromFloat(rounded)) != magnitude) return error.InexactNumber;
+    var digits: [40]u8 = undefined;
+    const written = std.fmt.bufPrint(&digits, "{d}", .{magnitude}) catch unreachable;
+    if (!number_text.sameDecimalValue(canonicalNumberText(buffer, rounded), written)) return error.InexactNumber;
+    return canonicalNumberText(buffer, if (negative) -rounded else rounded);
 }
 
-fn canonicalInteger(value: anytype) bool {
-    const T = @TypeOf(value);
-    const Magnitude = if (T == comptime_int) comptime_int else u128;
-    if (T == comptime_int) @setEvalBranchQuota(1_000_000);
-    const magnitude: Magnitude = if (T == comptime_int)
-        (if (value < 0) -value else value)
-    else if (@typeInfo(T).int.signedness == .signed)
-        @abs(value)
-    else
-        value;
-    if (magnitude <= 1 << 53) return true;
-    // A comptime integer beyond what `f64` can hold at all is not exact.
-    if (T == comptime_int and magnitude >= 1 << 1024) return false;
-    const rounded: f64 = @floatFromInt(magnitude);
-    if (T == comptime_int) {
-        if (@as(comptime_int, @intFromFloat(rounded)) != magnitude) return false;
-    } else if (rounded >= 0x1p128 or @as(u128, @intFromFloat(rounded)) != magnitude) return false;
-    var digits: [320]u8 = undefined;
-    const written = std.fmt.bufPrint(&digits, "{d}", .{magnitude}) catch unreachable;
-    var text_buffer: [float_text_max]u8 = undefined;
-    return number_text.sameDecimalValue(canonicalNumberText(&text_buffer, rounded), written);
+/// An integer as a canonical write puts it out; see `canonicalIntegerText`.
+fn writeCanonicalInteger(writer: *std.Io.Writer, value: anytype) !void {
+    var buffer: [float_text_max]u8 = undefined;
+    if (try canonicalIntegerText(&buffer, value)) |text| try writer.writeAll(text) else try writer.print("{}", .{value});
 }
 
 /// Checks that `bytes` is one JSON text in canonical form (RFC 8785): exactly the bytes that a canonical write puts out. It
@@ -1926,6 +2221,9 @@ fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
     if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
     return 16 * 1024 * 1024;
 }
+
+/// A member of an extras object being written: its key literal and value text, and where the next member starts.
+const ExtraMember = struct { key: []const u8, value: []const u8, next: usize };
 
 /// One member collected for an extras field: its key in `extra_keys`, its value in the input.
 const ExtraEntry = struct { key_start: usize, key_len: usize, value_start: usize, value_end: usize };
@@ -2859,22 +3157,38 @@ test "the value writer measures a text for its container bound only when it has 
 }
 
 test "the integer rule writes an integer only when f64 holds it and its text names it" {
-    const passes = [_]i128{ 0, 1, -1, 1 << 53, -(1 << 53), 1 << 54, -(1 << 54), 1_000_000_000_000_000_000_000, 10_000_000_000_000_000_000_000 };
-    for (passes) |value| try checkCanonicalInteger(value);
-    try checkCanonicalInteger(@as(u64, 1 << 53));
+    var buffer: [float_text_max]u8 = undefined;
+    // The text written for an integer, or an error; null is the integer's own digits.
+    const passes = [_]struct { i128, ?[]const u8 }{
+        .{ 0, null },
+        .{ 1, null },
+        .{ -1, null },
+        .{ 1 << 53, null },
+        .{ -(1 << 53), null },
+        .{ 1 << 54, "18014398509481984" },
+        .{ -(1 << 54), "-18014398509481984" },
+        .{ 1_000_000_000_000_000_000_000, "1e+21" },
+        .{ -1_000_000_000_000_000_000_000, "-1e+21" },
+        .{ 10_000_000_000_000_000_000_000, "1e+22" },
+    };
+    for (passes) |case| {
+        const got = try canonicalIntegerText(&buffer, case[0]);
+        if (case[1]) |expected| try std.testing.expectEqualStrings(expected, got.?) else try std.testing.expectEqual(@as(?[]const u8, null), got);
+    }
     // 2^53 + 1 is not held by f64; 2^60's text names another integer; 10^30 is not held by f64.
     const fails = [_]i128{ (1 << 53) + 1, -(1 << 53) - 1, 1 << 60, -(1 << 60), 1_000_000_000_000_000_000_000_000_000_000, 1_152_921_504_606_847_000 };
-    for (fails) |value| try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(value));
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u64, std.math.maxInt(u64))));
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u64, 1152921504606846976)));
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u64, 1152921504606847000)));
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(i64, std.math.minInt(i64) + 1)));
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u128, std.math.maxInt(u128))));
+    for (fails) |value| try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, value));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, @as(u64, std.math.maxInt(u64))));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, @as(u64, 1152921504606846976)));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, @as(u64, 1152921504606847000)));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, @as(i64, std.math.minInt(i64) + 1)));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, @as(u128, std.math.maxInt(u128))));
     // A comptime integer goes by the same rule, at any size.
-    try checkCanonicalInteger(1 << 54);
-    try checkCanonicalInteger(10_000_000_000_000_000_000_000);
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(1 << 60));
-    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(1 << 200));
+    try std.testing.expectEqualStrings("18014398509481984", (try canonicalIntegerText(&buffer, 1 << 54)).?);
+    try std.testing.expectEqualStrings("1e+22", (try canonicalIntegerText(&buffer, 10_000_000_000_000_000_000_000)).?);
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, 1 << 60));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, 1 << 200));
+    try std.testing.expectError(error.InexactNumber, canonicalIntegerText(&buffer, -(1 << 200)));
 }
 
 test "a wide float is written only when f64 holds it and its text reads back as its own type" {

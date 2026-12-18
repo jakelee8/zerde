@@ -329,6 +329,9 @@ fn itemRead(left: []u64, map: []const bool, key: []bool) void {
 /// `fill(stored, window)` writes the next piece; `stored` is the same in every call, and a window needs `min_window` bytes, which
 /// holds any one token. The state is a word for each open container (at most 128) and the place in `stored`.
 pub fn Render(comptime json_cfg: anytype) type {
+    if (comptime meta.hasField(@TypeOf(json_cfg), "canonical") and json_cfg.canonical) {
+        @compileError("a resumable render cannot write canonical JSON: deterministic CBOR keeps its keys in length-first order, so a canonical render would buffer each map, which a window cannot; read it with cbor.pullReader into json.valueWriter with `.canonical = true`");
+    }
     const Serializer = @TypeOf(json.serializer(@as(*std.Io.Writer, undefined), json_cfg));
     return struct {
         serializer: Serializer,

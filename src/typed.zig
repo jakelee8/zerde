@@ -71,6 +71,11 @@ pub fn RawOf(comptime format: RawFormat) type {
 /// Whether `T` is a `SortedMap`; see `sorted.zig`.
 pub const isSortedMap = sorted.isSortedMap;
 
+/// How a serializer writes a `SortedMap`, which is stored in length-first order. `.stored`: as stored, which is the map's order in
+/// the format. `.refused`: not at all, because the format's order is another one and sorting needs memory. `.indexed`: in the format's
+/// order, through an index the serializer makes (`sortedOrder`) and frees (`freeSortedOrder`). A serializer says it by a decl `sorted_maps`.
+pub const SortedMaps = enum { stored, refused, indexed };
+
 /// Whether `T` is a `Raw` of some format.
 pub fn isRaw(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "zerde_raw_format");
@@ -548,9 +553,15 @@ fn serializeValue(
             }
             if (comptime isSortedMap(T)) {
                 if (!@hasDecl(SerializerType, "beginMapEntry")) @compileError("format " ++ @typeName(SerializerType) ++ " cannot write a sorted map: " ++ @typeName(T));
+                const sorted_maps: SortedMaps = if (@hasDecl(SerializerType, "sorted_maps")) SerializerType.sorted_maps else .stored;
+                if (comptime sorted_maps == .refused) {
+                    @compileError("a SortedMap is stored in length-first order and a canonical write streams, so it cannot sort " ++ @typeName(T) ++ ": write it with json.serializeCanonical");
+                }
                 var local: Level = .{};
                 const level = try enterLevel(rc, &local);
                 defer leaveLevel(rc);
+                const order: []usize = if (comptime sorted_maps == .indexed) try serializer.sortedOrder(value.entries) else &.{};
+                defer if (comptime sorted_maps == .indexed) serializer.freeSortedOrder(order);
                 // The entries are written as they are, in order, and refused if they are not: what goes out is in key order.
                 if (!level.entered) {
                     try reserveRoom(rc, atomic_room);
@@ -561,9 +572,11 @@ fn serializeValue(
                 // part it is in, 0 for the start, 1 the key, 2 after the key, 3 the value, and `index` the entries done.
                 var index: usize = level.index;
                 while (index < value.entries.len) : (index += 1) {
-                    const entry = value.entries[index];
+                    const entry = value.entries[if (comptime sorted_maps == .indexed) order[index] else index];
                     if (level.phase == 0) {
-                        if (index > 0) try sorted.checkNext(value.entries[index - 1].key, entry.key);
+                        if (comptime sorted_maps == .stored) {
+                            if (index > 0) try sorted.checkNext(value.entries[index - 1].key, entry.key);
+                        }
                         try reserveRoom(rc, atomic_room);
                         try serializer.beginMapEntry();
                         level.phase = 1;
@@ -633,7 +646,8 @@ fn serializeValue(
             const field_order = comptime structFieldOrder(T, Format, info, cfg, order_policy);
             var extras = if (comptime extras_name != null) try serializer.beginExtras(extras_bytes) else {};
             // In key order the extras are merged among the declared members; otherwise they follow them.
-            const merge_extras = comptime extras_name != null and meta.effectiveFieldOrder(T, cfg, order_policy) == .encoded_key;
+            const extras_order = comptime meta.effectiveFieldOrder(T, cfg, order_policy);
+            const merge_extras = comptime extras_name != null and (extras_order == .encoded_key or extras_order == .utf16);
             // The fields written so far, counted over the unrolled loops, which is where a resumed write skips to.
             var written: u32 = 0;
             inline for (0..pass_count) |pass| {
@@ -654,7 +668,12 @@ fn serializeValue(
                             if (!resumable or mine >= level.index) {
                                 if (level.phase == 0) {
                                     if (comptime merge_extras) {
-                                        try serializer.emitExtrasBefore(&extras, comptime Format.encodeKey(meta.effectiveFieldKey(T, field_name, cfg)));
+                                        const key = comptime meta.effectiveFieldKey(T, field_name, cfg);
+                                        if (comptime extras_order == .utf16) {
+                                            try serializer.emitExtrasBeforeName(&extras, comptime key.text);
+                                        } else {
+                                            try serializer.emitExtrasBefore(&extras, comptime Format.encodeKey(key));
+                                        }
                                     }
                                     try reserveRoom(rc, keyRoom(comptime meta.effectiveFieldKey(T, field_name, cfg)));
                                     level.flag = switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {

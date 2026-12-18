@@ -274,6 +274,8 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/untagged_target_isize.zig", "so the variant of a number would depend on the target: untagged_target_isize.Bad" },
         .{ "tests/compile_fail/untagged_target_c_long.zig", "so the variant of a number would depend on the target: untagged_target_c_long.Bad" },
         .{ "tests/compile_fail/untagged_target_enum.zig", "so the variant of a number would depend on the target: untagged_target_enum.Bad" },
+        .{ "tests/compile_fail/canonical_sorted_map.zig", "so it cannot sort sorted.SortedMap(u8): write it with json.serializeCanonical" },
+        .{ "tests/compile_fail/canonical_render.zig", "so a canonical render would buffer each map, which a window cannot; read it with cbor.pullReader into json.valueWriter with `.canonical = true`" },
         .{ "tests/compile_fail/stream_check_untagged_depth.zig", "and this one's struct holds some: stream_check_untagged_depth.Inner" },
     }) |case| {
         const compile_fail = b.addTest(.{
