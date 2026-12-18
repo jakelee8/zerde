@@ -720,3 +720,39 @@ test "a resumable canonical write streams in windows, with its Raw item checked"
     var inexact = Writer.init();
     try std.testing.expectError(error.InexactNumber, inexact.fill(.{ .raw = .{ .bytes = "1" }, .n = (1 << 53) + 1, .a = 7 }, &window));
 }
+
+test "an integer type wider than 128 bits goes by the same rule" {
+    try expectRoundTrip(u256, 5, "5");
+    try expectRoundTrip(u256, 1 << 54, "18014398509481984");
+    try expectRoundTrip(i256, -(1 << 54), "-18014398509481984");
+    try std.testing.expectError(error.InexactNumber, streamed(@as(u256, 1 << 60)));
+    try std.testing.expectError(error.InexactNumber, streamed(@as(u256, 1) << 200));
+    try std.testing.expectError(error.InexactNumber, streamed(-(@as(i256, 1) << 200)));
+}
+
+test "a Raw item and extras above 16 MiB are canonicalized by serializeCanonical" {
+    const size = 17 * 1024 * 1024;
+    const text = try allocator.alloc(u8, size);
+    defer allocator.free(text);
+    @memset(text, 'a');
+    text[0] = '"';
+    text[size - 1] = '"';
+    const Holder = struct { raw: json.Raw };
+    const written = try buffered(Holder{ .raw = .{ .bytes = text } });
+    defer allocator.free(written);
+    try std.testing.expectEqual(@as(usize, size + 8), written.len);
+}
+
+const FloatHook = struct {
+    pub fn zerdeEncode(_: FloatHook, encoder: anytype) anyerror!void {
+        try encoder.beginArray(3);
+        try encoder.writeFloat(-0.0);
+        try encoder.writeFloat(1e21);
+        try encoder.writeFloat(0.5);
+        try encoder.endArray();
+    }
+};
+
+test "an encode hook writes floats by the canonical rule" {
+    try expectStreamed("[0,1e+21,0.5]", FloatHook{});
+}

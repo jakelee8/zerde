@@ -252,7 +252,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             if (bytes.len == 0) return .{ .bytes = bytes, .pos = 0 };
             var text = bytes;
             if (comptime buffered) {
-                const owned = try canonicalize(self.allocator, bytes);
+                const owned = try canonicalizeItem(self.allocator, bytes);
                 errdefer self.allocator.free(owned);
                 try self.scratch.append(self.allocator, owned);
                 text = owned;
@@ -349,7 +349,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         /// be canonical (`error.NonCanonicalJson`); `serializeCanonical` canonicalizes it.
         pub fn emitRaw(self: *Self, value: []const u8) !void {
             if (comptime buffered) {
-                const text = try canonicalize(self.allocator, value);
+                const text = try canonicalizeItem(self.allocator, value);
                 defer self.allocator.free(text);
                 try self.writer.writeAll(text);
                 return;
@@ -1485,7 +1485,7 @@ pub const ValueWriter = struct {
     /// canonical form first (`canonicalize`), so a `Raw` read from any JSON comes out as RFC 8785 text.
     pub fn writeRaw(self: *ValueWriter, text: []const u8) !void {
         if (self.canonical) {
-            const canonical_text = try canonicalize(self.allocator, text);
+            const canonical_text = try canonicalizeItem(self.allocator, text);
             defer self.allocator.free(canonical_text);
             try self.beforeValue();
             try self.room(canonical_text.len + 1);
@@ -1666,6 +1666,11 @@ pub fn serializeCanonical(
     serializer_state.allocator = allocator;
     defer serializer_state.deinit();
     try typed.serializeInto(&serializer_state, value, serde_cfg, @This(), cfg);
+}
+
+/// The canonical form of an item a write holds, which has no input limit of its own: the write put no bound on the item either.
+fn canonicalizeItem(allocator: Allocator, bytes: []const u8) ![]u8 {
+    return canonicalizeWith(allocator, bytes, .{ .max_input_bytes = std.math.maxInt(usize) });
 }
 
 /// The canonical form (RFC 8785) of one JSON text. The caller owns the result. A number is kept exactly or refused: its canonical
@@ -1936,6 +1941,11 @@ fn canonicalIntegerText(buffer: *[float_text_max]u8, value: anytype) error{Inexa
     if (comptime T == comptime_int) {
         if (value > std.math.maxInt(u128) or value < std.math.minInt(i128)) return error.InexactNumber;
         return canonicalIntegerText(buffer, if (value < 0) @as(i128, value) else @as(u128, value));
+    }
+    if (comptime @typeInfo(T).int.bits > 128) {
+        // Beyond 128 bits the value must fit `u128` or `i128` to pass, as a comptime integer does.
+        if (value < 0) return canonicalIntegerText(buffer, std.math.cast(i128, value) orelse return error.InexactNumber);
+        return canonicalIntegerText(buffer, std.math.cast(u128, value) orelse return error.InexactNumber);
     }
     const signed = @typeInfo(T).int.signedness == .signed;
     const negative = signed and value < 0;
