@@ -29,6 +29,33 @@ The current large case produces a JSON document of about `107.58 MiB`.
 
 Runs before `8a3a0a9` used the older simpler payload, so they are not directly comparable to the newer mixed-payload runs.
 
+## 2026-12-18 - 922b586
+
+Changes since previous run: the JSON writer has a canonical mode (RFC 8785, `WriteConfig.canonical`), and `json.verifyCanonical` checks canonical text without an allocator. Two rows are new: `write zerde canonical` (a typed write with `.canonical = true`, which streams, with no allocator) and `verify zerde canonical` (`verifyCanonical` over that write's output). Both use the existing payload; the payload's own integers and floats pass the exactness rule, and a check before timing verifies the written text and reads it back into the value. The plain write and parse paths are unchanged by construction (the serializer's mode is a comptime parameter, so a plain write has no new branch).
+
+Base is `fb30095`; tip is `922b586`, which adds the rows (its parent `4c33423` holds the writer). Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Command: `taskset -c 15 zerde-bench json` on a `zig build install -Doptimize=ReleaseFast` binary, one run of each, base then tip, load average 2.3 on 24 cores with core 15 idle before each run. One run each, so read a difference of a few percent as noise; the plain rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | MiB/s (tip) |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 4,133 | 4,183 | 887 |
+| small | write zerde | 2,684 | 2,714 | 1,366 |
+| small | write zerde canonical | n/a | 2,810 | 1,456 |
+| small | verify zerde canonical | n/a | 4,317 | 948 |
+| medium | parse zerde | 1,215,138 | 1,252,423 | 868 |
+| medium | write zerde | 703,162 | 710,539 | 1,529 |
+| medium | write zerde canonical | n/a | 691,843 | 1,657 |
+| medium | verify zerde canonical | n/a | 1,044,144 | 1,098 |
+| large | parse zerde | 123,408,805 | 125,225,211 | 859 |
+| large | write zerde | 69,337,624 | 69,818,670 | 1,541 |
+| large | write zerde canonical | n/a | 68,328,306 | 1,658 |
+| large | verify zerde canonical | n/a | 101,853,937 | 1,112 |
+
+Notes:
+
+- The canonical text of the payload is `118,794,235` bytes in the large case, the size `std.json` writes (the plain zerde text is `112,803,589`): the `f32` fields are written as their shortest `f64` text (`0.10000000149011612`), which is what makes a canonical read into an `f32` exact. The MiB/s of the canonical rows count their own output.
+- A canonical write costs what the plain write costs per iteration (0.97 to 1.04 of it in the three scenarios): the fields are sorted at compile time and the integers of this payload are below 2^53, so the number rule is one compare and the existing print.
+- `verifyCanonical` reads about 1.1 GiB/s, about 1.3 times the speed of a typed parse (`parse zerde`), and keeps no allocation. It reads each byte once, and compares each key with the one before it.
+
 ## 2026-11-26 - f785b34
 
 Changes since previous run: diagnostics carry a detail (expected and found kind, bounds, range, field names), and in a diagnostic parse the field path is recorded as an error unwinds instead of pushed and popped around every field and element. The `parse zerde diag` row (`parseSliceWithDiagnostics`, borrowed strings) first appears in this log here; the base `2d9901b` already times it, so both sides have the row.

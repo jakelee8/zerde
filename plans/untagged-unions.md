@@ -73,7 +73,9 @@ A union has at most one variant of kind `integer` and one of kind `float` (two o
   `2.0`, `-0` is `-0.0`, `100000000000000000000` is `100000000000000000000.0`; `1e+21`, `1.5`, `5e-324` are unchanged. It reads
   back as a float token with the same value, `-0.0` included. The serializer method `emitFloatAsFloat` does it, with a body of
   its own (`emitFloat` is not changed). Only the float payload of an untagged union uses it: a plain `f64` field, an element of
-  `[]const f64` and every existing output stay as they are. serde_json, msgspec and Python mark an integral float such as `2.0`
+  `[]const f64` and every existing output stay as they are. A canonical write (`json.WriteConfig.canonical`, RFC 8785) is the
+  exception: JCS cannot keep `2` and `2.0` apart, so `emitFloatAsFloat` writes what `emitFloat` writes, with no `.0`, and a
+  union with an integer and a float variant reads that `2` as the integer variant. serde_json, msgspec and Python mark an integral float such as `2.0`
   the same way; JavaScript and zerde's `floatText` write `2`.
 - JSON, then CBOR, then JSON through typed untagged unions keeps the kind, and a second pass gives the bytes of the first.
 - Paths that know no types write the float of a CBOR item as JSON in the ECMAScript form and so lose the float kind:
