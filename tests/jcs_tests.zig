@@ -730,7 +730,7 @@ test "an integer type wider than 128 bits goes by the same rule" {
     try std.testing.expectError(error.InexactNumber, streamed(-(@as(i256, 1) << 200)));
 }
 
-test "a Raw item and extras above 16 MiB are canonicalized by serializeCanonical" {
+test "a Raw item and an extras object above 16 MiB are canonicalized by serializeCanonical" {
     const size = 17 * 1024 * 1024;
     const text = try allocator.alloc(u8, size);
     defer allocator.free(text);
@@ -741,6 +741,16 @@ test "a Raw item and extras above 16 MiB are canonicalized by serializeCanonical
     const written = try buffered(Holder{ .raw = .{ .bytes = text } });
     defer allocator.free(written);
     try std.testing.expectEqual(@as(usize, size + 8), written.len);
+
+    // The extras object goes through the same path.
+    const extras_text = try allocator.alloc(u8, size + 6);
+    defer allocator.free(extras_text);
+    @memcpy(extras_text[0..5], "{\"x\":");
+    @memcpy(extras_text[5 .. 5 + size], text);
+    extras_text[5 + size] = '}';
+    const with_extras = try buffered(WithExtras{ .b = 1, .d = 2, .rest = .{ .bytes = extras_text } });
+    defer allocator.free(with_extras);
+    try std.testing.expectEqual(@as(usize, size + 18), with_extras.len);
 }
 
 const FloatHook = struct {

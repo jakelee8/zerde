@@ -1142,7 +1142,7 @@ pub fn PullReader(comptime Config: type) type {
 ///
 /// In a canonical write (`WriteConfig.canonical`) numbers follow the exactness rule (`error.InexactNumber`), `writeRaw` takes only
 /// canonical text (`error.NonCanonicalJson`), and the keys of a map must come in strictly rising UTF-16 order (`error.NonCanonicalJson`;
-/// a repeated key is `error.DuplicateField`). The encoder keeps the key before the one being written, at most `key_capacity` bytes
+/// a repeated key is `error.DuplicateField`). The encoder keeps the key before the one being written; the keys of the open maps share `key_capacity` bytes
 /// (`error.KeyTooLong`). In a `serializeCanonical` write the encoder writes through a canonical `ValueWriter` instead, so keys may come
 /// in any order and are sorted when the map closes.
 pub const Encoder = struct {
