@@ -207,7 +207,7 @@ pub fn structFieldOrder(
                 Format.encodeKey(key)
             else
                 @compileError(@typeName(Format) ++ " does not define the encoded form of a key, so it cannot use field_order .encoded_key"),
-            .length_first, .bytewise => switch (key) {
+            .length_first, .bytewise, .utf16 => switch (key) {
                 .text => |name| name,
                 .integer => @compileError(@typeName(T) ++ "." ++ info.field_names[index] ++ " has an integer key; use field_order .encoded_key or .declaration"),
             },
@@ -232,6 +232,7 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
         .declaration => false,
         .length_first => if (a.len != b.len) a.len < b.len else std.mem.lessThan(u8, a, b),
         .bytewise, .encoded_key => std.mem.lessThan(u8, a, b),
+        .utf16 => meta.utf16Order(a, b) == .lt,
     };
 }
 

@@ -31,7 +31,8 @@ RFC 8785 models every number as an `f64` and writes the ECMAScript text of that 
 What "exactly the value" means depends on what the value is:
 
 - **A float value** (`f16`, `f32`, `f64`) is a binary value. It widens to `f64` with no change. Its canonical text is the shortest text that reads back to that `f64`. So every finite float of these types is written. An `f32` `0.1` is written `0.10000000149011612`. Read into an `f32`, that text gives back the original `f32`: the text is within half an `f64` unit of that `f32`, and the nearest `f32` midpoint is about $2^{29}$ times farther away.
-- **An `f80`, `f128` or `comptime_float`** is written when `f64` holds it exactly, by the rule for a float value. Otherwise it is `error.InexactNumber`.
+- **An `f80` or `f128`** is written only when `f64` holds it exactly and its canonical text, parsed back as its own type, gives the same value. The reader parses the text into the field's own type, not through `f64` (`parseFiniteFloat(f128, "0.1")` is not the `f128` that holds `f64` 0.1), so an `f128` that holds `f64` 0.1 is `error.InexactNumber`, one that holds $2^{60}$ is too, because its text `1152921504606847000` is another value in that type, and one that holds 0.5 or $2^{50}$ is written and read back unchanged.
+- **A `comptime_float`** is written when `f64` holds it exactly, by the rule for a float value, because the reader reads it through `f64`. Otherwise it is `error.InexactNumber`.
 - **An integer value** (any integer type, `comptime_int`, `Value.integer`) is a decimal integer. It is written only when both hold:
   1. `f64` holds it exactly, so that an `f64` reader gets the integer (RFC 8785 §3.1: number data MUST be expressible as a double);
   2. the decimal value of its canonical text equals the integer, so that an integer reader gets it. zerde reads JSON number text into an integer exactly (`number_text.integerFromDecimal`).

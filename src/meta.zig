@@ -30,7 +30,32 @@ pub const FieldOrder = enum {
     /// Bytewise order of each key's encoded form, which is RFC 8949 §4.2.1 for any mix of text and
     /// integer keys. Needs a format that defines `encodeKey`; CBOR does.
     encoded_key,
+    /// Order of the wire names by UTF-16 code unit (`utf16Order`), which is RFC 8785 (JSON
+    /// Canonicalization Scheme) for any text. Text keys only. A canonical JSON write uses it.
+    utf16,
 };
+
+/// How two UTF-8 keys order by their UTF-16 code units, as RFC 8785 §3.2.3 sorts the keys of an object, for valid UTF-8.
+///
+/// UTF-8 byte order is code point order, which is UTF-16 order except in one case: a code point from U+10000 up
+/// (lead byte `0xF0` to `0xF4`, a surrogate pair in UTF-16) sorts before one from U+E000 to U+FFFF (lead byte `0xEE` or
+/// `0xEF`), because a surrogate is below U+E000. So the comparison is bytewise, with a lead byte `0xF0` to `0xF4` ranked
+/// between `0xED` and `0xEE`. Where the first byte that differs is not a lead byte, both characters have the same lead
+/// byte and the same block, and the two orders agree. A key that is a prefix of the other sorts first.
+pub fn utf16Order(a: []const u8, b: []const u8) std.math.Order {
+    const common = @min(a.len, b.len);
+    var at: usize = 0;
+    while (at < common) : (at += 1) {
+        if (a[at] != b[at]) return std.math.order(utf16Rank(a[at]), utf16Rank(b[at]));
+    }
+    return std.math.order(a.len, b.len);
+}
+
+/// The place of a byte of UTF-8 in `utf16Order`: its value, with `0xF0` to `0xF4` between `0xED` and `0xEE`.
+pub fn utf16Rank(byte: u8) u16 {
+    if (byte >= 0xF0 and byte <= 0xF4) return @as(u16, 0xED * 16 + 1) + (byte - 0xF0);
+    return @as(u16, byte) * 16;
+}
 
 /// A struct field's wire key: its name, or an integer for a format whose maps allow integer keys.
 pub const FieldKey = union(enum) {
@@ -483,4 +508,42 @@ test "case conversion" {
     try std.testing.expectEqualStrings("FirstName", applyCase("first_name", .PascalCase));
     try std.testing.expectEqualStrings("http_server", applyCase("HTTPServer", .snake_case));
     try std.testing.expectEqualStrings("http-server", applyCase("HTTPServer", .kebab_case));
+}
+
+fn utf16Units(allocator: std.mem.Allocator, text: []const u8) ![]u16 {
+    return std.unicode.utf8ToUtf16LeAlloc(allocator, text);
+}
+
+fn referenceOrder(allocator: std.mem.Allocator, a: []const u8, b: []const u8) !std.math.Order {
+    const x = try utf16Units(allocator, a);
+    defer allocator.free(x);
+    const y = try utf16Units(allocator, b);
+    defer allocator.free(y);
+    return std.mem.order(u16, x, y);
+}
+
+test "utf16Order agrees with a comparison of UTF-16 code units" {
+    const allocator = std.testing.allocator;
+    // One code point from each region: ASCII, two-byte, the BMP below and above the surrogates, and supplementary.
+    const points = [_]u21{ 0, 'a', 'b', 0x7f, 0x80, 0xf6, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xfb33, 0xfffd, 0xffff, 0x10000, 0x1f600, 0x10ffff };
+    var texts: std.ArrayList([]u8) = .empty;
+    defer {
+        for (texts.items) |text| allocator.free(text);
+        texts.deinit(allocator);
+    }
+    for (points) |first| {
+        var buffer: [8]u8 = undefined;
+        const one = try allocator.dupe(u8, buffer[0..try std.unicode.utf8Encode(first, &buffer)]);
+        try texts.append(allocator, one);
+        for (points) |second| {
+            const length: usize = try std.unicode.utf8Encode(first, &buffer);
+            const more: usize = try std.unicode.utf8Encode(second, buffer[length..]);
+            try texts.append(allocator, try allocator.dupe(u8, buffer[0 .. length + more]));
+        }
+    }
+    for (texts.items) |a| {
+        for (texts.items) |b| {
+            try std.testing.expectEqual(try referenceOrder(allocator, a, b), utf16Order(a, b));
+        }
+    }
 }

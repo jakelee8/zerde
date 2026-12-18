@@ -1595,6 +1595,157 @@ pub fn floatTextPointed(buffer: *[float_text_pointed_max]u8, value: anytype) []c
     return buffer[0 .. text.len + 2];
 }
 
+/// The canonical (RFC 8785 §3.2.2.3) text of a finite `f64`: `floatText`, except that a zero is `0` whichever its sign, as ECMAScript
+/// writes it. A canonical write and `verifyCanonical` take every number's text from here.
+pub fn canonicalNumberText(buffer: *[float_text_max]u8, value: f64) []const u8 {
+    if (value == 0) {
+        buffer[0] = '0';
+        return buffer[0..1];
+    }
+    return floatText(buffer, value);
+}
+
+/// The canonical text of a float of any type, which must be finite. An `f16` and an `f32` widen to `f64` with no change. A
+/// `comptime_float` must be held by `f64`. An `f80` or an `f128` must be held by `f64` and its text, read as its own type, must give
+/// the value back; else it is `error.InexactNumber`.
+fn canonicalFloatText(buffer: *[float_text_max]u8, value: anytype) error{ NonFiniteFloat, InexactNumber }![]const u8 {
+    const T = @TypeOf(value);
+    if (comptime T != comptime_float) {
+        if (!std.math.isFinite(value)) return error.NonFiniteFloat;
+    }
+    const wide: f64 = @floatCast(value);
+    if (comptime T == comptime_float or @bitSizeOf(T) > 64) {
+        if (@as(T, wide) != value) return error.InexactNumber;
+    }
+    const text = canonicalNumberText(buffer, wide);
+    // A reader takes an `f80` or an `f128` from the text itself, not through `f64`, so the text must give this value back as that type.
+    if (comptime T != comptime_float and @bitSizeOf(T) > 64) {
+        const back = std.fmt.parseFloat(T, text) catch return error.InexactNumber;
+        if (back != value) return error.InexactNumber;
+    }
+    return text;
+}
+
+/// The integer rule of a canonical write: an integer is written only when an `f64` holds it exactly (RFC 8785 §3.1) and its
+/// canonical text, read back as an integer, is the same integer. Up to 2^53 in magnitude both hold with no work, and the text is
+/// the integer's own digits. Above it, the integer goes to `f64` and back, and its digits are compared by decimal value with the
+/// canonical text of that `f64`: 2^54 and 10^21 pass, 2^60 (its text names another integer) and 10^30 (`f64` does not hold it) do
+/// not. `error.InexactNumber` says it fails.
+fn checkCanonicalInteger(value: anytype) error{InexactNumber}!void {
+    if (comptime @TypeOf(value) == comptime_int) {
+        if (!comptime canonicalInteger(value)) return error.InexactNumber;
+    } else if (!canonicalInteger(value)) return error.InexactNumber;
+}
+
+fn canonicalInteger(value: anytype) bool {
+    const T = @TypeOf(value);
+    const Magnitude = if (T == comptime_int) comptime_int else u128;
+    if (T == comptime_int) @setEvalBranchQuota(1_000_000);
+    const magnitude: Magnitude = if (T == comptime_int)
+        (if (value < 0) -value else value)
+    else if (@typeInfo(T).int.signedness == .signed)
+        @abs(value)
+    else
+        value;
+    if (magnitude <= 1 << 53) return true;
+    // A comptime integer beyond what `f64` can hold at all is not exact.
+    if (T == comptime_int and magnitude >= 1 << 1024) return false;
+    const rounded: f64 = @floatFromInt(magnitude);
+    if (T == comptime_int) {
+        if (@as(comptime_int, @intFromFloat(rounded)) != magnitude) return false;
+    } else if (rounded >= 0x1p128 or @as(u128, @intFromFloat(rounded)) != magnitude) return false;
+    var digits: [320]u8 = undefined;
+    const written = std.fmt.bufPrint(&digits, "{d}", .{magnitude}) catch unreachable;
+    var text_buffer: [float_text_max]u8 = undefined;
+    return number_text.sameDecimalValue(canonicalNumberText(&text_buffer, rounded), written);
+}
+
+/// Checks that `bytes` is one JSON text in canonical form (RFC 8785): exactly the bytes that a canonical write puts out. It
+/// allocates nothing and keeps a stack of 128 containers, so a host with no heap can run it; its time is one pass over the text.
+///
+/// The text has no whitespace; its strings are valid UTF-8 with only the escapes the writer uses; its numbers are the canonical
+/// text of their `f64` (`canonicalNumberText`); the keys of each object are in strictly rising `meta.utf16Order`. Text that
+/// is not JSON gets the reader's errors (`error.UnexpectedToken`, `error.InvalidNumber`, `error.InvalidUtf8`,
+/// `error.JsonNestingTooDeep` and the others). JSON that is not canonical is `error.NonCanonicalJson`, a repeated key is
+/// `error.DuplicateField`, and a number that is infinite as an `f64` is `error.InexactNumber`.
+pub fn verifyCanonical(bytes: []const u8) !void {
+    const Level = struct { object: bool, first: bool, key: []const u8 };
+    var parser: Parser = .{ .input = bytes };
+    var stack: [128]Level = undefined;
+    var depth: usize = 0;
+    value: while (true) {
+        const c = parser.peek() orelse return error.UnexpectedEndOfInput;
+        switch (c) {
+            '"' => try parser.skipStringCanonical(),
+            '{', '[' => {
+                _ = parser.consume();
+                const object = c == '{';
+                if (depth == stack.len) return error.JsonNestingTooDeep;
+                if (parser.peek() != (if (object) @as(u8, '}') else ']')) {
+                    stack[depth] = .{ .object = object, .first = true, .key = &.{} };
+                    depth += 1;
+                    if (object) try parser.canonicalMember(&stack[depth - 1]);
+                    continue :value;
+                }
+                _ = parser.consume();
+            },
+            't' => try parser.consumeLiteral("true"),
+            'f' => try parser.consumeLiteral("false"),
+            'n' => try parser.consumeLiteral("null"),
+            '-', '0'...'9' => try parser.skipNumberCanonical(),
+            ' ', '\t', '\n', '\r' => return error.NonCanonicalJson,
+            else => return error.UnexpectedToken,
+        }
+        // The value is complete: the containers it ends close, and a comma starts the next member of the one left.
+        while (true) {
+            if (depth == 0) {
+                const rest = parser.peek() orelse return;
+                return if (isJsonSpace(rest)) error.NonCanonicalJson else error.TrailingCharacters;
+            }
+            const frame = &stack[depth - 1];
+            const next = parser.consume() orelse return error.UnexpectedEndOfInput;
+            if (next == ',') {
+                if (frame.object) try parser.canonicalMember(frame);
+                continue :value;
+            }
+            if (next != (if (frame.object) @as(u8, '}') else ']')) return if (isJsonSpace(next)) error.NonCanonicalJson else error.UnexpectedToken;
+            depth -= 1;
+        }
+    }
+}
+
+/// `verifyCanonical` as a bool.
+pub fn isCanonical(bytes: []const u8) bool {
+    verifyCanonical(bytes) catch return false;
+    return true;
+}
+
+fn isJsonSpace(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+/// How two string literals (quotes included) order by the UTF-16 code units of their decoded text (`meta.utf16Order`).
+fn utf16KeyOrder(a: []const u8, b: []const u8) std.math.Order {
+    if (std.mem.indexOfScalar(u8, a, '\\') == null and std.mem.indexOfScalar(u8, b, '\\') == null) return meta.utf16Order(a[1 .. a.len - 1], b[1 .. b.len - 1]);
+    var x: KeyBytes = .{ .raw = a };
+    var y: KeyBytes = .{ .raw = b };
+    while (true) {
+        const p = x.next() orelse return if (y.next() == null) .eq else .lt;
+        const q = y.next() orelse return .gt;
+        if (p != q) return std.math.order(meta.utf16Rank(p), meta.utf16Rank(q));
+    }
+}
+
+/// How the string literal `raw` (quotes included) orders against the text `name`, by UTF-16 code units.
+fn utf16KeyOrderName(raw: []const u8, name: []const u8) std.math.Order {
+    var x: KeyBytes = .{ .raw = raw };
+    for (name) |byte| {
+        const p = x.next() orelse return .lt;
+        if (p != byte) return std.math.order(meta.utf16Rank(p), meta.utf16Rank(byte));
+    }
+    return if (x.next() == null) .eq else .gt;
+}
+
 /// The integer of a JSON number's text, for an integer field: an integer token is parsed as it is, and a token with a
 /// fraction or an exponent is a whole number when its exact decimal value is one (`2.0`, `1e2`, `12300e-2`), decided on
 /// the digits and never on a binary value (`number_text.zig`). `text` is a number `parseNumberSlice` accepted.
@@ -2342,6 +2493,70 @@ const Parser = struct {
         }
     }
 
+    /// Steps over a string literal that must be in canonical form: `skipStringChecked`, and only the escapes that the writer uses
+    /// (`\"`, `\\`, `\b \f \n \r \t`, and `\u00xx` in lowercase for the other bytes below 0x20), else `error.NonCanonicalJson`.
+    fn skipStringCanonical(self: *Parser) !void {
+        const open = self.consume() orelse return error.UnexpectedEndOfInput;
+        if (open != '"') return if (isJsonSpace(open)) error.NonCanonicalJson else error.UnexpectedToken;
+        const start = self.index;
+        var high = false;
+        while (true) {
+            self.scanString(&high);
+            switch (self.consume() orelse return error.UnexpectedEndOfInput) {
+                '"' => {
+                    if (high and !bulk.validUtf8(self.input[start .. self.index - 1])) return error.InvalidUtf8;
+                    return;
+                },
+                '\\' => switch (self.consume() orelse return error.UnexpectedEndOfInput) {
+                    '"', '\\', 'b', 'f', 'n', 'r', 't' => {},
+                    '/' => return error.NonCanonicalJson,
+                    'u' => {
+                        const digits = self.index;
+                        const code = try self.unicodeEscape();
+                        if (self.index != digits + 4 or code >= 0x20) return error.NonCanonicalJson;
+                        switch (code) {
+                            0x08, 0x09, 0x0a, 0x0c, 0x0d => return error.NonCanonicalJson,
+                            else => {},
+                        }
+                        for (self.input[digits..self.index]) |digit| if (digit >= 'A' and digit <= 'F') return error.NonCanonicalJson;
+                    },
+                    else => return error.InvalidStringEscape,
+                },
+                0...31 => return error.InvalidStringCharacter,
+                else => {},
+            }
+        }
+    }
+
+    /// A number that must be in canonical form: the text of its `f64` (`canonicalNumberText`). An integer of at most 15 digits
+    /// below 10^15 < 2^53 is its own text, so it needs no conversion, except `-0`.
+    fn skipNumberCanonical(self: *Parser) !void {
+        const parsed = try self.parseNumberSlice();
+        const text = parsed.slice;
+        if (!parsed.is_float and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return;
+        const value = std.fmt.parseFloat(f64, text) catch return error.InvalidNumber;
+        if (!std.math.isFinite(value)) return error.InexactNumber;
+        var buffer: [float_text_max]u8 = undefined;
+        if (!std.mem.eql(u8, text, canonicalNumberText(&buffer, value))) return error.NonCanonicalJson;
+    }
+
+    /// The next member of an object being verified as canonical: its key, in `frame.key`, must come after the key before it, and
+    /// its colon. Whitespace is not canonical.
+    fn canonicalMember(self: *Parser, frame: anytype) !void {
+        const start = self.index;
+        try self.skipStringCanonical();
+        const key = self.input[start..self.index];
+        if (!frame.first) switch (utf16KeyOrder(frame.key, key)) {
+            .lt => {},
+            .eq => return error.DuplicateField,
+            .gt => return error.NonCanonicalJson,
+        };
+        frame.first = false;
+        frame.key = key;
+        const colon = self.consume() orelse return error.UnexpectedEndOfInput;
+        if (colon != ':') return if (isJsonSpace(colon)) error.NonCanonicalJson else error.UnexpectedToken;
+    }
+
     /// Steps over a string literal and checks it: UTF-8, no control character, valid escapes.
     fn skipStringChecked(self: *Parser) Error!void {
         if (self.consume() != '"') return error.UnexpectedToken;
@@ -2641,4 +2856,46 @@ test "the value writer measures a text for its container bound only when it has 
     try capped.endMap();
     try std.testing.expectEqual(@as(usize, 4), escape_scans);
     try std.testing.expectEqualStrings(unbounded, out.written());
+}
+
+test "the integer rule writes an integer only when f64 holds it and its text names it" {
+    const passes = [_]i128{ 0, 1, -1, 1 << 53, -(1 << 53), 1 << 54, -(1 << 54), 1_000_000_000_000_000_000_000, 10_000_000_000_000_000_000_000 };
+    for (passes) |value| try checkCanonicalInteger(value);
+    try checkCanonicalInteger(@as(u64, 1 << 53));
+    // 2^53 + 1 is not held by f64; 2^60's text names another integer; 10^30 is not held by f64.
+    const fails = [_]i128{ (1 << 53) + 1, -(1 << 53) - 1, 1 << 60, -(1 << 60), 1_000_000_000_000_000_000_000_000_000_000, 1_152_921_504_606_847_000 };
+    for (fails) |value| try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(value));
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u64, std.math.maxInt(u64))));
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u64, 1152921504606846976)));
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u64, 1152921504606847000)));
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(i64, std.math.minInt(i64) + 1)));
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(@as(u128, std.math.maxInt(u128))));
+    // A comptime integer goes by the same rule, at any size.
+    try checkCanonicalInteger(1 << 54);
+    try checkCanonicalInteger(10_000_000_000_000_000_000_000);
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(1 << 60));
+    try std.testing.expectError(error.InexactNumber, checkCanonicalInteger(1 << 200));
+}
+
+test "a wide float is written only when f64 holds it and its text reads back as its own type" {
+    var buffer: [float_text_max]u8 = undefined;
+    inline for (.{ f80, f128 }) |T| {
+        // A value that holds f64 0.1 is not the value `0.1` reads as in this type.
+        const tenth: T = @as(f64, 0.1);
+        try std.testing.expectError(error.InexactNumber, canonicalFloatText(&buffer, tenth));
+        // 1/3 in this type is not held by f64.
+        const third: T = @as(T, 1) / 3;
+        try std.testing.expectError(error.InexactNumber, canonicalFloatText(&buffer, third));
+        for ([_]T{ 0.5, 1125899906842624, -2.5, 0 }) |value| {
+            const text = try canonicalFloatText(&buffer, value);
+            try std.testing.expectEqual(value, try std.fmt.parseFloat(T, text));
+        }
+        // 2^60 is held by f64, but its text `1152921504606847000` is another value in this type.
+        try std.testing.expectError(error.InexactNumber, canonicalFloatText(&buffer, @as(T, 1152921504606846976)));
+        try std.testing.expectError(error.NonFiniteFloat, canonicalFloatText(&buffer, std.math.inf(T)));
+    }
+    try std.testing.expectEqualStrings("1152921504606847000", try canonicalFloatText(&buffer, @as(f64, 1152921504606846976)));
+    // A comptime float is read through f64, so f64 holding it is all it needs; the literal 0.1 is not held by f64.
+    try std.testing.expectEqualStrings("0.5", try canonicalFloatText(&buffer, 0.5));
+    try std.testing.expectError(error.InexactNumber, canonicalFloatText(&buffer, 0.1));
 }
