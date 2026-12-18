@@ -40,6 +40,7 @@ pub fn main(init: std.process.Init) !void {
     var from: ?WireFormat = null;
     var to: ?WireFormat = null;
     var input_path: ?[]const u8 = null;
+    var canonical = false;
 
     var index: usize = 1;
     while (index < args.len) : (index += 1) {
@@ -48,6 +49,11 @@ pub fn main(init: std.process.Init) !void {
             try usage(stdout);
             try stdout.flush();
             return;
+        }
+
+        if (std.mem.eql(u8, arg, "--canonical")) {
+            canonical = true;
+            continue;
         }
 
         if (std.mem.eql(u8, arg, "--from")) {
@@ -104,6 +110,13 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(1);
     }
 
+    if (canonical and to.? != .json) {
+        try stderr.writeAll("--canonical applies to JSON output only\n\n");
+        try usage(stderr);
+        try stderr.flush();
+        std.process.exit(1);
+    }
+
     const input = if (input_path) |path|
         try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_input_bytes))
     else blk: {
@@ -113,7 +126,11 @@ pub fn main(init: std.process.Init) !void {
     };
 
     const value = try parseValue(arena, from.?, input);
-    try writeValue(stdout, to.?, value);
+    if (canonical) {
+        try zerde.value.serializeJsonCanonical(arena, stdout, value);
+    } else {
+        try writeValue(stdout, to.?, value);
+    }
     try stdout.flush();
 }
 
@@ -143,7 +160,7 @@ fn writeValue(writer: *std.Io.Writer, format: WireFormat, value: zerde.Value) !v
 
 fn usage(writer: *std.Io.Writer) !void {
     try writer.writeAll(
-        \\Usage: zerde-transcode --from <format> --to <format> [path]
+        \\Usage: zerde-transcode --from <format> --to <format> [--canonical] [path]
         \\
         \\Self-describing formats:
         \\  json
@@ -153,6 +170,13 @@ fn usage(writer: *std.Io.Writer) !void {
         \\  cbor
         \\  bson
         \\  msgpack
+        \\
+        \\--canonical writes JSON as RFC 8785 (JCS) text and needs --to json. Every number
+        \\keeps its exact value or the write fails with InexactNumber: an integer is written
+        \\only when an f64 holds it exactly and its canonical text names it. The input goes
+        \\through a Value, so an integer token beyond i128 (InvalidNumber) or one that an f64
+        \\does not hold, such as 1152921504606847000 (InexactNumber), is refused, where
+        \\zerde.json.canonicalize accepts any number whose canonical text has its value.
         \\
         \\If [path] is omitted, input is read from stdin and written to stdout.
         \\Binary blobs from BSON or MessagePack become integer arrays when you

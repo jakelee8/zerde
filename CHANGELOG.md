@@ -28,10 +28,16 @@
 - A `Raw` field's `validate` under a wire read (`wire.decode`, `wire.decodeInto`, `wire.Resumable`, `wire.StreamResumable`) needs the new field option `validate_bytes`, the most bytes the validator allocates for one item, and is a compile error without it; use `0` for a validator that allocates nothing. A typed read is unchanged unless it states `validate_bytes`.
 - A struct with a `check` that holds a text or byte string is a compile error under `wire.StreamResumable` itself, and under `streamRegionSizes`: the string stays in the stream and the check read output bytes at its stream offset (or got `error.OffsetOutOfRange`) instead of the text. A `Raw` and a sorted map's key are copied into the output and keep working.
 - `wire.encode` takes the read config of a decode of the same type as a new last comptime parameter, `read_cfg`, and holds its rebuild to that read's limits (`error.LengthOutOfBounds`, `error.TooManyItems`, the format's nesting error). Every list that is not a list of scalars needs a bound for it (a field's `max_len`, or `max_items` in `read_cfg`): a compile error otherwise. `wire.fromWire` takes a new second parameter, `limited`: `null` for what it did, or `wire.Limited(Format, serde_cfg, read_cfg)`.
+- `json.JsonSerializer` takes a second comptime parameter after `Config`: `mode` (`.plain`, `.canonical`, `.canonical_buffered`), as `cbor.CborSerializer` has `deterministic`. `json.serializer` builds the type from the write config.
+- `meta.FieldOrder` has a new value, `.utf16`, so a `switch` over every value of it no longer compiles until it handles it.
 - `reflect.Kind` has a new value, `.@"packed"`, so a `switch` over every value of it no longer compiles until it handles it.
 - `Diagnostic.pushField`, `pushIndex` and `pop` are removed. A path longer than 64 segments now keeps its innermost segments and prints `root[...]` before them.
 
 ### Added
+
+#### Canonical JSON (RFC 8785)
+
+- `json.WriteConfig.canonical`, `json.serializeCanonical`, `json.canonicalize` (`canonicalizeWith` takes the read limits), `json.verifyCanonical`, `json.isCanonical`, `value.serializeJsonCanonical` and the transcoder flag `--canonical` write, make and check JCS text: no whitespace, strings escaped as the RFC says, keys in UTF-16 order (`serde.field_order` `.utf16`, `meta.utf16Order`), numbers as ECMAScript writes them. A number keeps its exact value or is refused with `error.InexactNumber`: an integer is written only when an `f64` holds it exactly and its canonical text names it, and an `f80` or `f128` only when its text reads back as the same value. `verifyCanonical` allocates nothing and keeps a stack of 128 levels. Non-canonical JSON is `error.NonCanonicalJson`, and an encode-hook key longer than 1024 bytes in a canonical write is `error.KeyTooLong`. A streaming canonical write refuses a `SortedMap` (compile error), `resumable.Render` with `canonical` is a compile error, and a `Raw`, extras object or hook `writeRaw` text must be canonical already; `serializeCanonical` sorts and canonicalizes them. See the README.
 
 #### Field and type options
 

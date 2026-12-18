@@ -72,6 +72,71 @@ pub fn integerFromDecimal(comptime T: type, negative: bool, text: []const u8) !T
     };
 }
 
+/// A JSON number's text taken apart: its sign, the digits before and after the point, and its exponent (saturated as
+/// `integerFromDecimal` does).
+const Decimal = struct {
+    negative: bool,
+    whole: []const u8,
+    fraction: []const u8,
+    exponent: i64,
+
+    /// `text` is a number the JSON scanner accepted.
+    fn of(text: []const u8) Decimal {
+        var at: usize = 0;
+        const negative = text.len != 0 and text[0] == '-';
+        if (negative) at = 1;
+        const whole_start = at;
+        while (at < text.len and std.ascii.isDigit(text[at])) at += 1;
+        const whole = text[whole_start..at];
+        var fraction: []const u8 = &.{};
+        if (at < text.len and text[at] == '.') {
+            at += 1;
+            const fraction_start = at;
+            while (at < text.len and std.ascii.isDigit(text[at])) at += 1;
+            fraction = text[fraction_start..at];
+        }
+        var exponent: i64 = 0;
+        if (at < text.len and (text[at] == 'e' or text[at] == 'E')) exponent = saturatingExponent(text[at + 1 ..]);
+        return .{ .negative = negative, .whole = whole, .fraction = fraction, .exponent = exponent };
+    }
+
+    /// The digit `index` of the whole part followed by the fraction.
+    fn digit(self: Decimal, index: usize) u8 {
+        return if (index < self.whole.len) self.whole[index] else self.fraction[index - self.whole.len];
+    }
+
+    fn digitCount(self: Decimal) usize {
+        return self.whole.len + self.fraction.len;
+    }
+
+    /// The digits without the zeros at both ends, and the decimal exponent of the number written as `0.digits * 10^scale`:
+    /// null for a zero.
+    fn significant(self: Decimal) ?struct { start: usize, end: usize, scale: i64 } {
+        const count = self.digitCount();
+        var start: usize = 0;
+        while (start < count and self.digit(start) == '0') start += 1;
+        if (start == count) return null;
+        var end = count;
+        while (self.digit(end - 1) == '0') end -= 1;
+        return .{ .start = start, .end = end, .scale = self.exponent + @as(i64, @intCast(self.whole.len)) - @as(i64, @intCast(start)) };
+    }
+};
+
+/// Whether two JSON number texts have the same exact decimal value, whatever their spelling: `1e2`, `100` and `100.0` are
+/// one value, and so are `0`, `-0` and `0.0e5`. It allocates nothing and reads each text once. The exponent saturates as
+/// in `integerFromDecimal`, so a long exponent costs nothing. Both texts are numbers the JSON scanner accepted.
+pub fn sameDecimalValue(a: []const u8, b: []const u8) bool {
+    const x = Decimal.of(a);
+    const y = Decimal.of(b);
+    const p = x.significant() orelse return y.significant() == null;
+    const q = y.significant() orelse return false;
+    if (x.negative != y.negative or p.scale != q.scale or p.end - p.start != q.end - q.start) return false;
+    for (0..p.end - p.start) |offset| {
+        if (x.digit(p.start + offset) != y.digit(q.start + offset)) return false;
+    }
+    return true;
+}
+
 /// The value of an exponent's text, `[+-]?digits` with `_` skipped, saturated at 2^50.
 fn saturatingExponent(text: []const u8) i64 {
     const cap = 1 << 50;
@@ -149,4 +214,43 @@ pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !
     const Signed = @Int(.signed, @max(bits, 4) + 9);
     const signed: Signed = if (negative) -@as(Signed, @intCast(magnitude)) else @as(Signed, @intCast(magnitude));
     return std.math.cast(T, signed) orelse error.IntegerOverflow;
+}
+
+test "sameDecimalValue compares by exact decimal value" {
+    const same = [_][2][]const u8{
+        .{ "1", "1.0" },
+        .{ "100", "1e2" },
+        .{ "100", "1E+2" },
+        .{ "0.1", "1e-1" },
+        .{ "0.1", "0.10" },
+        .{ "-5", "-5.000" },
+        .{ "0", "-0" },
+        .{ "0", "0.0e5" },
+        .{ "0e0", "-0.000" },
+        .{ "295147905179352830000", "2.9514790517935283e20" },
+        .{ "1000000000000000000000000000000", "1e+30" },
+        .{ "12300e-2", "123" },
+        .{ "0.000000000000000000000000001", "1e-27" },
+    };
+    for (same) |pair| {
+        try std.testing.expect(sameDecimalValue(pair[0], pair[1]));
+        try std.testing.expect(sameDecimalValue(pair[1], pair[0]));
+    }
+    const different = [_][2][]const u8{
+        .{ "1", "-1" },
+        .{ "1", "10" },
+        .{ "9007199254740993", "9007199254740992" },
+        .{ "1152921504606846976", "1152921504606847000" },
+        .{ "333333333.33333329", "333333333.3333333" },
+        .{ "0", "1e-400" },
+        .{ "1e400", "1e401" },
+        .{ "1", "1.0000000000000001" },
+        .{ "10", "1" },
+        .{ "123", "1234" },
+        .{ "-0.5", "0.5" },
+    };
+    for (different) |pair| {
+        try std.testing.expect(!sameDecimalValue(pair[0], pair[1]));
+        try std.testing.expect(!sameDecimalValue(pair[1], pair[0]));
+    }
 }

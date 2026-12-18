@@ -300,6 +300,44 @@ fn writeJson(writer: *std.Io.Writer, value: Value) !void {
     }
 }
 
+/// Writes `value` as canonical JSON (RFC 8785) through a canonical `json.ValueWriter`: keys in UTF-16 order, numbers as ECMAScript writes them
+/// and only when that text carries the exact value (`error.InexactNumber`, as `json.serializeCanonical` has it), and a repeated key is
+/// `error.DuplicateField`. A byte string is an array of integers, as `serialize` writes it.
+pub fn serializeJsonCanonical(allocator: Allocator, writer: *std.Io.Writer, value: Value) !void {
+    var out = json_format.valueWriter(allocator, writer, .{ .canonical = true });
+    defer out.deinit();
+    try writeJsonCanonical(&out, value);
+    try out.finish();
+}
+
+fn writeJsonCanonical(out: *json_format.ValueWriter, value: Value) anyerror!void {
+    switch (value) {
+        .null => try out.writeNull(),
+        .bool => |b| try out.writeBool(b),
+        .integer => |n| try out.writeInt(n),
+        .float => |n| try out.writeFloat(n),
+        .string => |s| try out.writeText(s.bytes),
+        .bytes => |bytes| {
+            try out.beginArray();
+            for (bytes.bytes) |byte| try out.writeInt(byte);
+            try out.endArray();
+        },
+        .array => |items| {
+            try out.beginArray();
+            for (items) |item| try writeJsonCanonical(out, item);
+            try out.endArray();
+        },
+        .object => |entries| {
+            try out.beginMap();
+            for (entries) |entry| {
+                try out.writeText(entry.key.bytes);
+                try writeJsonCanonical(out, entry.value);
+            }
+            try out.endMap();
+        },
+    }
+}
+
 fn writeYaml(writer: *std.Io.Writer, value: Value) !void {
     try writeYamlValue(writer, value, 0);
 }

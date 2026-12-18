@@ -14,6 +14,10 @@ of JSON-integer digits (an optional `-`, no `+`, no leading zero) and is read on
 accepts text only on fields that ask for it. The option is not global, because a global flag would change every integer
 of a frame.
 
+**JCS.** A canonical write (RFC 8785, `json.WriteConfig.canonical`) refuses an integer that an `f64` does not hold exactly,
+or whose canonical text names another integer, with `error.InexactNumber`. This option is how such an integer is carried in
+canonical JSON: as a string, as RFC 8785 Appendix D recommends.
+
 **Open questions.** Whether CBOR ignores the option (CBOR integers are exact to 64 bits) or refuses it at compile time.
 Whether `zerde.value` needs a way to express the same.
 
@@ -30,7 +34,8 @@ map in its stored order. A caller who reads "sort keys" expects a lexicographic 
 `cbor_key_order`. `resumable.Render` claims to write what `valueWriter` writes, byte for byte. Stored deterministic input
 is already in length-first order, so check that the claim holds under the new default.
 
-**Open questions.** Which callers depend on the current default. Whether the RFC 8785 order is wanted as a third choice.
+**Open questions.** Which callers depend on the current default. The RFC 8785 order is not a third choice of this option: a
+`valueWriter` with `canonical` sorts by UTF-16 order whatever `sort_keys` says.
 
 **Acceptance.** The render-equivalence tests pass under the new default. The change is a `### Breaking` entry.
 
