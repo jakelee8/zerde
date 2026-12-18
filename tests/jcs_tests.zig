@@ -487,9 +487,9 @@ const IntegerHook = struct {
 
 test "an encode hook of a canonical write checks its keys, or has them sorted by serializeCanonical" {
     // A hook that writes one integer needs no allocator, and obeys the integer rule.
-    const one = try streamed(IntegerHook{ .n = 1 << 54 });
+    const one = try streamed(IntegerHook{ .n = 1_000_000_000_000_000_000_000 });
     defer allocator.free(one);
-    try std.testing.expectEqualStrings("18014398509481984", one);
+    try std.testing.expectEqualStrings("1e+21", one);
     try std.testing.expectError(error.InexactNumber, streamed(IntegerHook{ .n = (1 << 53) + 1 }));
     try std.testing.expectError(error.InexactNumber, buffered(IntegerHook{ .n = (1 << 53) + 1 }));
 
@@ -705,4 +705,18 @@ test "canonicalize of a canonical text is the same bytes" {
         try json.verifyCanonical(text);
         try expectCanonicalize(text, text);
     }
+}
+
+test "a resumable canonical write streams in windows, with its Raw item checked" {
+    const Frame = struct { raw: json.Raw, n: u128, a: u8 };
+    const Writer = zerde.resumable.Writer(json, Frame, .{}, .{ .canonical = true });
+    var window: [256]u8 = undefined;
+    var good = Writer.init();
+    const done = try good.fill(.{ .raw = .{ .bytes = "{\"x\":[1,2]}" }, .n = 1_000_000_000_000_000_000_000, .a = 7 }, &window);
+    try std.testing.expect(done.done);
+    try std.testing.expectEqualStrings("{\"a\":7,\"n\":1e+21,\"raw\":{\"x\":[1,2]}}", window[0..done.len]);
+    var spaced = Writer.init();
+    try std.testing.expectError(error.NonCanonicalJson, spaced.fill(.{ .raw = .{ .bytes = "{\"x\": 1}" }, .n = 1, .a = 7 }, &window));
+    var inexact = Writer.init();
+    try std.testing.expectError(error.InexactNumber, inexact.fill(.{ .raw = .{ .bytes = "1" }, .n = (1 << 53) + 1, .a = 7 }, &window));
 }

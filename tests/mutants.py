@@ -1078,7 +1078,6 @@ MUTANTS = [
     ('json.zig', 'if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;', 'if (is_integer and text.len <= 16 and !std.mem.eql(u8, text, "-0")) return text;'),
     ('json.zig', 'if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;', 'if (is_integer and text.len <= 15) return text;'),
     ('json.zig', 'const is_integer = std.mem.indexOfAny(u8, text, ".eE") == null;', 'const is_integer = true;'),
-    ('json.zig', 'if (!std.math.isFinite(value)) return error.InexactNumber;\n    const canonical_text', 'const canonical_text'),
     ('json.zig', 'if (!number_text.sameDecimalValue(text, canonical_text)) return error.InexactNumber;', '_ = 0;'),
     ('json.zig', '    try reader.finish();\n    try writer.finish();', '    try writer.finish();'),
     ('json.zig', 'var writer = valueWriter(allocator, &out.writer, .{ .canonical = true, .trusted_text = true });', 'var writer = valueWriter(allocator, &out.writer, .{ .trusted_text = true });'),
@@ -1089,7 +1088,9 @@ MUTANTS = [
 # (`writeName` in cbor.zig, `quotedName` in json.zig), the reset of `high` after an escape in the
 # JSON reader (without it a run is checked that needed no check), the big-endian branch of the
 # vector scan in bulk.zig, which a little-endian host does not compile, and `findSpecial`'s choice
-# of the two-stage scan, which changes only speed (the two-stage scan is tested directly).
+# of the two-stage scan, which changes only speed (the two-stage scan is tested directly), and the
+# finite check of `canonicalizeNumber` in json.zig (the text of an infinite `f64` is `inf`, which
+# `sameDecimalValue` refuses with the same `error.InexactNumber`).
 
 
 def run(index):
