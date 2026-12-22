@@ -12937,11 +12937,11 @@ test "a typed CBOR write refuses the 129th container" {
         next: ?*const @This() = null,
     };
     const Tree = struct { items: []const @This() };
-    var chain: Node = .{};
+    var linked: Node = .{};
     for (1..128) |_| {
         const next = try arena.create(Node);
-        next.* = chain;
-        chain = .{ .next = next };
+        next.* = linked;
+        linked = .{ .next = next };
     }
     var tree: Tree = .{ .items = &.{} };
     for (1..64) |_| {
@@ -12951,8 +12951,8 @@ test "a typed CBOR write refuses the 129th container" {
     }
     var out: std.Io.Writer.Allocating = .init(arena);
     inline for (.{ .{}, .{ .deterministic = true } }) |cfg| {
-        try writeAndReadBack(zerde.cbor, arena, chain, cfg);
-        try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, Node{ .next = &chain }, .{}, cfg));
+        try writeAndReadBack(zerde.cbor, arena, linked, cfg);
+        try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, Node{ .next = &linked }, .{}, cfg));
         try writeAndReadBack(zerde.cbor, arena, tree, cfg);
         try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, @as([]const Tree, &.{tree}), .{}, cfg));
     }
@@ -13298,7 +13298,7 @@ test "YAML reads its subset as YAML 1.2 does" {
         .{ "# start\n--- # document\na: 1\n... # end\n", "{\"a\":1}" },
         .{ "---\t# c\n...\t# c\n", "null" },
         .{ "  ---\n", "\"---\"" },
-        .{ "a: \"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\\"\\/\\\\\\ \\\t\"\n", "{\"a\":\"\\u0000\\u0007\\b\\t\\n\\u000B\\f\\r\\u001B\\\"/\\\\ \\t\"}" },
+        .{ "a: \"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\\"\\/\\\\\\ \\\t\"\n", "{\"a\":\"\\u0000\\u0007\\b\\t\\n\\u000b\\f\\r\\u001b\\\"/\\\\ \\t\"}" },
         .{ "a: \"\\N\\_\\L\\P\\x41\\xe9\\u20AC\\U0001F600\"\n", "{\"a\":\"\u{85}\u{a0}\u{2028}\u{2029}A\u{e9}\u{20ac}\u{1f600}\"}" },
     };
     for (cases) |case| try expectDocument(zerde.yaml, case[0], case[1]);
@@ -13845,4 +13845,163 @@ test "a repeated YAML key is reported at its own line" {
 
 test "TOML ignores space inside a header's brackets" {
     try expectDocument(zerde.toml, "[ a . b ]\nx = 1\n[[ c ]]\n", "{\"a\":{\"b\":{\"x\":1}},\"c\":[{}]}");
+}
+
+// ---- A dynamic value is written whole or refused -------------------------------------------------------------------------------------
+
+/// `json` as a value in `Format`, or the error of the write.
+fn transcodeFromJson(comptime Format: type, json: []const u8, out: *std.Io.Writer) !void {
+    var value = try zerde.value.parseSlice(zerde.json, allocator, json);
+    defer value.deinit(allocator);
+    try zerde.value.serialize(Format, out, value);
+}
+
+fn expectTranscodeError(comptime Format: type, expected: anyerror, json: []const u8) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(expected, transcodeFromJson(Format, json, &out.writer));
+}
+
+test "a TOML write of a dynamic value drops nothing: what TOML cannot hold is an error" {
+    try expectTranscodeError(zerde.toml, error.TomlInlineTableUnsupported, "{\"b\":[1,{\"c\":2}]}");
+    try expectTranscodeError(zerde.toml, error.TomlInlineTableUnsupported, "{\"b\":[{\"c\":2},1]}");
+    try expectTranscodeError(zerde.toml, error.TomlInlineTableUnsupported, "{\"b\":[[{\"c\":2}]]}");
+    try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"b\":[null]}");
+    try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"b\":null}");
+    try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"a\":{\"b\":null}}");
+}
+
+test "a dynamic value's keys, text and numbers are refused where the format cannot hold them" {
+    try expectTranscodeError(zerde.bson, error.InvalidBsonKey, "{\"a\\u0000b\":1}");
+    try expectTranscodeError(zerde.zon, error.InvalidZonKey, "{\"a\\u0000b\":1}");
+    try expectTranscodeError(zerde.zon, error.InvalidZonKey, "{\"\":1}");
+    try expectTranscodeError(zerde.cbor, error.CborIntegerOutOfRange, "-170141183460469231731687303715884105728");
+    try expectTranscodeError(zerde.msgpack, error.IntegerOverflow, "18446744073709551616");
+    try expectTranscodeError(zerde.bson, error.BsonIntegerOutOfRange, "{\"a\":9223372036854775808}");
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    for ([_]f64{ std.math.inf(f64), std.math.nan(f64) }) |n| {
+        try std.testing.expectError(error.NonFiniteFloat, zerde.value.serialize(zerde.json, &out.writer, .{ .float = n }));
+    }
+    const text: zerde.Value = .{ .string = .{ .bytes = "\xff", .allocated = false } };
+    var in_value = [_]zerde.value.Entry{.{ .key = .{ .bytes = "k", .allocated = false }, .value = text }};
+    var in_key = [_]zerde.value.Entry{.{ .key = .{ .bytes = "\xff", .allocated = false }, .value = .null }};
+    var in_table = [_]zerde.value.Entry{.{ .key = .{ .bytes = "\xff", .allocated = false }, .value = .{ .object = &.{} } }};
+    inline for (.{ zerde.json, zerde.toml, zerde.yaml, zerde.zon, zerde.cbor, zerde.bson, zerde.msgpack }) |Format| {
+        try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_value }));
+        try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_table }));
+        if (Format != zerde.toml) try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_key }));
+    }
+}
+
+test "a dynamic value keeps a float a float" {
+    inline for (.{ zerde.json, zerde.zon }) |Format| {
+        for ([_]f64{ 2.0, -0.0, 1e39, 5e-324 }) |n| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try zerde.value.serialize(Format, &out.writer, .{ .float = n });
+            const back = try zerde.value.parseSlice(Format, allocator, out.written());
+            try std.testing.expectEqual(@as(u64, @bitCast(n)), @as(u64, @bitCast(back.float)));
+        }
+    }
+}
+
+/// Builds random dynamic values in an arena.
+const RandomValue = struct {
+    random: std.Random,
+    arena: std.mem.Allocator,
+
+    const texts = [_][]const u8{ "", "a", "b c", "\"", "\\", "\n", "\t", "\x00", "\x1f", "\x7f", "\u{85}", "\u{2028}", "\u{feff}x", "é", "😀", "null", "true", "yes", "1", "1e3", "-", "- a", "a: b", "a #b", "#", "'", "[", "{", "...", "---", " x", "x ", ".inf", "~", "=", "." };
+    const integers = [_]i128{ 0, 1, -1, 127, 128, -128, -129, 255, 256, 65535, 65536, -32768, -32769, 1 << 31, (1 << 31) - 1, -(1 << 31) - 1, 1 << 63, (1 << 63) - 1, -(1 << 63), 1 << 64, std.math.maxInt(i128), std.math.minInt(i128) };
+    const floats = [_]f64{ 0.0, -0.0, 1.0, 0.1, -2.5, 1e21, 1e-7, 1e300, 5e-324, std.math.floatMax(f64), std.math.inf(f64), -std.math.inf(f64) };
+
+    fn text(self: RandomValue) !zerde.value.Bytes {
+        var bytes: std.ArrayList(u8) = .empty;
+        for (0..self.random.uintLessThan(usize, 3)) |_| try bytes.appendSlice(self.arena, texts[self.random.uintLessThan(usize, texts.len)]);
+        return .{ .bytes = bytes.items, .allocated = false };
+    }
+
+    fn any(self: RandomValue, depth: usize) anyerror!zerde.Value {
+        return switch (self.random.uintLessThan(u8, if (depth == 0) 6 else 10)) {
+            0 => .null,
+            1 => .{ .bool = self.random.boolean() },
+            2 => .{ .integer = integers[self.random.uintLessThan(usize, integers.len)] },
+            3 => .{ .float = floats[self.random.uintLessThan(usize, floats.len)] },
+            4, 5 => .{ .string = try self.text() },
+            6, 7 => blk: {
+                const items = try self.arena.alloc(zerde.Value, self.random.uintLessThan(usize, 4));
+                for (items) |*item| item.* = try self.any(depth - 1);
+                break :blk .{ .array = items };
+            },
+            else => try self.object(depth),
+        };
+    }
+
+    /// An object whose keys differ, since every read refuses a repeated key.
+    fn object(self: RandomValue, depth: usize) anyerror!zerde.Value {
+        var entries: std.ArrayList(zerde.value.Entry) = .empty;
+        adding: for (0..self.random.uintLessThan(usize, 5)) |_| {
+            const key = try self.text();
+            for (entries.items) |entry| if (std.mem.eql(u8, entry.key.bytes, key.bytes)) continue :adding;
+            try entries.append(self.arena, .{ .key = key, .value = try self.any(depth -| 1) });
+        }
+        return .{ .object = entries.items };
+    }
+};
+
+/// `value` as `Format` reads it back: TOML puts the tables of an object after its other members, and ZON has one form for an empty
+/// array and an empty object.
+fn asReadBack(comptime Format: type, arena: std.mem.Allocator, value: zerde.Value) anyerror!zerde.Value {
+    switch (value) {
+        .array => |items| {
+            if (Format == zerde.zon and items.len == 0) return .{ .object = &.{} };
+            const copy = try arena.alloc(zerde.Value, items.len);
+            for (copy, items) |*item, from| item.* = try asReadBack(Format, arena, from);
+            return .{ .array = copy };
+        },
+        .object => |entries| {
+            const copy = try arena.alloc(zerde.value.Entry, entries.len);
+            for (copy, entries) |*entry, from| entry.* = .{ .key = from.key, .value = try asReadBack(Format, arena, from.value) };
+            if (Format == zerde.toml) std.sort.insertion(zerde.value.Entry, copy, {}, struct {
+                fn less(_: void, a: zerde.value.Entry, b: zerde.value.Entry) bool {
+                    return !isTable(a.value) and isTable(b.value);
+                }
+                fn isTable(member: zerde.Value) bool {
+                    return switch (member) {
+                        .object => true,
+                        .array => |items| items.len > 0 and items[0] == .object,
+                        else => false,
+                    };
+                }
+            }.less);
+            return .{ .object = copy };
+        },
+        else => return value,
+    }
+}
+
+test "a random dynamic value is refused by a write or reads back equal, in every format" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var prng = std.Random.DefaultPrng.init(1);
+    const builder: RandomValue = .{ .random = prng.random(), .arena = arena };
+    var written: [7]usize = @splat(0);
+    for (0..3_000) |_| {
+        defer _ = arena_state.reset(.retain_capacity);
+        const value = try builder.object(3);
+        inline for (.{ zerde.json, zerde.toml, zerde.yaml, zerde.zon, zerde.cbor, zerde.bson, zerde.msgpack }, 0..) |Format, index| {
+            var out: std.Io.Writer.Allocating = .init(arena);
+            if (zerde.value.serialize(Format, &out.writer, value)) |_| {
+                written[index] += 1;
+                const back = try zerde.value.parseSlice(Format, arena, out.written());
+                if (!(try asReadBack(Format, arena, value)).eql(back)) {
+                    std.debug.print("{s}:\n{s}\n", .{ @typeName(Format), out.written() });
+                    return error.TestUnexpectedResult;
+                }
+            } else |_| {}
+        }
+    }
+    // The check means something only where a write succeeds.
+    for (written) |count| try std.testing.expect(count > 300);
 }

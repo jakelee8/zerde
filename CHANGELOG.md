@@ -71,6 +71,8 @@
 - A YAML integer outside the range of `i128` is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
 - TOML and YAML writes refuse text that is not UTF-8 (`error.InvalidUtf8`), byte arrays and `ByteString` included.
 - `yaml.ReadConfig.borrow_strings` is removed. `parseSliceAliased` borrows, and a deserializer borrows when its field `can_borrow_strings` is set.
+- A write of a `zerde.Value` uses the encoders of the typed writes. New refusals: an infinity or a NaN in JSON (`error.NonFiniteFloat`), text or a key that is not UTF-8 in any format (`error.InvalidUtf8`), a key with a NUL byte in BSON (`error.InvalidBsonKey`), and an empty key or one with a NUL byte in ZON (`error.InvalidZonKey`). An integer out of range is `error.CborIntegerOutOfRange` and `error.BsonIntegerOutOfRange` where it was `error.IntegerOverflow`. JSON and ZON write a whole float with a point (`2.0`), CBOR writes the shortest exact float, and a TOML key is bare where TOML allows it.
+- `zerde-transcode` prints `error: NAME` and exits with status 1, with no stack trace, and writes nothing to stdout, when it fails.
 
 ### Added
 
@@ -216,6 +218,9 @@
 - The YAML writer misaligned the fields of a sequence item whose first field is a struct, wrote a struct without fields as null, wrote strings with control characters or a leading indicator that did not read back, put a `ByteString` value on the line below its key, and refused a root list of strings (`error.InvalidYamlState`).
 - A TOML or YAML read into `f80` or `f128` went through a double and changed the value. A repeated YAML key was reported at a later line. A TOML header with a space after `[` was refused.
 - The TOML writer wrote DEL raw, wrote an optional list of structs and a `ByteString` as tables that did not read back, and did not escape an enum name.
+- A TOML write of a `zerde.Value` left out a null and an array that holds an object among other items, without an error. They are `error.TomlNullUnsupported` and `error.TomlInlineTableUnsupported`.
+- A `zerde.Value` write did not compile for a 32-bit target, and one in BSON not for wasm32-freestanding.
+- A CBOR write of the least `i128` in a `zerde.Value` overflowed.
 
 ## 0.1.0
 

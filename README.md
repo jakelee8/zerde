@@ -162,6 +162,8 @@ Then use it like:
 
 It currently supports `json`, `zon`, `toml`, `yaml`, `cbor`, `bson`, and `msgpack`. `--canonical` with `--to json` writes RFC 8785 text (see [Canonical JSON](#canonical-json-rfc-8785)); `--help` says which numbers it refuses.
 
+When the input does not parse, or the output format cannot hold the value, it prints `error: NAME` to stderr, writes nothing to stdout and exits with status 1. The same rules hold for a write of a `zerde.Value`: a null or an object inside an array has no form in TOML (`error.TomlNullUnsupported`, `error.TomlInlineTableUnsupported`), an infinity or a NaN none in JSON (`error.NonFiniteFloat`), a key with a NUL byte none in BSON and ZON (`error.InvalidBsonKey`, `error.InvalidZonKey`), and text is UTF-8 everywhere (`error.InvalidUtf8`).
+
 ## Customization
 
 `zerde` accepts configuration at two levels:

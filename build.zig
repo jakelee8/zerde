@@ -355,6 +355,18 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&wasm_verify.step);
 
+    // A dynamic `Value` in every format, and a typed BSON write, on a host without threads.
+    const wasm_value = b.addObject(.{
+        .name = "wasm-value",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wasm_value.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSmall,
+            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
+        }),
+    });
+    test_step.dependOn(&wasm_value.step);
+
     const examples_step = b.step("examples", "Compile native and WASM examples");
     inline for (.{
         .{ "json-roundtrip", "examples/json_roundtrip.zig" },
