@@ -569,6 +569,8 @@ pub const Scalar = union(enum) {
 };
 
 pub fn classifyScalar(text: []const u8) Scalar {
+    // No word below that starts with a letter is longer than `false`, and no number starts with one.
+    if (text.len > "false".len and std.ascii.isAlphabetic(text[0])) return .string;
     if (parseNull(text)) return .null;
     if (parseBool(text)) |value| return .{ .bool = value };
     if (parseBoolWord(text)) |value| return .{ .bool_word = value };

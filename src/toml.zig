@@ -482,16 +482,18 @@ pub fn writeKey(writer: *std.Io.Writer, key: []const u8) !void {
 pub fn writeBasicString(writer: *std.Io.Writer, bytes: []const u8) !void {
     if (!bulk.validUtf8(bytes)) return error.InvalidUtf8;
     try writer.writeByte('"');
-    var cursor: usize = 0;
-    while (cursor <= bytes.len) {
-        const escape_index = std.mem.indexOfAnyPos(u8, bytes, cursor, &toml_escape_bytes) orelse bytes.len;
-        if (cursor != escape_index) {
-            try writer.writeAll(bytes[cursor..escape_index]);
+    var start: usize = 0;
+    for (bytes, 0..) |byte, index| {
+        switch (byte) {
+            0x00...0x1f, '"', '\\', 0x7f => {
+                try writer.writeAll(bytes[start..index]);
+                try writeEscapedTomlByte(writer, byte);
+                start = index + 1;
+            },
+            else => {},
         }
-        if (escape_index == bytes.len) break;
-        try writeEscapedTomlByte(writer, bytes[escape_index]);
-        cursor = escape_index + 1;
     }
+    try writer.writeAll(bytes[start..]);
     try writer.writeByte('"');
 }
 
@@ -505,7 +507,9 @@ fn writeBool(writer: *std.Io.Writer, value: bool) !void {
 
 /// An integer that the reader holds: one outside the range of `i128` is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
-    try writer.print("{d}", .{std.math.cast(i128, value) orelse return error.IntegerOverflow});
+    // Checked, not converted: the text of a 128-bit integer takes several times as long to make.
+    _ = std.math.cast(i128, value) orelse return error.IntegerOverflow;
+    try writer.print("{d}", .{value});
 }
 
 /// A float as a TOML float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits of
@@ -522,27 +526,6 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     var buffer: [json_format.float_text_pointed_max]u8 = undefined;
     try writer.writeAll(json_format.floatTextPointed(&buffer, value));
 }
-
-const toml_escape_bytes = [_]u8{
-    '"',  '\\',
-    '\n', '\r',
-    '\t', 0x08,
-    0x0c, 0x00,
-    0x01, 0x02,
-    0x03, 0x04,
-    0x05, 0x06,
-    0x07, 0x0b,
-    0x0e, 0x0f,
-    0x10, 0x11,
-    0x12, 0x13,
-    0x14, 0x15,
-    0x16, 0x17,
-    0x18, 0x19,
-    0x1a, 0x1b,
-    0x1c, 0x1d,
-    0x1e, 0x1f,
-    0x7f,
-};
 
 fn writeEscapedTomlByte(writer: *std.Io.Writer, byte: u8) !void {
     switch (byte) {

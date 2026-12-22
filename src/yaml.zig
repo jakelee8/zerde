@@ -150,8 +150,12 @@ pub fn YamlSerializer(comptime Config: type) type {
             }
             frame.first_field_written = true;
 
-            try writeKey(self.writer, name);
-            try self.writer.writeByte(':');
+            if (comptime isPlainName(name)) {
+                try self.writer.writeAll(name ++ ":");
+            } else {
+                try writeKey(self.writer, name);
+                try self.writer.writeByte(':');
+            }
             self.pending = .field;
 
             return true;
@@ -382,7 +386,9 @@ fn isInlineSequenceElementType(comptime T: type) bool {
 
 /// An integer that the reader holds: one outside the range of `i128` is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
-    try writer.print("{}", .{std.math.cast(i128, value) orelse return error.IntegerOverflow});
+    // Checked, not converted: the text of a 128-bit integer takes several times as long to make.
+    _ = std.math.cast(i128, value) orelse return error.IntegerOverflow;
+    try writer.print("{d}", .{value});
 }
 
 /// A float as a YAML 1.2 float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits
@@ -470,6 +476,12 @@ fn isPlainKey(key: []const u8) bool {
     return read_impl.classifyScalar(key) == .string;
 }
 
+/// `isPlainKey` of a name that the type states.
+fn isPlainName(comptime name: []const u8) bool {
+    @setEvalBranchQuota(10_000 + 1_000 * name.len);
+    return isPlainKey(name);
+}
+
 fn isPlainScalarString(value: []const u8) bool {
     // Bytes that are not UTF-8 go to `writeQuotedString`, which refuses them.
     if (value.len == 0 or !bulk.validUtf8(value)) return false;
@@ -478,9 +490,11 @@ fn isPlainScalarString(value: []const u8) bool {
     // for a bool.
     if (read_impl.classifyScalar(value) != .string) return false;
 
-    if (std.fmt.parseFloat(f64, value)) |_| {
-        return false;
-    } else |_| {}
+    // Zig's float words, `inf`, `infinity` and `nan`, start with one of two letters, and its numbers with none.
+    switch (value[0]) {
+        'a'...'h', 'j'...'m', 'o'...'z', 'A'...'H', 'J'...'M', 'O'...'Z' => {},
+        else => if (std.fmt.parseFloat(f64, value)) |_| return false else |_| {},
+    }
 
     // An indicator, a space, or `...`, which ends a document.
     switch (value[0]) {
@@ -494,6 +508,7 @@ fn isPlainScalarString(value: []const u8) bool {
 
     for (value, 0..) |char, index| {
         switch (char) {
+            'a'...'z', 'A'...'Z', '0'...'9', ' ', '-', '_', '.', '/' => {},
             ',', '[', ']', '{', '}', '#', ':' => return false,
             else => if (escapeAt(value, index) != null) return false,
         }

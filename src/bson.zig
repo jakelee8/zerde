@@ -56,7 +56,8 @@ fn keyOrder(a: []const u8, b: []const u8) std.math.Order {
     return std.mem.order(u8, a, b);
 }
 
-/// The element types a typed read maps. A read skips a member of any type the specification defines (`skipElement`).
+/// The element types a typed read maps. A value without a name is the type byte of another element: a read that needs its value
+/// refuses it (`mismatch`), and one that skips the member takes any type the specification defines (`skipElement`).
 pub const BsonType = enum(u8) {
     double = 0x01,
     string = 0x02,
@@ -67,6 +68,7 @@ pub const BsonType = enum(u8) {
     null = 0x0A,
     int32 = 0x10,
     int64 = 0x12,
+    _,
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BsonSerializer(@TypeOf(cfg)) {
@@ -294,8 +296,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
         index: usize = 0,
         owns_input: bool,
         can_borrow_strings: bool,
-        /// The type byte of the element whose value comes next, not yet checked: a skipped value may be of any type.
-        pending_type: ?u8 = null,
+        /// The type of the element whose value comes next, not yet checked: a skipped value may be of any type.
+        pending_type: ?BsonType = null,
         stack: [128]ReaderFrame = undefined,
         stack_len: usize = 0,
         /// The keys of the documents open, each checked for a repeat when its document closes.
@@ -345,8 +347,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         pub fn peekKind(self: *Self) !ValueKind {
             // A BSON root is always a document, which has no type byte of its own.
-            const byte = self.pending_type orelse return if (self.stack_len == 0 and self.index == 0) .object else error.UnexpectedType;
-            return switch (try mapType(byte)) {
+            const tag = self.pending_type orelse return if (self.stack_len == 0 and self.index == 0) .object else error.UnexpectedType;
+            return switch (tag) {
                 .null => .null,
                 .bool => .bool,
                 .int32, .int64, .double => .number,
@@ -354,17 +356,16 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .binary => .bytes,
                 .document => .object,
                 .array => .array,
+                _ => error.UnsupportedBsonType,
             };
         }
 
         pub fn readNull(self: *Self) !void {
-            const tag = (try self.takeMappedType()) orelse return error.UnexpectedType;
-            if (tag != .null) return error.UnexpectedType;
+            try self.expectType(.null);
         }
 
         pub fn readBool(self: *Self) !bool {
-            const tag = (try self.takeMappedType()) orelse return error.UnexpectedType;
-            if (tag != .bool) return error.UnexpectedType;
+            try self.expectType(.bool);
             return switch (try self.readByte()) {
                 0x00 => false,
                 0x01 => true,
@@ -373,19 +374,18 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         pub fn readNumber(self: *Self) !Number {
-            const tag = (try self.takeMappedType()) orelse return error.UnexpectedType;
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
             return switch (tag) {
                 .int32 => .{ .integer = try self.readInt32() },
                 .int64 => .{ .integer = try self.readInt64() },
                 .double => .{ .float = try self.readF64() },
-                else => error.UnexpectedType,
+                else => mismatch(tag),
             };
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
-            const tag = (try self.takeMappedType()) orelse return error.UnexpectedType;
-            if (tag != .string) return error.UnexpectedType;
+            try self.expectType(.string);
             return .{
                 .bytes = try self.readStringBytes(),
                 .allocated = false,
@@ -394,19 +394,16 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         pub fn readBytes(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
-            const tag = (try self.takeMappedType()) orelse return error.UnexpectedType;
-            return switch (tag) {
-                .binary => .{
-                    .bytes = try self.readBinaryBytes(),
-                    .allocated = false,
-                },
-                else => error.UnexpectedType,
+            try self.expectType(.binary);
+            return .{
+                .bytes = try self.readBinaryBytes(),
+                .allocated = false,
             };
         }
 
         pub fn beginArray(self: *Self) !void {
-            if (try self.takeMappedType()) |tag| {
-                if (tag != .array) return error.UnexpectedType;
+            if (self.takePendingType()) |tag| {
+                if (tag != .array) return mismatch(tag);
             } else if (self.stack_len == 0) {
                 return error.BsonRootMustBeDocument;
             } else {
@@ -435,15 +432,15 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 return false;
             }
 
-            const tag = try self.readByte();
+            const tag: BsonType = @fromBackingInt(try self.readByte());
             _ = try self.readCString();
             self.pending_type = tag;
             return true;
         }
 
         pub fn beginObject(self: *Self) !void {
-            if (try self.takeMappedType()) |tag| {
-                if (tag != .document) return error.UnexpectedType;
+            if (self.takePendingType()) |tag| {
+                if (tag != .document) return mismatch(tag);
             }
 
             try self.push(.{
@@ -486,7 +483,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         /// Reads the type byte and the key of the next element, and keeps the type for its value.
         fn readKey(self: *Self) ![]const u8 {
-            const tag = try self.readByte();
+            const tag: BsonType = @fromBackingInt(try self.readByte());
             const key = try self.readCString();
             self.pending_type = tag;
             return key;
@@ -510,17 +507,23 @@ pub fn BsonDeserializer(comptime Config: type) type {
             _ = allocator;
             const tag = self.pending_type orelse return error.InvalidBsonState;
             self.pending_type = null;
-            try self.skipElement(tag, self.stack_len);
+            try self.skipElement(@backingInt(tag), self.stack_len);
         }
 
-        fn takeMappedType(self: *Self) !?BsonType {
-            const byte = self.pending_type orelse return null;
+        fn takePendingType(self: *Self) ?BsonType {
+            const tag = self.pending_type;
             self.pending_type = null;
-            return try mapType(byte);
+            return tag;
         }
 
-        fn mapType(byte: u8) !BsonType {
-            return std.enums.fromInt(BsonType, byte) orelse error.UnsupportedBsonType;
+        fn expectType(self: *Self, comptime expected: BsonType) !void {
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            if (tag != expected) return mismatch(tag);
+        }
+
+        /// The error of a type that a read did not expect.
+        fn mismatch(tag: BsonType) error{ UnexpectedType, UnsupportedBsonType } {
+            return if (std.enums.tagName(BsonType, tag) == null) error.UnsupportedBsonType else error.UnexpectedType;
         }
 
         fn readDocumentEnd(self: *Self) !usize {

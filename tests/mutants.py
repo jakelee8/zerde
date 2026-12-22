@@ -1135,7 +1135,7 @@ MUTANTS = [
     ("msgpack.zig", "return .{ .float = @bitCast(try self.decodeFloat(tag)) };", "_ = try self.decodeFloat(tag);\n                    return .{ .other = self.input[start..self.index] };"),
     ("msgpack.zig", "return .{ .bytes = self.input[self.index - len .. self.index] };", "return .{ .other = self.input[start..self.index] };"),
     ("msgpack.zig", "if (kinds != .eq) return kinds;", "if (kinds != .eq and a != .text and b != .text) return kinds;"),
-    ("bson.zig", "return std.enums.fromInt(BsonType, byte) orelse error.UnsupportedBsonType;", "return std.enums.fromInt(BsonType, byte) orelse .null;"),
+    ("bson.zig", "_ => error.UnsupportedBsonType,\n            };", "_ => .null,\n            };"),
     ("bson.zig", "if (bytes.len < 4 or std.mem.readInt(i32, bytes[0..4], .little) != bytes.len - 4) return error.InvalidBinaryLength;", "if (bytes.len < 4) return error.InvalidBinaryLength;"),
     ("bson.zig", "return bytes[4..];", "return bytes;"),
     ("bson.zig", "0x08 => if (try self.readByte() > 0x01) return error.InvalidBooleanValue,", "0x08 => _ = try self.readByte(),"),
@@ -1292,7 +1292,7 @@ MUTANTS = [
     ("yaml.zig", "else if (std.mem.startsWith(u8, rest, \"\\u{2029}\"))", "else if (false)"),
     ("yaml.zig", "0xef => if (std.mem.startsWith(u8, rest, \"\\u{feff}\"))", "0xef => if (false)"),
     ("yaml.zig", "return read_impl.classifyScalar(key) == .string;", "return true;"),
-    ("toml.zig", "    0x7f,\n", ""),
+    ("toml.zig", "0x00...0x1f, '\"', '\\\\', 0x7f => {", "0x00...0x1f, '\"', '\\\\' => {"),
     ("toml.zig", "T != typed.ByteString and ", ""),
     ("toml.zig", "if (T == typed.ByteString)", "if (false)"),
     ("toml.zig", ".optional => |info| isArrayOfStructs(info.child),", ""),
@@ -1336,6 +1336,9 @@ MUTANTS = [
     ("bulk.zig", "while (i + 8 < bytes.len) : (i += 8) seen |=", "while (i + 16 < bytes.len) : (i += 8) seen |="),
     ("bulk.zig", "std.mem.readInt(u32, bytes[0..4], .little) | std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)", "std.mem.readInt(u32, bytes[0..4], .little)"),
     ("bulk.zig", "for (bytes) |byte| seen |= byte;", ""),
+    ("bson.zig", "return if (std.enums.tagName(BsonType, tag) == null) error.UnsupportedBsonType else error.UnexpectedType;", "return if (tag == .null) error.UnsupportedBsonType else error.UnexpectedType;"),
+    ("yaml_read.zig", "if (text.len > \"false\".len and std.ascii", "if (text.len > \"null\".len and std.ascii"),
+    ("yaml.zig", "'a'...'h', 'j'...'m', 'o'...'z', 'A'...'H'", "'a'...'h', 'i'...'m', 'o'...'z', 'A'...'H'"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
