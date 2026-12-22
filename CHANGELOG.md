@@ -162,7 +162,7 @@
 - `resumable.Decoder` and `resumable.Writer` measured a union's Zig variant names, not its names on the wire. With `rename` or `rename_all` a longer name overflowed the decoder's key buffer, and a write with a window of `min_window` bytes made no progress.
 - A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
 - A wire decode pointed the span of a default text or list at static memory, outside the input and the arena (`error.OffsetOutOfRange` natively, a span into the module's data on wasm32). The default is copied into the output, and the region sizes count it.
-- A wire decode left bytes the arena held before in the padding and unused union bytes of the wire value.
+- A wire decode left bytes the arena held before in the padding and unused union bytes of the items its spans name.
 - `wire.fromWire` with no limits recursed until the stack overflowed on a span that names its own container.
 - A `zerde.wasm` parse of a descriptor with a null pointer and length 0 cast a null pointer.
 

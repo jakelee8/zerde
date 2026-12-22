@@ -27,7 +27,7 @@
 //! (an aliased read), which must stay in place for as long as the wire value is read. A JSON string
 //! with an escape, a chunked CBOR string, every array and the copy of a declared default are written
 //! into the arena, so a span points into the input or the arena, and both must lie in memory that
-//! `base` reaches. The padding and unused union bytes of a decoded value are zero.
+//! `base` reaches. The padding and unused union bytes of the items the spans name are zero.
 //!
 //! The arena is a caller-provided fixed buffer (`std.heap.FixedBufferAllocator`): a decode takes
 //! one, restores it on an error, and never frees what it allocated, so it must not be a general

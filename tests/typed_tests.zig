@@ -11897,8 +11897,8 @@ test "a resumable read takes a config of the named type" {
 
 // ---- wire layout and WebAssembly: defaults, padding, spans that alias, empty descriptors ----------------------------
 
-const wd_long: [400]u8 = @splat('t');
-const wd_name: [40]u8 = @splat('n');
+const wd_long: [4000]u8 = @splat('t');
+const wd_name: [400]u8 = @splat('n');
 
 const WdInner = struct { label: []const u8 = "in", nums: []const u16 = &.{ 7, 8 } };
 const WdItem = struct {
@@ -11915,8 +11915,8 @@ const WdMsg = struct {
     items: []const WdItem = &.{},
 };
 const wd_serde = .{ .deny_unknown_fields = true };
-const wd_read = .{ .mode = zerde.cbor.Mode.strict, .max_items = 64, .max_string_len = 16, .max_input_bytes = 64 };
-const wd_json_read = .{ .max_items = 64, .max_string_len = 16, .max_input_bytes = 128 };
+const wd_read = .{ .mode = zerde.cbor.Mode.strict, .max_items = 20, .max_string_len = 16, .max_input_bytes = 64 };
+const wd_json_read = .{ .max_items = 20, .max_string_len = 16, .max_input_bytes = 128 };
 const wd_expected: WdMsg = .{ .items = &@as([16]WdItem, @splat(.{})) };
 const wd_cbor_input = "\xa1\x65items\x90" ++ @as([16]u8, @splat(0xa0));
 const wd_json_input = "{\"items\":[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]}";
@@ -11981,11 +11981,11 @@ const WdCheckedRows = struct {
         if (self.rows.len == 0) return error.BadRows;
     }
 };
-const WdDefaulted = struct { inners: []const WdInner = &@as([4]WdInner, @splat(.{})) };
+const WdDefaulted = struct { inners: []const WdInner = &@as([32]WdInner, @splat(.{})) };
 
 test "the rebuild of a check has room for the lists of a default" {
     const cfg = .{ .max_items = 4, .max_string_len = 16, .mode = zerde.cbor.Mode.strict };
-    var region: [8 * 1024]u8 align(16) = undefined;
+    var region: [64 * 1024]u8 align(16) = undefined;
     region[0] = 0xa0;
     const sizes = comptime zerde.wire.regionSizes(zerde.cbor, WdChecked, wd_serde, cfg);
     const output = region[16..][0..sizes.output];
@@ -11993,12 +11993,12 @@ test "the rebuild of a check has room for the lists of a default" {
     try std.testing.expectEqual(@as(u32, 20), into.value.rows.len);
 
     // The defaults of the elements of a list that draws on `max_items`.
-    const input = "\xa1\x64rows\x88" ++ @as([8]u8, @splat(0xa0));
+    const input = "\xa1\x64rows\x8f" ++ @as([15]u8, @splat(0xa0));
     @memcpy(region[0..input.len], input);
-    const row_cfg = .{ .max_items = 16, .max_string_len = 16, .mode = zerde.cbor.Mode.strict };
+    const row_cfg = .{ .max_items = 18, .max_string_len = 16, .mode = zerde.cbor.Mode.strict };
     const row_sizes = comptime zerde.wire.regionSizes(zerde.cbor, WdCheckedRows, wd_serde, row_cfg);
     const rows = try zerde.wire.decodeInto(zerde.cbor, WdCheckedRows, region[64..][0..row_sizes.output], &.{}, @intFromPtr(&region), region[0..input.len], wd_serde, row_cfg);
-    try std.testing.expectEqual(@as(u32, 8), rows.value.rows.len);
+    try std.testing.expectEqual(@as(u32, 15), rows.value.rows.len);
 }
 
 const WdPad = struct { a: u8, b: u32 };
@@ -12065,7 +12065,7 @@ test "no padding of a wire read keeps what the region held" {
     try expectZeroPadding(memory, (try decoder.finish()).value);
 }
 
-test "no padding of a wire value returned by value keeps what the stack held" {
+test "the root of a wire read keeps no padding" {
     const zero = @as([3]u8, @splat(0));
     var region: [1024]u8 align(16) = undefined;
     const input = "{\"a\":1,\"b\":2}";
@@ -12079,8 +12079,9 @@ test "no padding of a wire value returned by value keeps what the stack held" {
     var decoder: zerde.wire.Resumable(WdPad, serde, wd_strict) = undefined;
     decoder.init(&region, @intFromPtr(&region));
     _ = try decoder.feed("\xa2\x61a\x01\x61b\x02");
-    const resumed = try decoder.finish();
-    try std.testing.expectEqualSlices(u8, &zero, std.mem.asBytes(&resumed.value)[1..4]);
+    _ = try decoder.finish();
+    // Where the value was read, before it is returned by value.
+    try std.testing.expectEqualSlices(u8, &zero, std.mem.asBytes(&decoder.reading.dest)[1..4]);
 }
 
 test "the wire sink and toWire zero every byte they do not set" {
@@ -12153,4 +12154,26 @@ test "an empty descriptor with a null pointer is empty input to every wasm parse
 test "a wasm serialize that cannot allocate is OutOfMemory" {
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     try std.testing.expectError(error.OutOfMemory, zerde.wasm.serializeOwned(failing.allocator(), WdPad{ .a = 1, .b = 2 }));
+}
+const WdPadList = struct { rows: []const WdPad };
+
+test "a resumable wire read allocates a list once, however large, so every item of it is zeroed" {
+    const rows = try allocator.alloc(WdPad, 10_000);
+    defer allocator.free(rows);
+    @memset(rows, .{ .a = 1, .b = 2 });
+    var out = try writeCbor(WdPadList{ .rows = rows }, .{}, .{ .deterministic = true });
+    defer out.deinit();
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .max_items = 50_003 };
+    const sizes = comptime zerde.wire.resumableRegionSizes(WdPadList, wd_serde, cfg);
+    const output = try allocator.alignedAlloc(u8, .@"16", sizes.output);
+    defer allocator.free(output);
+    @memset(output, 0x53);
+    var decoder: zerde.wire.Resumable(WdPadList, wd_serde, cfg) = undefined;
+    decoder.init(output, @intFromPtr(output.ptr));
+    _ = try decoder.feed(out.written());
+    const value = (try decoder.finish()).value;
+    const memory: zerde.wire.Memory = .{ .base = @intFromPtr(output.ptr), .regions = &.{output} };
+    const items = try memory.listOf(zerde.wire.Wire(WdPad), value.rows);
+    try std.testing.expectEqual(@as(usize, 10_000), items.len);
+    for (items) |*item| try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0, 2, 0, 0, 0 }, std.mem.asBytes(item));
 }
