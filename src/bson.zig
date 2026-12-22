@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -17,8 +18,13 @@ pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
+    /// Skips the UTF-8 check of text and keys, for input that has been checked already.
+    trusted_text: bool = false,
 };
-pub const WriteConfig = struct {};
+pub const WriteConfig = struct {
+    /// Skips the UTF-8 check of the text a write is given, for text that is known to be valid.
+    trusted_text: bool = false,
+};
 pub const ParseError = anyerror;
 
 const ContainerKind = enum {
@@ -26,7 +32,7 @@ const ContainerKind = enum {
     array,
 };
 
-const ElementSlot = union(enum) {
+pub const ElementSlot = union(enum) {
     root,
     field: []const u8,
     array_index: usize,
@@ -51,7 +57,7 @@ fn keyOrder(a: []const u8, b: []const u8) std.math.Order {
 }
 
 /// The element types a typed read maps. A read skips a member of any type the specification defines (`skipElement`).
-const BsonType = enum(u8) {
+pub const BsonType = enum(u8) {
     double = 0x01,
     string = 0x02,
     document = 0x03,
@@ -128,7 +134,7 @@ pub fn BsonSerializer(comptime Config: type) type {
             if (self.stack_len == 0) return error.BsonRootMustBeDocument;
             const slot = self.takePendingSlot() orelse return error.InvalidBsonState;
             try appendElementHeader(&self.buffer, .string, slot);
-            try appendBsonString(&self.buffer, value);
+            try appendText(&self.buffer, value, effectiveTrustedText(self.cfg));
         }
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
@@ -453,14 +459,18 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
             _ = allocator;
             if (!try self.startKey()) return null;
-            return .{ .bytes = try self.readKey(), .allocated = false };
+            const key = try self.readKey();
+            try self.checkText(key);
+            return .{ .bytes = key, .allocated = false };
         }
 
         /// The next key of a struct's document, matched to one of `T`'s fields; one that names no field is `.unknown`.
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !typed.ObjectFieldLookup {
             if (!try self.startKey()) return .end;
             const key = try self.readKey();
+            // A key that names a field is UTF-8, as the name is.
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
+            try self.checkText(key);
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
             if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
                 try self.repeats.add(self.allocator, key);
@@ -524,6 +534,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             const end = self.index + usize_len;
             if (self.input[end - 1] != 0x00) return error.InvalidStringTerminator;
             const bytes = self.input[self.index .. end - 1];
+            try self.checkText(bytes);
             self.index = end;
             return bytes;
         }
@@ -542,6 +553,10 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 return bytes[4..];
             }
             return bytes;
+        }
+
+        fn checkText(self: *Self, text: []const u8) !void {
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(text)) return error.InvalidUtf8;
         }
 
         fn readCString(self: *Self) ![]const u8 {
@@ -603,8 +618,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 0x05 => _ = try self.readBinaryBytes(),
                 // regular expression: its pattern and its options
                 0x0B => {
-                    _ = try self.readCString();
-                    _ = try self.readCString();
+                    try self.checkText(try self.readCString());
+                    try self.checkText(try self.readCString());
                 },
                 // DBPointer: a namespace and an ObjectId
                 0x0C => {
@@ -627,7 +642,10 @@ pub fn BsonDeserializer(comptime Config: type) type {
                         const element = try self.readByte();
                         const key = try self.readCString();
                         // An array's keys are its indices.
-                        if (document) try self.repeats.add(self.allocator, key);
+                        if (document) {
+                            try self.checkText(key);
+                            try self.repeats.add(self.allocator, key);
+                        }
                         try self.skipElement(element, depth + 1);
                     }
                     if (self.index + 1 != end or self.input[self.index] != 0x00) return error.InvalidDocumentTerminator;
@@ -716,10 +734,8 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    var deserializer = try sliceDeserializer(allocator, input, .{
-        .max_input_bytes = effectiveMaxInputBytes(read_cfg),
-        .borrow_strings = true,
-    });
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
+    deserializer.can_borrow_strings = true;
     defer deserializer.deinit(allocator);
     return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
@@ -729,7 +745,7 @@ fn appendElementToBuffer(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slo
     try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, payload);
 }
 
-fn appendElementHeader(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slot: ElementSlot) !void {
+pub fn appendElementHeader(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slot: ElementSlot) !void {
     try buffer.append(BsonSerializer(WriteConfig).allocator, @backingInt(tag));
     try appendSlotName(buffer, slot);
 }
@@ -750,13 +766,16 @@ fn appendSlotName(buffer: *std.ArrayListUnmanaged(u8), slot: ElementSlot) !void 
     }
 }
 
-fn appendBsonString(buffer: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
+/// Appends the payload of a string element, refused unless it is UTF-8 or `trusted`. `buffer`, as for `appendElementHeader`
+/// and `appendInt32Payload`, is allocated with `std.heap.page_allocator`.
+pub fn appendText(buffer: *std.ArrayListUnmanaged(u8), value: []const u8, trusted: bool) !void {
+    if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;
     try appendInt32Payload(buffer, value.len + 1);
     try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, value);
     try buffer.append(BsonSerializer(WriteConfig).allocator, 0x00);
 }
 
-fn appendInt32Payload(buffer: *std.ArrayListUnmanaged(u8), value: usize) !void {
+pub fn appendInt32Payload(buffer: *std.ArrayListUnmanaged(u8), value: usize) !void {
     const len = std.math.cast(i32, value) orelse return error.LengthMismatch;
     var bytes: [4]u8 = undefined;
     try writeInt32Prefix(&bytes, @as(usize, @intCast(len)));
@@ -768,7 +787,7 @@ pub fn writeInt32Prefix(dst: []u8, value: usize) !void {
     appendLittleEndian(dst, @as(u32, @bitCast(len)));
 }
 
-fn encodeInteger(buffer: *[8]u8, value: anytype) !struct { tag: BsonType, bytes: []const u8 } {
+pub fn encodeInteger(buffer: *[8]u8, value: anytype) !struct { tag: BsonType, bytes: []const u8 } {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_int => {
             if (std.math.cast(i32, value)) |narrow| {
@@ -821,6 +840,11 @@ fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
 
 fn effectiveBorrowStrings(cfg: anytype) bool {
     if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
+    return false;
+}
+
+fn effectiveTrustedText(cfg: anytype) bool {
+    if (comptime meta.hasField(@TypeOf(cfg), "trusted_text")) return cfg.trusted_text;
     return false;
 }
 

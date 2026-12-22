@@ -12089,3 +12089,112 @@ test "bson refuses a length that its prefix cannot hold" {
     var prefix: [4]u8 = undefined;
     try std.testing.expectError(error.LengthMismatch, zerde.bson.writeInt32Prefix(&prefix, @as(usize, std.math.maxInt(i32)) + 1));
 }
+
+const BinaryFormats = .{ zerde.bin, zerde.msgpack, zerde.bson };
+
+/// `value` as `Format` writes it when told that its text is valid.
+fn writeTrusted(comptime Format: type, value: anytype) !std.Io.Writer.Allocating {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+    try zerde.serializeWith(Format, &out.writer, value, .{}, Format.WriteConfig{ .trusted_text = true });
+    return out;
+}
+
+fn expectTextRefused(comptime Format: type, comptime T: type, input: []const u8) !void {
+    try std.testing.expectError(error.InvalidUtf8, Format.parseSlice(T, allocator, input));
+    inline for (.{ Format.parseSliceWith, Format.parseSliceAliasedWith }) |parse| {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        _ = try parse(T, arena.allocator(), input, .{}, Format.ReadConfig{ .trusted_text = true });
+    }
+}
+
+test "the binary formats refuse text that is not UTF-8" {
+    const Field = struct { s: []const u8 };
+    const List = struct { l: []const []const u8 };
+    const Inline = struct { a: [1][]const u8 };
+    inline for (BinaryFormats) |Format| {
+        inline for (.{ Field{ .s = "\xff" }, List{ .l = &.{ "a", "\xff" } }, Inline{ .a = .{"\xff"} } }) |value| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try std.testing.expectError(error.InvalidUtf8, zerde.serialize(Format, &out.writer, value));
+            var written = try writeTrusted(Format, value);
+            defer written.deinit();
+            try expectTextRefused(Format, @TypeOf(value), written.written());
+        }
+    }
+}
+
+test "msgpack and bson refuse a key and a skipped member that are not UTF-8" {
+    const T = struct { a: u8 = 0 };
+    const msgpack_inputs = [_][]const u8{
+        "\x81\xa1x\xa1\xff", // a skipped string
+        "\x81\xa1\xff\x01", // a skipped member's key
+        "\x81\xa1x\x91\xa1\xff", // inside a skipped array
+        "\x81\xa1x\x81\xa1\xff\x01", // a key of a skipped map
+        "\x81\xa1x\x81\x01\xa1\xff", // a value of a skipped map
+    };
+    for (msgpack_inputs) |input| try expectTextRefused(zerde.msgpack, T, input);
+
+    const bson_bodies = [_][]const u8{
+        "\x02x\x00\x02\x00\x00\x00\xff\x00", // a skipped string
+        "\x0a\xff\x00", // a skipped member's key
+        "\x03x\x00\x08\x00\x00\x00\x0a\xff\x00\x00", // a key of a skipped document
+        "\x04x\x00\x0e\x00\x00\x00\x020\x00\x02\x00\x00\x00\xff\x00\x00", // inside a skipped array
+        "\x0bx\x00\xff\x00\x00", // a pattern
+        "\x0bx\x00a\x00\xff\x00", // its options
+        "\x0dx\x00\x02\x00\x00\x00\xff\x00", // code
+    };
+    for (bson_bodies) |body| {
+        const input = try bsonDocument(body);
+        defer allocator.free(input);
+        try expectTextRefused(zerde.bson, T, input);
+    }
+    // The keys of an array are not checked.
+    const array_key = try bsonDocument("\x04x\x00\x08\x00\x00\x00\x0a\xff\x00\x00");
+    defer allocator.free(array_key);
+    _ = try zerde.bson.parseSlice(T, allocator, array_key);
+
+    // A key kept as data: of a sorted map and of a `Value`.
+    const msgpack_key = "\x81\xa1m\x81\xa1\xff\x01";
+    const bson_key = try bsonDocument("\x03m\x00\x0c\x00\x00\x00\x10\xff\x00\x01\x00\x00\x00\x00");
+    defer allocator.free(bson_key);
+    const Map = struct { m: zerde.SortedMap(u8) };
+    try expectTextRefused(zerde.msgpack, Map, msgpack_key);
+    try expectTextRefused(zerde.bson, Map, bson_key);
+    const msgpack_value = "\x81\xa1s\xa1\xff";
+    const bson_value = try bsonDocument("\x02s\x00\x02\x00\x00\x00\xff\x00");
+    defer allocator.free(bson_value);
+    inline for (.{ zerde.msgpack, zerde.bson }, .{ .{ msgpack_key, msgpack_value }, .{ bson_key, bson_value } }) |Format, inputs| {
+        for ([_][]const u8{ inputs[0], inputs[1] }) |input| {
+            try std.testing.expectError(error.InvalidUtf8, zerde.value.parseSlice(Format, allocator, input));
+            var read = try zerde.value.parseSliceWith(Format, allocator, input, Format.ReadConfig{ .trusted_text = true });
+            read.deinit(allocator);
+        }
+    }
+}
+
+test "the binary formats carry any bytes in a byte field" {
+    const T = struct { a: [2]u8, b: zerde.ByteString };
+    const value: T = .{ .a = .{ 0xff, 0 }, .b = .{ .bytes = "\xff\x00" } };
+    inline for (BinaryFormats) |Format| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(Format, &out.writer, value);
+        const read = try Format.parseSlice(T, allocator, out.written());
+        defer zerde.free(allocator, read);
+        try std.testing.expectEqualDeep(value, read);
+    }
+}
+
+test "an aliased read of a binary format keeps the caller's config" {
+    const T = struct { s: []const u8 };
+    inline for (BinaryFormats) |Format| {
+        var written = try writeTrusted(Format, T{ .s = "\xff" });
+        defer written.deinit();
+        const config: Format.ReadConfig = .{ .trusted_text = true };
+        const read = try Format.parseSliceAliasedWith(T, allocator, written.written(), .{}, config);
+        const start = @intFromPtr(written.written().ptr);
+        try std.testing.expect(@intFromPtr(read.s.ptr) >= start and @intFromPtr(read.s.ptr) < start + written.written().len);
+    }
+}

@@ -9,14 +9,20 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const bulk = @import("bulk.zig");
 const StringToken = typed.StringToken;
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
+    /// Skips the UTF-8 check of text and keys, for input that has been checked already.
+    trusted_text: bool = false,
 };
-pub const WriteConfig = struct {};
+pub const WriteConfig = struct {
+    /// Skips the UTF-8 check of the text a write is given, for text that is known to be valid.
+    trusted_text: bool = false,
+};
 pub const ParseError = anyerror;
 
 const ArrayFrame = struct {
@@ -73,12 +79,15 @@ pub fn BinSerializer(comptime Config: type) type {
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(value)) return error.InvalidUtf8;
             try writeVarUInt(self.writer, value.len);
             try self.writer.writeAll(value);
         }
 
+        /// Bytes are not text: any are written.
         pub fn emitBytes(self: *Self, value: []const u8) !void {
-            try self.emitString(value);
+            try writeVarUInt(self.writer, value.len);
+            try self.writer.writeAll(value);
         }
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
@@ -281,7 +290,9 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
-            return try self.readLengthPrefixedBytes(allocator);
+            const token = try self.readLengthPrefixedBytes(allocator);
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(token.bytes)) return error.InvalidUtf8;
+            return token;
         }
 
         pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
@@ -439,10 +450,8 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    var deserializer = try sliceDeserializer(allocator, input, .{
-        .max_input_bytes = effectiveMaxInputBytes(read_cfg),
-        .borrow_strings = true,
-    });
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
+    deserializer.can_borrow_strings = true;
     return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
@@ -511,6 +520,11 @@ fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
 
 fn effectiveBorrowStrings(cfg: anytype) bool {
     if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
+    return false;
+}
+
+fn effectiveTrustedText(cfg: anytype) bool {
+    if (comptime meta.hasField(@TypeOf(cfg), "trusted_text")) return cfg.trusted_text;
     return false;
 }
 

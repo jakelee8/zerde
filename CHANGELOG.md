@@ -40,6 +40,7 @@
 - The binary format refuses more than 128 open arrays and pointers together (`error.BinaryNestingTooDeep`), and a varint with a bit above 64 (`error.IntegerOverflow`), which it dropped.
 - MessagePack compares the string and number keys of a skipped map by value, so a repeat in another spelling (`1` and `cc 01`) is `error.DuplicateField`. The byte `c1` is `error.UnexpectedToken`; it was `error.UnsupportedExtensionType`.
 - BSON refuses a skipped boolean byte above 1 (`error.InvalidBooleanValue`) and a binary of subtype 2 whose inner length is not the outer length minus 4 (`error.InvalidBinaryLength`), and reads only the data after that inner length. A field name that holds a NUL byte is a compile error. A member of a type zerde does not map is skipped, so under `deny_unknown_fields` it is `error.UnknownField` where it was `error.UnsupportedBsonType`.
+- The binary format, MessagePack and BSON refuse text that is not UTF-8 (`error.InvalidUtf8`), on read and on write: strings, keys, and in a skipped member its strings and keys (and in BSON its regular expressions). `[N]u8` and `ByteString` are bytes and are not checked.
 
 ### Added
 
@@ -80,6 +81,7 @@
 - CBOR `WriteConfig.deterministic` (default `false`): the core deterministic encoding of RFC 8949 §4.2.1: definite lengths, keys in bytewise order of their encoding, shortest exact float width, canonical NaN.
 - CBOR reads indefinite-length byte and text strings and tag 55799 (self-described CBOR).
 - `trusted_text` in the CBOR and JSON read and write configs (default `false`) skips the UTF-8 check of text known to be valid. See `bench/BULK.md`.
+- `trusted_text` in the read and write configs of the binary format, MessagePack and BSON does the same.
 - `cbor.canonicalize` returns the deterministic form of an item. `cbor.validate` checks an item.
 - `cbor.canonicalizeInto(dst, scratch, bytes)` and `cbor.canonicalScratchSize(n)` canonicalize into caller buffers without an allocator. The result is never longer than the input. A map key that is an array or map gives `error.UnexpectedType`.
 - `cbor.pullReader` and `json.pullReader`: an event reader (`zerde.Event`) over one item. It provides `skip`, `raw()` (the next item whole) and `readTyped`, and applies the mode, limits and repeated-key check of a typed read.
