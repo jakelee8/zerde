@@ -38,6 +38,7 @@
 - MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
 - The binary format refuses more than 128 open arrays and pointers together (`error.BinaryNestingTooDeep`), and a varint with a bit above 64 (`error.IntegerOverflow`), which it dropped.
+- MessagePack compares the string and number keys of a skipped map by value, so a repeat in another spelling (`1` and `cc 01`) is `error.DuplicateField`. The byte `c1` is `error.UnexpectedToken`; it was `error.UnsupportedExtensionType`.
 
 ### Added
 
@@ -161,6 +162,7 @@
 - A recursive type read from the binary format overflowed the stack on about 100 KB of input.
 - The binary format wrote `minInt(i64)` and could not read it.
 - On a 32-bit target, the binary format could not write or read an integer above 32 bits.
+- MessagePack could not skip an unknown member that holds an extension value, a timestamp for one.
 
 ## 0.1.0
 

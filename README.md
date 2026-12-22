@@ -237,7 +237,7 @@ A tagged union (`union(enum)`) is written in CBOR and JSON as its variant name w
 
 A variant can have an integer key like a struct field (`.fields = .{ .get = .{ .key = 2 } }`). A variant without a payload is then the bare integer. Any other variant is `{2: payload}`. Integer variant keys need a format with integer keys (CBOR). Text and integer keys can mix in one union.
 
-An enum is written as its name by default. Set `pub const serde = .{ .enum_repr = .integer }` on the enum, or `.enum_repr = .integer` at the call site, to write its number instead. Such an enum reads only a number. An enum in name form reads a name or a number. A value of a non-exhaustive enum that has no name is written as its number in every format.
+An enum is written as its name by default (MessagePack and the binary format write its number). Set `pub const serde = .{ .enum_repr = .integer }` on the enum, or `.enum_repr = .integer` at the call site, to write its number instead. Such an enum reads only a number. An enum in name form reads a name or a number. A value of a non-exhaustive enum that has no name is written as its number in every format.
 
 ### Untagged unions
 
@@ -311,7 +311,7 @@ Both readers accept the well-formed forms of their format that a typed value can
 - more than 128 open containers (`error.CborNestingTooDeep`, `error.JsonNestingTooDeep`), so a hostile input cannot exhaust the stack; and a CBOR length that claims more items than the input has bytes
 - a CBOR map with two equal keys (`error.DuplicateField`). The check covers every map, including those in skipped values. Keys are equal as RFC 8949 §5.6.1 defines: `1` and `1.0` are different keys, `0.0` and `-0.0` are the same, and NaNs are the same when their significands match. Arrays, maps and tagged keys compare by value, so two spellings of one key are one key.
 - a CBOR tag other than 55799 (self-described CBOR) around a value that a typed field reads (`error.UnexpectedTag`). A skipped value may carry any tag, unless `allowed_tags` restricts tags.
-- an object or map that names a key twice, in every format and every read (typed or `zerde.value`), at any depth, including skipped values. The error is `error.DuplicateField`, except for ZON, which reports `error.ParseZon` from the Zig parser. A JSON name is compared as decoded text (`a` and `\u0061` are one name). RFC 8259 §4 leaves repeated names to the reader; zerde refuses them, as `std.json` does by default. A struct that denies unknown members without extras refuses the object at its first undeclared key (`error.UnknownField`), so a repeat of that key is never reached.
+- an object or map that names a key twice, in every format and every read (typed or `zerde.value`), at any depth, including skipped values. The error is `error.DuplicateField`, except for ZON, which reports `error.ParseZon` from the Zig parser. A JSON name is compared as decoded text (`a` and `\u0061` are one name). A MessagePack string or number key is compared by its value, so `1` and `cc 01` are one key, and the integer `1` and the float `1.0` are two. An array, map or extension key is compared by its encoded bytes, so two spellings of one are two keys. RFC 8259 §4 leaves repeated names to the reader; zerde refuses them, as `std.json` does by default. A struct that denies unknown members without extras refuses the object at its first undeclared key (`error.UnknownField`), so a repeat of that key is never reached.
 - in a dynamic `Value`: a JSON integer beyond 128 bits (`error.InvalidNumber`); a float literal too large for a double (`error.FloatOutOfRange`); a CBOR map key that is not text (`error.UnexpectedType`); a tag (`error.UnexpectedTag`); and a simple value other than false, true and null (`error.UnexpectedToken`). A struct reads text and integer keys and skips a key of another type with its value.
 - a JSON text that starts with a byte order mark
 
@@ -328,6 +328,10 @@ Numbers in the text formats other than JSON:
 Each refuses more than 128 open containers (`error.BinaryNestingTooDeep`, `error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`), so a hostile input cannot exhaust the stack. In the binary format a pointer counts as a container, since a recursive type would otherwise let the input choose the depth.
 
 The binary format writes an integer as a varint of at most 64 bits. A varint with a bit above 64 is `error.IntegerOverflow`. A longer spelling of a value (`80 80 00` for 0) is read, so these bytes are not a canonical form: do not compare or sign them as one.
+
+MessagePack writes an enum as its number, whatever its `enum_repr`, so that stored data stays readable. A read takes a number or a name, and only a number for an enum with `enum_repr = .integer`.
+
+A MessagePack extension value (a timestamp, for one) is skipped when it is in a member that no field declares. A typed or `zerde.value` read of one is `error.UnsupportedExtensionType`.
 
 ### Bounds and `check`
 

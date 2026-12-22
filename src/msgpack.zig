@@ -35,13 +35,31 @@ const Container = struct {
     keys: usize = 0,
 };
 
-/// A map key the deserializer has read: the payload of a text key, or the whole encoded item of any other (met only in a
-/// skipped map). A text key never equals another kind of key.
-pub const RecordedKey = struct { bytes: []const u8, text: bool };
+/// A map key the deserializer has read; keys of different kinds are never equal. A string or a number is compared by its
+/// value, so two spellings of one are one key. Only a skipped map holds anything but `text`.
+pub const RecordedKey = union(enum) {
+    /// The payload of a string.
+    text: []const u8,
+    /// The payload of a byte string.
+    bytes: []const u8,
+    integer: i128,
+    /// The bits of the value as an `f64`.
+    float: u64,
+    /// The whole encoded item: nil, a bool, an array, a map or an extension.
+    other: []const u8,
+};
 
 fn recordedOrder(a: RecordedKey, b: RecordedKey) std.math.Order {
-    if (a.text != b.text) return std.math.order(@intFromBool(a.text), @intFromBool(b.text));
-    return std.mem.order(u8, a.bytes, b.bytes);
+    const Kind = std.meta.Tag(RecordedKey);
+    const kinds = std.math.order(@backingInt(@as(Kind, a)), @backingInt(@as(Kind, b)));
+    if (kinds != .eq) return kinds;
+    return switch (a) {
+        .text => |payload| std.mem.order(u8, payload, b.text),
+        .bytes => |payload| std.mem.order(u8, payload, b.bytes),
+        .integer => |value| std.math.order(value, b.integer),
+        .float => |bits| std.math.order(bits, b.float),
+        .other => |item| std.mem.order(u8, item, b.other),
+    };
 }
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) MsgpackSerializer(@TypeOf(cfg)) {
@@ -448,7 +466,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         /// The next key of the map being read, recorded for the repeat check when the map closes.
         pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
             const token = (try self.nextSortedKey(allocator)) orelse return null;
-            try self.repeats.add(self.allocator, .{ .bytes = token.bytes, .text = true });
+            try self.repeats.add(self.allocator, .{ .text = token.bytes });
             return token;
         }
 
@@ -464,7 +482,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
             if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
-                try self.repeats.add(self.allocator, .{ .bytes = key, .text = true });
+                try self.repeats.add(self.allocator, .{ .text = key });
             }
             return .unknown;
         }
@@ -554,22 +572,14 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// Steps over one value with `depth` containers open around it, refusing a map that repeats a key, at any depth.
-        fn skipOne(self: *Self, depth: usize) !void {
+        fn skipOne(self: *Self, depth: usize) anyerror!void {
             const tag = try self.readByte();
             switch (classify(tag)) {
                 .nil, .boolean => {},
                 .integer => _ = try self.decodeInteger(tag),
                 .float => _ = try self.decodeFloat(tag),
-                .string => {
-                    const len = try decodeRawLen(self, tag, .string);
-                    if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
-                    self.index += len;
-                },
-                .binary => {
-                    const len = try decodeRawLen(self, tag, .binary);
-                    if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
-                    self.index += len;
-                },
+                .string => try self.skipBytes(try decodeRawLen(self, tag, .string)),
+                .binary => try self.skipBytes(try decodeRawLen(self, tag, .binary)),
                 .array => {
                     if (depth >= self.stack.len) return error.MsgpackNestingTooDeep;
                     const len = try decodeContainerLen(self, tag, .array);
@@ -580,22 +590,58 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                     const len = try decodeContainerLen(self, tag, .map);
                     const first = self.repeats.mark();
                     for (0..len) |_| {
-                        const start = self.index;
-                        const key_tag = try self.peekByte();
-                        if (classify(key_tag) == .string) {
-                            self.index += 1;
-                            try self.repeats.add(self.allocator, .{ .bytes = try self.readBorrowedStringTagged(key_tag), .text = true });
-                        } else {
-                            try self.skipOne(depth + 1);
-                            try self.repeats.add(self.allocator, .{ .bytes = self.input[start..self.index], .text = false });
-                        }
+                        const key = try self.skipKey(depth + 1);
+                        try self.repeats.add(self.allocator, key);
                         try self.skipOne(depth + 1);
                     }
                     try self.repeats.close(first);
                 },
-                .extension => return error.UnsupportedExtensionType,
+                .extension => {
+                    const len: usize = switch (tag) {
+                        0xc7 => try self.readByte(),
+                        0xc8 => try self.readBig(u16),
+                        0xc9 => try self.readBig(u32),
+                        // fixext 1, 2, 4, 8 and 16
+                        else => @as(usize, 1) << @intCast(tag - 0xd4),
+                    };
+                    // the type byte, then the data
+                    try self.skipBytes(1);
+                    try self.skipBytes(len);
+                },
                 .invalid => return error.UnexpectedToken,
             }
+        }
+
+        /// Steps over a key of a skipped map, and gives what the repeat check compares.
+        fn skipKey(self: *Self, depth: usize) !RecordedKey {
+            const start = self.index;
+            const tag = try self.peekByte();
+            switch (classify(tag)) {
+                .string => return .{ .text = try self.readBorrowedString() },
+                .binary => {
+                    self.index += 1;
+                    const len = try decodeRawLen(self, tag, .binary);
+                    try self.skipBytes(len);
+                    return .{ .bytes = self.input[self.index - len .. self.index] };
+                },
+                .integer => {
+                    self.index += 1;
+                    return .{ .integer = try self.decodeInteger(tag) };
+                },
+                .float => {
+                    self.index += 1;
+                    return .{ .float = @bitCast(try self.decodeFloat(tag)) };
+                },
+                else => {
+                    try self.skipOne(depth);
+                    return .{ .other = self.input[start..self.index] };
+                },
+            }
+        }
+
+        fn skipBytes(self: *Self, len: usize) !void {
+            if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
+            self.index += len;
         }
 
         fn push(self: *Self, container: Container) !void {
@@ -657,7 +703,8 @@ fn classify(tag: u8) HeaderClass {
         0xd9...0xdb, 0xa0...0xbf => .string,
         0xdc, 0xdd, 0x90...0x9f => .array,
         0xde, 0xdf, 0x80...0x8f => .map,
-        0xc7...0xc9, 0xd4...0xd8, 0xc1 => .extension,
+        0xc7...0xc9, 0xd4...0xd8 => .extension,
+        0xc1 => .invalid,
     };
 }
 

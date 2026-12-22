@@ -11949,3 +11949,61 @@ test "bin holds pointers and arrays together to 128 levels" {
     defer zerde.free(allocator, pairs);
     try std.testing.expectEqual(@as(usize, 130), pairs.len);
 }
+
+test "msgpack skips an extension value by its length" {
+    const T = struct { a: u8 };
+    const extensions = [_][]const u8{
+        "\xd4\x01\x00",
+        "\xd5\x01\x00\x00",
+        "\xd6\xff\x00\x00\x00\x00",
+        "\xd7\xff" ++ &@as([8]u8, @splat(0)),
+        "\xd8\x01" ++ &@as([16]u8, @splat(0)),
+        "\xc7\x02\x05\x00\x00",
+        "\xc8\x00\x02\x05\x00\x00",
+        "\xc9\x00\x00\x00\x02\x05\x00\x00",
+    };
+    for (extensions) |extension| {
+        const input = try std.mem.concat(allocator, u8, &.{ "\x82\xa1x", extension, "\xa1a\x07" });
+        defer allocator.free(input);
+        try std.testing.expectEqual(@as(u8, 7), (try zerde.msgpack.parseSlice(T, allocator, input)).a);
+        // Cut inside the extension.
+        try std.testing.expectError(error.UnexpectedEndOfInput, zerde.msgpack.parseSlice(T, allocator, input[0 .. 3 + extension.len - 1]));
+        try std.testing.expectError(error.UnsupportedExtensionType, zerde.value.parseSlice(zerde.msgpack, allocator, input));
+    }
+    try std.testing.expectError(error.UnexpectedToken, zerde.msgpack.parseSlice(T, allocator, "\x82\xa1x\xc1\xa1a\x07"));
+}
+
+test "msgpack compares the keys of a skipped map by value" {
+    const T = struct { a: u8 = 0 };
+    const one_key = [_][2][]const u8{
+        .{ "\x01", "\x01" },
+        .{ "\x01", "\xcc\x01" },
+        .{ "\x01", "\xd3\x00\x00\x00\x00\x00\x00\x00\x01" },
+        .{ "\xff", "\xd0\xff" },
+        .{ "\xa1k", "\xd9\x01k" },
+        .{ "\xc4\x01k", "\xc5\x00\x01k" },
+        .{ "\xca\x3f\x80\x00\x00", "\xcb\x3f\xf0\x00\x00\x00\x00\x00\x00" },
+        .{ "\xc0", "\xc0" },
+        .{ "\x91\x01", "\x91\x01" },
+    };
+    const two_keys = [_][2][]const u8{
+        .{ "\x01", "\x02" },
+        .{ "\x01", "\xca\x3f\x80\x00\x00" },
+        .{ "\x01", "\xa1\x01" },
+        .{ "\xa1k", "\xc4\x01k" },
+        .{ "\xa1k", "\xa1j" },
+        .{ "\xc0", "\xc2" },
+        // An array is compared by its bytes, so two spellings of one are two keys.
+        .{ "\x91\x01", "\x91\xcc\x01" },
+    };
+    for (one_key) |keys| {
+        const input = try std.mem.concat(allocator, u8, &.{ "\x81\xa1x\x82", keys[0], "\x00", keys[1], "\x00" });
+        defer allocator.free(input);
+        try std.testing.expectError(error.DuplicateField, zerde.msgpack.parseSlice(T, allocator, input));
+    }
+    for (two_keys) |keys| {
+        const input = try std.mem.concat(allocator, u8, &.{ "\x81\xa1x\x82", keys[0], "\x00", keys[1], "\x00" });
+        defer allocator.free(input);
+        _ = try zerde.msgpack.parseSlice(T, allocator, input);
+    }
+}

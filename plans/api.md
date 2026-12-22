@@ -107,17 +107,6 @@ in YAML.
 
 **Acceptance.** Tests of a BOM-prefixed JSON text (refused or skipped, as designed) and YAML text (accepted).
 
-## (h) MessagePack ignores `enum_repr`
-
-**Problem.** `MsgpackDeserializer.readEnumTag` (`src/msgpack.zig:355`) takes a number or a name whatever the enum's
-`enum_repr`. An enum declared `.integer` therefore reads a string in MessagePack but not in CBOR or JSON.
-
-**Proposed design.** Honour `enum_repr` in `readEnumTag`, as `typed.decodeEnumValue` does.
-
-**Open questions.** None.
-
-**Acceptance.** A MessagePack read of a string into an `.integer` enum is `error.UnexpectedType`. A mutant covers it.
-
 ## (i) Default-path cost
 
 **Problem.** Measured against the branch's base (`03beb0e`) with no new option set, three alternating runs per suite
