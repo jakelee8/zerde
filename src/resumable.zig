@@ -220,7 +220,9 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
         const Self = @This();
 
         pub fn init(sink: Sink, allocator: Allocator) Self {
-            return .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };
+            var self: Self = .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };
+            sink.fresh(@as(*[1]Sink.Of(T), &self.dest));
+            return self;
         }
 
         /// Takes the next chunk of input, all of it, and says whether the value is complete. Bytes after the end of

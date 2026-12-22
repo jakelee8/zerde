@@ -304,6 +304,8 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/msgpack_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_read.Named" },
         .{ "tests/compile_fail/bson_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_write.Named" },
         .{ "tests/compile_fail/bson_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_read.Named" },
+        .{ "tests/compile_fail/wire_empty_item.zig", "a wire list item of size 0 has no wire layout: wire_empty_item.Empty" },
+        .{ "tests/compile_fail/wire_stream_default.zig", "a default text has no place in the stream (`StreamResumable`): wire_stream_default.Named" },
     }) |case| {
         const compile_fail = b.addTest(.{
             .root_module = b.createModule(.{

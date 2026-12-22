@@ -27,7 +27,7 @@
 - A field `rename` that is not valid UTF-8 is a compile error.
 - A `Raw` field's `validate` under a wire read (`wire.decode`, `wire.decodeInto`, `wire.Resumable`, `wire.StreamResumable`) needs the new field option `validate_bytes`, the most bytes the validator allocates for one item, and is a compile error without it; use `0` for a validator that allocates nothing. A typed read is unchanged unless it states `validate_bytes`.
 - A struct with a `check` that holds a text or byte string is a compile error under `wire.StreamResumable` itself, and under `streamRegionSizes`: the string stays in the stream and the check read output bytes at its stream offset (or got `error.OffsetOutOfRange`) instead of the text. A `Raw` and a sorted map's key are copied into the output and keep working.
-- `wire.encode` takes the read config of a decode of the same type as a new last comptime parameter, `read_cfg`, and holds its rebuild to that read's limits (`error.LengthOutOfBounds`, `error.TooManyItems`, the format's nesting error). Every list that is not a list of scalars needs a bound for it (a field's `max_len`, or `max_items` in `read_cfg`): a compile error otherwise. `wire.fromWire` takes a new second parameter, `limited`: `null` for what it did, or `wire.Limited(Format, serde_cfg, read_cfg)`.
+- `wire.encode` takes the read config of a decode of the same type as a new last comptime parameter, `read_cfg`, and holds its rebuild to that read's limits (`error.LengthOutOfBounds`, `error.TooManyItems`, the format's nesting error). Every list that is not a list of scalars needs a bound for it (a field's `max_len`, or `max_items` in `read_cfg`): a compile error otherwise. `wire.fromWire` takes a new second parameter, `limited`: `null` for no read limits, or `wire.Limited(Format, serde_cfg, read_cfg)`.
 - `json.JsonSerializer` takes a second comptime parameter after `Config`: `mode` (`.plain`, `.canonical`, `.canonical_buffered`), as `cbor.CborSerializer` has `deterministic`. `json.serializer` builds the type from the write config.
 - `meta.FieldOrder` has a new value, `.utf16`, so a `switch` over every value of it no longer compiles until it handles it.
 - `reflect.Kind` has a new value, `.@"packed"`, so a `switch` over every value of it no longer compiles until it handles it.
@@ -45,6 +45,12 @@
 - MessagePack compares the string and number keys of a skipped map by value, so a repeat in another spelling (`1` and `cc 01`) is `error.DuplicateField`. The byte `c1` is `error.UnexpectedToken`; it was `error.UnsupportedExtensionType`.
 - BSON refuses a skipped boolean byte above 1 (`error.InvalidBooleanValue`) and a binary of subtype 2 whose inner length is not the outer length minus 4 (`error.InvalidBinaryLength`), and reads only the data after that inner length. A field name that holds a NUL byte is a compile error. A member of a type zerde does not map is skipped, so under `deny_unknown_fields` it is `error.UnknownField` where it was `error.UnsupportedBsonType`.
 - The binary format, MessagePack and BSON refuse text that is not UTF-8 (`error.InvalidUtf8`), on read and on write: strings, keys, and in a skipped member its strings and keys (and in BSON its regular expressions). `[N]u8` and `ByteString` are bytes and are not checked.
+- `wire.fromWire` with `limited = null` refuses more than 128 open containers with `error.WireNestingTooDeep`, a new member of `wire.LimitError`.
+- A declared default that holds a text or byte string that is not empty (other than a sorted map's key) is a compile error under `wire.StreamResumable` and `streamRegionSizes`: a span there is a stream position, and a default is not in the stream.
+- A sink of the typed walk (`zerde.typed`) declares `fresh(items)`, which gets the new destinations of a read, and its `none`, `unionVoid` and `fromDefault` take the destination to write to and return nothing.
+- A slice whose element has size 0 on the wire (`[]const struct {}`, `[]const [0]u8`) is a compile error in `wire.Wire(T)` and everything built on it. The read gave a span that lost the count.
+- `zerde.wasm.bytesFromDescriptor` returns `error{NullPointer}![]const u8`, and it and the parse helpers that take a `Slice` refuse a pointer of 0 with a length other than 0 (`error.NullPointer`).
+- The `zerde.wasm` serialize helpers return `error.OutOfMemory` when their buffer cannot grow. It was `error.WriteFailed` with some formats.
 
 ### Added
 
@@ -175,6 +181,10 @@
 - MessagePack could not skip an unknown member that holds an extension value, a timestamp for one.
 - BSON refused an unknown top-level member of a type it does not map, such as the `_id` ObjectId of a MongoDB document or a datetime.
 - A binary of subtype 2 read as its inner length followed by the data.
+- A wire decode pointed the span of a default text or list at static memory, outside the input and the arena (`error.OffsetOutOfRange` natively, a span into the module's data on wasm32). The default is copied into the output, and the region sizes count it.
+- A wire decode left bytes the arena held before in the padding and unused union bytes of the items its spans name.
+- `wire.fromWire` with no limits recursed until the stack overflowed on a span that names its own container.
+- A `zerde.wasm` parse of a descriptor with a null pointer cast it, with a length of 0 and with any other.
 
 ## 0.1.0
 
