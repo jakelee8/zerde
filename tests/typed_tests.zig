@@ -11894,3 +11894,58 @@ test "a resumable read takes a config of the named type" {
     _ = try decoder.feed("\x62ab");
     try std.testing.expectEqualStrings("ab", try decoder.finish());
 }
+
+// The binary format, MessagePack and BSON with hostile input.
+
+test "bin carries the ends of the 64-bit integers" {
+    const T = struct { a: i64, b: i64, c: u64, d: u64, e: i64 };
+    const value: T = .{ .a = std.math.minInt(i64), .b = std.math.maxInt(i64), .c = 0, .d = std.math.maxInt(u64), .e = -1 };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.bin.serialize(&out.writer, value);
+    try std.testing.expectEqualDeep(value, try zerde.bin.parseSlice(T, allocator, out.written()));
+}
+
+test "bin refuses a varint with a bit above 64" {
+    for ([_][]const u8{
+        "\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02",
+        "\x81\x80\x80\x80\x80\x80\x80\x80\x80\x7e",
+        "\x80\x80\x80\x80\x80\x80\x80\x80\x80\x81\x00",
+    }) |input| {
+        try std.testing.expectError(error.IntegerOverflow, zerde.bin.parseSlice(u64, allocator, input));
+    }
+    // A longer spelling of a value is read.
+    try std.testing.expectEqual(@as(u64, 0), try zerde.bin.parseSlice(u64, allocator, "\x80\x80\x00"));
+}
+
+test "bin holds pointers and arrays together to 128 levels" {
+    const Node = struct { next: ?*const @This() };
+    const hostile = try allocator.alloc(u8, 1 << 20);
+    defer allocator.free(hostile);
+    @memset(hostile, 1);
+    try std.testing.expectError(error.BinaryNestingTooDeep, zerde.bin.parseSlice(Node, allocator, hostile));
+
+    var input: [130]u8 = @splat(1);
+    input[128] = 0;
+    const list = try zerde.bin.parseSlice(Node, allocator, input[0..129]);
+    zerde.free(allocator, list);
+    input[128] = 1;
+    input[129] = 0;
+    try std.testing.expectError(error.BinaryNestingTooDeep, zerde.bin.parseSlice(Node, allocator, &input));
+
+    // A list and a pointer at each level: 63 of them and the empty list at the end are 127 containers.
+    const Tree = struct { kids: []const *const @This() };
+    var tree: [65]u8 = @splat(1);
+    tree[63] = 0;
+    const deep = try zerde.bin.parseSlice(Tree, allocator, tree[0..64]);
+    zerde.free(allocator, deep);
+    tree[63] = 1;
+    tree[64] = 0;
+    try std.testing.expectError(error.BinaryNestingTooDeep, zerde.bin.parseSlice(Tree, allocator, &tree));
+
+    // Pointers beside each other do not add up.
+    const Pair = struct { first: *const u8, second: *const u8 };
+    const pairs = try zerde.bin.parseSlice([]const Pair, allocator, "\x82\x01" ++ &@as([260]u8, @splat(7)));
+    defer zerde.free(allocator, pairs);
+    try std.testing.expectEqual(@as(usize, 130), pairs.len);
+}

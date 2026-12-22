@@ -1790,6 +1790,8 @@ fn deserializePointer(
         },
         .one => {
             if (comptime @TypeOf(rc) != NoRead) return resume_read.one(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            if (@hasDecl(DeserializerType, "enterPointer")) try deserializer.enterPointer();
+            defer if (@hasDecl(DeserializerType, "leavePointer")) deserializer.leavePointer();
             const ptr = try allocator.create(Out(info.child));
             errdefer allocator.destroy(ptr);
             try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);

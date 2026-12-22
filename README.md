@@ -323,6 +323,12 @@ Numbers in the text formats other than JSON:
 - TOML, YAML and `zerde.Value` write a float with a point or an exponent (`2.0`, `1e+39`; `-0.0`), so that it reads back as a float where the format has a separate integer. Infinity and NaN are `inf`, `-inf`, `nan` in TOML and `.inf`, `-.inf`, `.nan` in YAML.
 - ZON decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.
 
+### What the binary format, MessagePack and BSON readers accept
+
+Each refuses more than 128 open containers (`error.BinaryNestingTooDeep`, `error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`), so a hostile input cannot exhaust the stack. In the binary format a pointer counts as a container, since a recursive type would otherwise let the input choose the depth.
+
+The binary format writes an integer as a varint of at most 64 bits. A varint with a bit above 64 is `error.IntegerOverflow`. A longer spelling of a value (`80 80 00` for 0) is read, so these bytes are not a canonical form: do not compare or sign them as one.
+
 ### Bounds and `check`
 
 A field can carry bounds in `serde.fields` (type or call site). `.min_len` and `.max_len` bound the length of text, a `ByteString`, a `Raw` item or an array slice. `.min` and `.max` bound an integer. Bounds also apply to the value inside an optional. A length is checked before its memory is allocated wherever the format states it first (a CBOR definite array or string). An indefinite CBOR array or a JSON array is counted as it is read and stops at `max_len`. A violation is `error.LengthOutOfBounds` or `error.ValueOutOfRange`.

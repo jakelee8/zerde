@@ -1116,6 +1116,12 @@ MUTANTS = [
     ("resumable.zig", "longest = @max(longest, typed.longestVariantName(T, info, cfg));", "for (info.field_names) |name| {\n                    longest = @max(longest, name.len);\n                };"),
     ("resumable.zig", "                else => return error.UnexpectedToken,\n            },\n            else => {},", "                else => {},\n            },\n            else => {},"),
     ("chunk.zig", "\"max_depth\", @as(usize, cbor.max_nesting)", "\"max_depth\", cbor.max_nesting"),
+    ("bin.zig", "if (shift == 63 and byte > 1) return error.IntegerOverflow;", "if (shift == 63 and byte > 127) return error.IntegerOverflow;"),
+    ("bin.zig", "return @bitCast((zigzag >> 1) ^ (0 -% (zigzag & 1)));", "return if (zigzag & 1 == 0) @intCast(zigzag >> 1) else -@as(i64, @intCast((zigzag >> 1) + 1));"),
+    ("bin.zig", "if (self.openDepth() >= self.array_stack.len) return error.BinaryNestingTooDeep;", "if (self.array_stack_len >= self.array_stack.len) return error.BinaryNestingTooDeep;"),
+    ("bin.zig", "return self.array_stack_len + self.pointer_depth;", "return self.array_stack_len;"),
+    ("bin.zig", "self.pointer_depth -= 1;", "_ = self;"),
+    ("typed.zig", "if (@hasDecl(DeserializerType, \"enterPointer\")) try deserializer.enterPointer();\n            defer if (@hasDecl(DeserializerType, \"leavePointer\")) deserializer.leavePointer();\n", ""),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
