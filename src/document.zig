@@ -1,0 +1,425 @@
+//! The document tree of the formats that parse a whole text before the typed read (TOML and YAML), and the pull
+//! deserializer that walks it.
+//!
+//! The `Storage` of a document owns every table, array and rewritten string, so nothing in the tree is freed by itself: its
+//! `deinit` frees them, without recursion, however deep the document is. They are allocated straight from the caller's
+//! allocator, not through an arena of their own: a read that keeps its strings gives an arena, and an arena on an arena takes
+//! several times the memory.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const diagnostic_mod = @import("diagnostic.zig");
+const typed = @import("typed.zig");
+const bulk = @import("bulk.zig");
+
+const Number = typed.Number;
+const StringToken = typed.StringToken;
+const ValueKind = typed.ValueKind;
+
+/// The most containers a document may hold open at once.
+pub const max_nesting = 128;
+
+/// A float: its value as a double, and the number's text in the input, from which a field wider than a double reads it. The
+/// text is empty for the words for infinity and NaN.
+pub const Float = struct {
+    value: f64,
+    text: []const u8 = "",
+
+    /// Infinite only because the number is too large for a double (`1e999`), which a read into less than a wider float refuses
+    /// (`error.FloatOutOfRange`) where an `inf` literal is a value.
+    pub fn outOfRange(self: Float) bool {
+        return std.math.isInf(self.value) and self.text.len != 0;
+    }
+};
+
+/// A string's `allocated` says that its bytes are not in the input: the document's storage keeps them.
+pub const Node = union(enum) {
+    null,
+    bool: bool,
+    integer: i128,
+    float: Float,
+    string: StringToken,
+    /// A plain YAML `yes`, `no`, `on`, `off`, `y` or `n`: text, which a `bool` field also reads.
+    bool_word: struct { text: []const u8, value: bool },
+    array: *Array,
+    table: *Table,
+
+    pub fn kind(self: Node) ValueKind {
+        return switch (self) {
+            .null => .null,
+            .bool => .bool,
+            .integer, .float => .number,
+            .string, .bool_word => .string,
+            .array => .array,
+            .table => .object,
+        };
+    }
+};
+
+pub const Array = struct {
+    items: std.ArrayList(Node) = .empty,
+    /// The array that the storage made before this one.
+    older: ?*Array = null,
+};
+
+pub const Entry = struct {
+    key: StringToken,
+    value: Node,
+};
+
+/// A table from this many entries on keeps `order`, below it `find` scans. A power of two: the runs are the binary form of
+/// the count.
+const index_threshold = 16;
+
+/// The members of a table or a mapping, in the order of the text.
+///
+/// The index orders the entries by key with comparisons only: a hash without a secret seed can be attacked with keys that
+/// collide. `order` holds the entry indexes as sorted runs whose sizes are the powers of two in the binary form of the count,
+/// largest first, so an insert costs O(log² n) amortized and a lookup O(log² n).
+pub const Table = struct {
+    entries: std.ArrayList(Entry) = .empty,
+    order: std.ArrayList(u32) = .empty,
+    /// How TOML made the table: as the parent of a header's table, by a dotted key, or by a header (the root included).
+    state: enum { implicit, dotted, explicit } = .implicit,
+    /// The table that the storage made before this one.
+    older: ?*Table = null,
+
+    pub fn find(self: *const Table, key: []const u8) ?*Entry {
+        const entries = self.entries.items;
+        if (entries.len < index_threshold) {
+            for (entries) |*entry| {
+                if (std.mem.eql(u8, entry.key.bytes, key)) return entry;
+            }
+            return null;
+        }
+        const Search = struct {
+            entries: []const Entry,
+            key: []const u8,
+
+            fn order(search: @This(), index: u32) std.math.Order {
+                return std.mem.order(u8, search.key, search.entries[index].key.bytes);
+            }
+        };
+        const search: Search = .{ .entries = entries, .key = key };
+        var start: usize = 0;
+        var rest = entries.len;
+        while (rest != 0) {
+            const run_len = @as(usize, 1) << std.math.log2_int(usize, rest);
+            const run = self.order.items[start..][0..run_len];
+            if (std.sort.binarySearch(u32, run, search, Search.order)) |at| return &entries[run[at]];
+            start += run_len;
+            rest -= run_len;
+        }
+        return null;
+    }
+
+    pub fn add(self: *Table, allocator: Allocator, key: StringToken, value: Node) error{ DuplicateField, OutOfMemory }!void {
+        if (self.find(key.bytes) != null) return error.DuplicateField;
+        try self.entries.append(allocator, .{ .key = key, .value = value });
+        const count = self.entries.items.len;
+        if (count < index_threshold) return;
+        const first: usize = if (count == index_threshold) 0 else count - 1;
+        for (first..count) |index| try self.order.append(allocator, @intCast(index));
+        // The last run is the new entry and the smaller runs it merges with: its size is the lowest set bit of the count.
+        const Less = struct {
+            fn less(entries: []const Entry, a: u32, b: u32) bool {
+                return std.mem.lessThan(u8, entries[a].key.bytes, entries[b].key.bytes);
+            }
+        };
+        std.sort.pdq(u32, self.order.items[count - (count & (~count +% 1)) ..], @as([]const Entry, self.entries.items), Less.less);
+    }
+};
+
+/// The memory of one document.
+pub const Storage = struct {
+    allocator: Allocator,
+    tables: ?*Table = null,
+    arrays: ?*Array = null,
+    strings: std.ArrayList([]u8) = .empty,
+
+    pub fn newTable(self: *Storage) Allocator.Error!*Table {
+        const table = try self.allocator.create(Table);
+        table.* = .{ .older = self.tables };
+        self.tables = table;
+        return table;
+    }
+
+    pub fn newArray(self: *Storage) Allocator.Error!*Array {
+        const array = try self.allocator.create(Array);
+        array.* = .{ .older = self.arrays };
+        self.arrays = array;
+        return array;
+    }
+
+    /// Takes over the bytes of `builder`, a string that is not in the input.
+    pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) Allocator.Error![]const u8 {
+        try self.strings.ensureUnusedCapacity(self.allocator, 1);
+        const bytes = try builder.toOwnedSlice(self.allocator);
+        self.strings.appendAssumeCapacity(bytes);
+        return bytes;
+    }
+
+    pub fn deinit(self: *Storage) void {
+        while (self.tables) |table| {
+            self.tables = table.older;
+            table.entries.deinit(self.allocator);
+            table.order.deinit(self.allocator);
+            self.allocator.destroy(table);
+        }
+        while (self.arrays) |array| {
+            self.arrays = array.older;
+            array.items.deinit(self.allocator);
+            self.allocator.destroy(array);
+        }
+        for (self.strings.items) |bytes| self.allocator.free(bytes);
+        self.strings.deinit(self.allocator);
+    }
+};
+
+/// What a format's parser returns.
+pub const Parsed = struct {
+    root: Node,
+    /// The input holds no content, which is also how a struct without fields is written.
+    empty: bool = false,
+};
+
+/// The deserializer over the tree that `Dialect.parse(&storage, input, &offset)` builds; `offset` is set to the input position of
+/// a parse failure. `Dialect.nesting_error` and `Dialect.state_error` are the format's names for those failures.
+pub fn Deserializer(comptime Dialect: type) type {
+    return struct {
+        storage: Storage,
+        input: []const u8,
+        owns_input: bool,
+        /// Set by an aliased read, which keeps the bytes of its strings.
+        can_borrow_strings: bool = false,
+        root: Node,
+        empty_document: bool,
+        current: ?*const Node = null,
+        stack: [max_nesting]Frame = undefined,
+        stack_len: usize = 0,
+        empty_table: Table = .{},
+
+        const Self = @This();
+
+        const Frame = union(enum) {
+            array: struct { array: *Array, index: usize },
+            object: struct { table: *Table, index: usize },
+        };
+
+        pub fn init(
+            allocator: Allocator,
+            input: []const u8,
+            owns_input: bool,
+            diagnostic: ?*diagnostic_mod.Diagnostic,
+        ) !Self {
+            var storage: Storage = .{ .allocator = allocator };
+            errdefer storage.deinit();
+            var offset: ?usize = null;
+            errdefer if (diagnostic) |d| {
+                d.location.offset = offset;
+            };
+            if (!bulk.validUtf8(input)) {
+                offset = invalidUtf8Offset(input);
+                return error.InvalidUtf8;
+            }
+            const parsed = try Dialect.parse(&storage, input, &offset);
+            return .{
+                .storage = storage,
+                .input = input,
+                .owns_input = owns_input,
+                .root = parsed.root,
+                .empty_document = parsed.empty,
+            };
+        }
+
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            self.storage.deinit();
+            if (self.owns_input) allocator.free(@constCast(self.input));
+        }
+
+        pub fn borrowStrings(self: *Self) bool {
+            return self.can_borrow_strings;
+        }
+
+        pub fn peekKind(self: *Self) !ValueKind {
+            return self.currentNode().kind();
+        }
+
+        pub fn readNull(self: *Self) !void {
+            if (self.currentNode().* != .null) return error.UnexpectedType;
+        }
+
+        pub fn readBool(self: *Self) !bool {
+            return switch (self.currentNode().*) {
+                .bool => |value| value,
+                .bool_word => |word| word.value,
+                else => error.UnexpectedType,
+            };
+        }
+
+        pub fn readNumber(self: *Self) !Number {
+            return switch (self.currentNode().*) {
+                .integer => |value| .{ .integer = value },
+                .float => |float| if (float.outOfRange()) error.FloatOutOfRange else .{ .float = float.value },
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// A float field takes an integer or a float, and refuses a number too large for `T` as JSON does.
+        pub fn readFloat(self: *Self, comptime T: type) !T {
+            return switch (self.currentNode().*) {
+                // In one step: by way of a float it would be rounded twice.
+                .integer => |value| finiteFloat(T, @floatFromInt(value)),
+                .float => |float| if (@bitSizeOf(T) > 64 and float.text.len != 0)
+                    wideFloat(T, float.text)
+                else if (float.outOfRange())
+                    error.FloatOutOfRange
+                else
+                    typed.narrowFloat(T, float.value),
+                else => error.UnexpectedType,
+            };
+        }
+
+        pub fn readString(self: *Self, allocator: Allocator) !StringToken {
+            return self.handOut(allocator, try self.currentText());
+        }
+
+        /// A name that is only compared, from the document.
+        pub fn readStringShort(self: *Self, comptime cap: usize, _: *[cap]u8) !typed.ShortText {
+            const token = try self.currentText();
+            return if (token.bytes.len > cap) .long else .{ .text = token.bytes };
+        }
+
+        fn currentText(self: *Self) !StringToken {
+            return switch (self.currentNode().*) {
+                .string => |token| token,
+                .bool_word => |word| .{ .bytes = word.text, .allocated = false },
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// The document's token for the typed layer. The document goes when the read ends, so a read that keeps the bytes it is
+        /// given (an aliased one) gets its own copy of a string with escapes, which is not in the input.
+        fn handOut(self: *Self, allocator: Allocator, token: StringToken) !StringToken {
+            if (token.allocated and self.borrowStrings()) return .{ .bytes = try allocator.dupe(u8, token.bytes), .allocated = true };
+            return .{ .bytes = token.bytes, .allocated = false };
+        }
+
+        pub fn beginArray(self: *Self) !void {
+            _ = try self.beginArrayLen();
+        }
+
+        pub fn beginArrayLen(self: *Self) !?usize {
+            const array = switch (self.currentNode().*) {
+                .array => |value| value,
+                else => return error.UnexpectedType,
+            };
+            try self.push(.{ .array = .{ .array = array, .index = 0 } });
+            return array.items.items.len;
+        }
+
+        pub fn nextArrayItem(self: *Self) !bool {
+            const frame = switch (self.currentFrame().*) {
+                .array => |*array_frame| array_frame,
+                else => return Dialect.state_error,
+            };
+
+            if (frame.index >= frame.array.items.items.len) {
+                self.pop();
+                return false;
+            }
+
+            self.current = &frame.array.items.items[frame.index];
+            frame.index += 1;
+            return true;
+        }
+
+        pub fn beginObject(self: *Self) !void {
+            const table = switch (self.currentNode().*) {
+                .table => |value| value,
+                // An empty document is the serialized form of a struct without fields.
+                .null => if (self.empty_document and self.current == null) &self.empty_table else return error.UnexpectedType,
+                else => return error.UnexpectedType,
+            };
+            try self.push(.{ .object = .{ .table = table, .index = 0 } });
+        }
+
+        /// A key that is only compared: it lies in the document, or in the input, until the read ends.
+        pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
+            _ = allocator;
+            const key = (try self.nextKey()) orelse return null;
+            return .{ .bytes = key.bytes, .allocated = false };
+        }
+
+        /// The next key of a `SortedMap`, which keeps it.
+        pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
+            const key = (try self.nextKey()) orelse return null;
+            return try self.handOut(allocator, key);
+        }
+
+        fn nextKey(self: *Self) !?StringToken {
+            const frame = switch (self.currentFrame().*) {
+                .object => |*object_frame| object_frame,
+                else => return Dialect.state_error,
+            };
+
+            if (frame.index >= frame.table.entries.items.len) {
+                self.pop();
+                return null;
+            }
+
+            const entry = &frame.table.entries.items[frame.index];
+            frame.index += 1;
+            self.current = &entry.value;
+            return entry.key;
+        }
+
+        pub fn skipValue(self: *Self, allocator: Allocator) !void {
+            _ = self;
+            _ = allocator;
+        }
+
+        fn currentNode(self: *Self) *const Node {
+            return self.current orelse &self.root;
+        }
+
+        fn push(self: *Self, frame: Frame) !void {
+            if (self.stack_len == self.stack.len) return Dialect.nesting_error;
+            self.stack[self.stack_len] = frame;
+            self.stack_len += 1;
+        }
+
+        fn pop(self: *Self) void {
+            self.stack_len -= 1;
+        }
+
+        fn currentFrame(self: *Self) *Frame {
+            return &self.stack[self.stack_len - 1];
+        }
+    };
+}
+
+/// `value`, an integer as a `T`, which is infinite when the integer is too large for it.
+fn finiteFloat(comptime T: type, value: T) !T {
+    if (std.math.isInf(value)) return error.FloatOutOfRange;
+    return value;
+}
+
+/// The number that `text`, a float the parser accepted, is as a `T` wider than a double.
+fn wideFloat(comptime T: type, text: []const u8) !T {
+    // `parseFloat` takes a float type of a stated size, which `c_longdouble` is not.
+    const value = std.fmt.parseFloat(if (@bitSizeOf(T) == 80) f80 else f128, text) catch return error.InvalidNumber;
+    if (std.math.isInf(value)) return error.FloatOutOfRange;
+    return @floatCast(value);
+}
+
+/// Where the first byte that is not UTF-8 is, for the diagnostics of a text that is refused.
+fn invalidUtf8Offset(bytes: []const u8) usize {
+    var index: usize = 0;
+    while (index < bytes.len) {
+        const len = std.unicode.utf8ByteSequenceLength(bytes[index]) catch break;
+        if (len > bytes.len - index or !std.unicode.utf8ValidateSlice(bytes[index..][0..len])) break;
+        index += len;
+    }
+    return index;
+}

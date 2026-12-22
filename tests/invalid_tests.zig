@@ -55,12 +55,32 @@ test "invalid toml corpus: truncated_array.toml" {
     try invalid.expectTextParseFails(zerde.toml, CountDoc, "truncated_array.toml", @embedFile("corpus_invalid/toml/truncated_array.toml"), .{}, .{});
 }
 
+test "invalid toml corpus: unterminated_nested_array.toml" {
+    try invalid.expectTextParseFails(zerde.toml, CountDoc, "unterminated_nested_array.toml", @embedFile("corpus_invalid/toml/unterminated_nested_array.toml"), .{}, .{});
+}
+
+test "invalid toml corpus: duplicate_escaped_key.toml" {
+    try invalid.expectTextParseFails(zerde.toml, CountDoc, "duplicate_escaped_key.toml", @embedFile("corpus_invalid/toml/duplicate_escaped_key.toml"), .{}, .{});
+}
+
 test "invalid yaml corpus: wrong_type.yaml" {
     try invalid.expectTextParseFails(zerde.yaml, CountDoc, "wrong_type.yaml", @embedFile("corpus_invalid/yaml/wrong_type.yaml"), .{}, .{});
 }
 
 test "invalid yaml corpus: truncated_flow_array.yaml" {
     try invalid.expectTextParseFails(zerde.yaml, CountDoc, "truncated_flow_array.yaml", @embedFile("corpus_invalid/yaml/truncated_flow_array.yaml"), .{}, .{});
+}
+
+test "invalid yaml corpus: duplicate_escaped_key.yaml" {
+    try invalid.expectTextParseFails(zerde.yaml, CountDoc, "duplicate_escaped_key.yaml", @embedFile("corpus_invalid/yaml/duplicate_escaped_key.yaml"), .{}, .{});
+}
+
+test "invalid yaml corpus: anchor.yaml" {
+    try invalid.expectTextParseFails(zerde.yaml, CountDoc, "anchor.yaml", @embedFile("corpus_invalid/yaml/anchor.yaml"), .{}, .{});
+}
+
+test "invalid yaml corpus: misplaced_line.yaml" {
+    try invalid.expectTextParseFails(zerde.yaml, CountDoc, "misplaced_line.yaml", @embedFile("corpus_invalid/yaml/misplaced_line.yaml"), .{}, .{});
 }
 
 test "invalid cbor corpus: wrong_type.cbor" {
