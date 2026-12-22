@@ -6082,7 +6082,7 @@ test "the rules of the schema apply to a wire decode, and an offset that does no
     // The base: before the input is an error, and so is an offset beyond 32 bits (a native base of 0).
     @memcpy(region.bytes[0..len], out.written());
     arena.reset();
-    try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, region.base() + 1_000_000, region.bytes[0..len], .{}, cfg));
+    try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, region.base() + region.bytes.len, region.bytes[0..len], .{}, cfg));
     try std.testing.expectEqual(@as(usize, 0), arena.end_index);
     if (@sizeOf(usize) > 4) try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, 0, region.bytes[0..len], .{}, cfg));
     // Bytes after the message are not part of it.
