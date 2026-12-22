@@ -12203,8 +12203,11 @@ test "bin holds the lists of items that take no input to a limit" {
     const Empty = struct {};
     const Boxed = struct { p: *const Empty };
     const huge = "\xff\xff\xff\xff\x0f";
+    // A small buffer, so that a read without the limit fails instead of taking the host's memory.
+    var buffer: [1 << 16]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
     inline for (.{ []const *const Empty, []const Boxed, []const *const Boxed }) |T| {
-        try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSlice(T, allocator, huge));
+        try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSlice(T, fixed.allocator(), huge));
     }
     // The limit counts the pointer and what it points at, and all the lists of a read together.
     const limit: zerde.bin.ReadConfig = .{ .max_input_bytes = 200 * @sizeOf(usize) + 10 };
