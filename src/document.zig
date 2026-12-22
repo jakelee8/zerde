@@ -1,8 +1,10 @@
 //! The document tree of the formats that parse a whole text before the typed read (TOML and YAML), and the pull
 //! deserializer that walks it.
 //!
-//! Every node, table and rewritten string comes from one arena that the deserializer owns, so nothing in the tree is freed by
-//! itself: `deinit` frees the arena, without recursion, however deep the document is.
+//! The `Storage` of a document owns every table, array and rewritten string, so nothing in the tree is freed by itself: its
+//! `deinit` frees them, without recursion, however deep the document is. They are allocated straight from the caller's
+//! allocator, not through an arena of their own: a read that keeps its strings gives an arena, and an arena on an arena takes
+//! several times the memory.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -24,7 +26,7 @@ pub const Float = struct {
     out_of_range: bool = false,
 };
 
-/// A string's `allocated` says that its bytes are not in the input: they are in the document's arena.
+/// A string's `allocated` says that its bytes are not in the input: the document's storage keeps them.
 pub const Node = union(enum) {
     null,
     bool: bool,
@@ -50,6 +52,8 @@ pub const Node = union(enum) {
 
 pub const Array = struct {
     items: std.ArrayList(Node) = .empty,
+    /// The array that the storage made before this one.
+    older: ?*Array = null,
 };
 
 pub const Entry = struct {
@@ -71,6 +75,8 @@ pub const Table = struct {
     order: std.ArrayList(u32) = .empty,
     /// How TOML made the table: as the parent of a header's table, by a dotted key, or by a header (the root included).
     state: enum { implicit, dotted, explicit } = .implicit,
+    /// The table that the storage made before this one.
+    older: ?*Table = null,
 
     pub fn find(self: *const Table, key: []const u8) ?*Entry {
         const entries = self.entries.items;
@@ -101,13 +107,13 @@ pub const Table = struct {
         return null;
     }
 
-    pub fn add(self: *Table, arena: Allocator, key: StringToken, value: Node) error{ DuplicateField, OutOfMemory }!void {
+    pub fn add(self: *Table, allocator: Allocator, key: StringToken, value: Node) error{ DuplicateField, OutOfMemory }!void {
         if (self.find(key.bytes) != null) return error.DuplicateField;
-        try self.entries.append(arena, .{ .key = key, .value = value });
+        try self.entries.append(allocator, .{ .key = key, .value = value });
         const count = self.entries.items.len;
         if (count < index_threshold) return;
         const first: usize = if (count == index_threshold) 0 else count - 1;
-        for (first..count) |index| try self.order.append(arena, @intCast(index));
+        for (first..count) |index| try self.order.append(allocator, @intCast(index));
         // The last run is the new entry and the smaller runs it merges with: its size is the lowest set bit of the count.
         const Less = struct {
             fn less(entries: []const Entry, a: u32, b: u32) bool {
@@ -118,6 +124,52 @@ pub const Table = struct {
     }
 };
 
+/// The memory of one document.
+pub const Storage = struct {
+    allocator: Allocator,
+    tables: ?*Table = null,
+    arrays: ?*Array = null,
+    strings: std.ArrayList([]u8) = .empty,
+
+    pub fn newTable(self: *Storage) Allocator.Error!*Table {
+        const table = try self.allocator.create(Table);
+        table.* = .{ .older = self.tables };
+        self.tables = table;
+        return table;
+    }
+
+    pub fn newArray(self: *Storage) Allocator.Error!*Array {
+        const array = try self.allocator.create(Array);
+        array.* = .{ .older = self.arrays };
+        self.arrays = array;
+        return array;
+    }
+
+    /// Takes over the bytes of `builder`, a string that is not in the input.
+    pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) Allocator.Error![]const u8 {
+        try self.strings.ensureUnusedCapacity(self.allocator, 1);
+        const bytes = try builder.toOwnedSlice(self.allocator);
+        self.strings.appendAssumeCapacity(bytes);
+        return bytes;
+    }
+
+    pub fn deinit(self: *Storage) void {
+        while (self.tables) |table| {
+            self.tables = table.older;
+            table.entries.deinit(self.allocator);
+            table.order.deinit(self.allocator);
+            self.allocator.destroy(table);
+        }
+        while (self.arrays) |array| {
+            self.arrays = array.older;
+            array.items.deinit(self.allocator);
+            self.allocator.destroy(array);
+        }
+        for (self.strings.items) |bytes| self.allocator.free(bytes);
+        self.strings.deinit(self.allocator);
+    }
+};
+
 /// What a format's parser returns.
 pub const Parsed = struct {
     root: Node,
@@ -125,11 +177,11 @@ pub const Parsed = struct {
     empty: bool = false,
 };
 
-/// The deserializer over the tree that `Dialect.parse(arena, input, &offset)` builds; `offset` is set to the input position of
+/// The deserializer over the tree that `Dialect.parse(&storage, input, &offset)` builds; `offset` is set to the input position of
 /// a parse failure. `Dialect.nesting_error` and `Dialect.state_error` are the format's names for those failures.
 pub fn Deserializer(comptime Dialect: type) type {
     return struct {
-        arena: std.heap.ArenaAllocator,
+        storage: Storage,
         input: []const u8,
         owns_input: bool,
         can_borrow_strings: bool,
@@ -154,8 +206,8 @@ pub fn Deserializer(comptime Dialect: type) type {
             can_borrow_strings: bool,
             diagnostic: ?*diagnostic_mod.Diagnostic,
         ) !Self {
-            var arena: std.heap.ArenaAllocator = .init(allocator);
-            errdefer arena.deinit();
+            var storage: Storage = .{ .allocator = allocator };
+            errdefer storage.deinit();
             var offset: ?usize = null;
             errdefer if (diagnostic) |d| {
                 d.location.offset = offset;
@@ -164,9 +216,9 @@ pub fn Deserializer(comptime Dialect: type) type {
                 offset = invalidUtf8Offset(input);
                 return error.InvalidUtf8;
             }
-            const parsed = try Dialect.parse(arena.allocator(), input, &offset);
+            const parsed = try Dialect.parse(&storage, input, &offset);
             return .{
-                .arena = arena,
+                .storage = storage,
                 .input = input,
                 .owns_input = owns_input,
                 .can_borrow_strings = can_borrow_strings,
@@ -176,7 +228,7 @@ pub fn Deserializer(comptime Dialect: type) type {
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
-            self.arena.deinit();
+            self.storage.deinit();
             if (self.owns_input) allocator.free(@constCast(self.input));
         }
 

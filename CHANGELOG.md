@@ -161,7 +161,7 @@
 - A few bytes that state a long list made a CBOR, MessagePack, binary or resumable read allocate for the whole of it at once (5 bytes asked for 34 GB). The memory now follows the input: a list of at most 64 KiB, or of items about as large as their bytes, is one exact allocation, and any other grows as its items arrive.
 - `resumable.Decoder` and `resumable.Writer` measured a union's Zig variant names, not its names on the wire. With `rename` or `rename_all` a longer name overflowed the decoder's key buffer, and a write with a window of `min_window` bytes made no progress.
 - A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
-- A short invalid TOML document (`a = [["b"]`) and a YAML mapping that repeats an escaped key freed memory twice, and both readers leaked on other failures. The document of a read is freed as one arena.
+- A short invalid TOML document (`a = [["b"]`) and a YAML mapping that repeats an escaped key freed memory twice, and both readers leaked on other failures. The document of a read has one owner for its memory.
 - Deeply nested TOML and YAML input overflowed the stack, and a document of many keys took quadratic time.
 - The YAML reader dropped every line after an indentless sequence, and read a comment, a tab after `:` or a byte order mark as part of a value or a key. A TOML tab inside a string was refused.
 

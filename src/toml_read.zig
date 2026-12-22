@@ -28,8 +28,9 @@ pub const TomlDeserializer = document.Deserializer(struct {
     pub const nesting_error = error.TomlNestingTooDeep;
     pub const state_error = error.InvalidTomlState;
 
-    pub fn parse(arena: Allocator, input: []const u8, offset: *?usize) !document.Parsed {
-        var parser = Parser{ .arena = arena, .input = input };
+    pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
+        var parser = Parser{ .storage = storage, .input = input };
+        defer parser.path.deinit(storage.allocator);
         errdefer offset.* = parser.index;
         return .{ .root = .{ .table = try parser.parseDocument() } };
     }
@@ -107,7 +108,7 @@ pub fn parseSliceAliasedWith(
 }
 
 const Parser = struct {
-    arena: Allocator,
+    storage: *document.Storage,
     input: []const u8,
     index: usize = 0,
     /// The arrays open around the value being read.
@@ -196,12 +197,12 @@ const Parser = struct {
             },
             else => return error.UnexpectedType,
         } else blk: {
-            const array = try self.newArray();
-            try table.add(self.arena, leaf, .{ .array = array });
+            const array = try self.storage.newArray();
+            try table.add(self.storage.allocator, leaf, .{ .array = array });
             break :blk array;
         };
         const child = try self.newTable(.explicit);
-        try array.items.append(self.arena, .{ .table = child });
+        try array.items.append(self.storage.allocator, .{ .table = child });
         return child;
     }
 
@@ -221,25 +222,19 @@ const Parser = struct {
             } else try self.addTable(table, segment, .dotted);
         }
         const value = try self.parseValue();
-        try table.add(self.arena, path[path.len - 1], value);
+        try table.add(self.storage.allocator, path[path.len - 1], value);
     }
 
     fn newTable(self: *Parser, state: @FieldType(Table, "state")) Error!*Table {
-        const table = try self.arena.create(Table);
-        table.* = .{ .state = state };
+        const table = try self.storage.newTable();
+        table.state = state;
         return table;
     }
 
     fn addTable(self: *Parser, parent: *Table, key: StringToken, state: @FieldType(Table, "state")) Error!*Table {
         const table = try self.newTable(state);
-        try parent.add(self.arena, key, .{ .table = table });
+        try parent.add(self.storage.allocator, key, .{ .table = table });
         return table;
-    }
-
-    fn newArray(self: *Parser) Error!*Array {
-        const array = try self.arena.create(Array);
-        array.* = .{};
-        return array;
     }
 
     fn lastTable(array: *Array) Error!*Table {
@@ -253,13 +248,13 @@ const Parser = struct {
     /// The keys of a dotted path, at least one. They are valid until the next path is read.
     fn parseKeyPath(self: *Parser) Error![]const StringToken {
         self.path.clearRetainingCapacity();
-        try self.path.append(self.arena, try self.parseKeyToken());
+        try self.path.append(self.storage.allocator, try self.parseKeyToken());
         while (true) {
             self.skipInlineSpace();
             if (self.peek() != '.') break;
             _ = self.consume();
             self.skipInlineSpace();
-            try self.path.append(self.arena, try self.parseKeyToken());
+            try self.path.append(self.storage.allocator, try self.parseKeyToken());
         }
 
         return self.path.items;
@@ -317,7 +312,7 @@ const Parser = struct {
         self.depth += 1;
         defer self.depth -= 1;
 
-        const array = try self.newArray();
+        const array = try self.storage.newArray();
         try self.skipTrivia();
         if (self.peek() == ']') {
             _ = self.consume();
@@ -325,7 +320,7 @@ const Parser = struct {
         }
 
         while (true) {
-            try array.items.append(self.arena, try self.parseValue());
+            try array.items.append(self.storage.allocator, try self.parseValue());
 
             try self.skipTrivia();
             const next = self.consume() orelse return error.UnexpectedEndOfInput;
@@ -436,16 +431,17 @@ const Parser = struct {
         const start = self.index;
         var chunk_start = start;
         var builder: std.ArrayList(u8) = .empty;
+        errdefer builder.deinit(self.storage.allocator);
         while (true) {
             const c = self.consume() orelse return error.UnexpectedEndOfInput;
             switch (c) {
                 '"' => {
                     if (chunk_start == start) return .{ .bytes = self.input[start .. self.index - 1], .allocated = false };
-                    try builder.appendSlice(self.arena, self.input[chunk_start .. self.index - 1]);
-                    return .{ .bytes = builder.items, .allocated = true };
+                    try builder.appendSlice(self.storage.allocator, self.input[chunk_start .. self.index - 1]);
+                    return .{ .bytes = try self.storage.keep(&builder), .allocated = true };
                 },
                 '\\' => {
-                    try builder.appendSlice(self.arena, self.input[chunk_start .. self.index - 1]);
+                    try builder.appendSlice(self.storage.allocator, self.input[chunk_start .. self.index - 1]);
                     try self.appendEscape(&builder);
                     chunk_start = self.index;
                 },
@@ -459,12 +455,12 @@ const Parser = struct {
     fn appendEscape(self: *Parser, builder: *std.ArrayList(u8)) Error!void {
         const escape = self.consume() orelse return error.UnexpectedEndOfInput;
         switch (escape) {
-            '"', '\\' => try builder.append(self.arena, escape),
-            'b' => try builder.append(self.arena, '\x08'),
-            'f' => try builder.append(self.arena, '\x0c'),
-            'n' => try builder.append(self.arena, '\n'),
-            'r' => try builder.append(self.arena, '\r'),
-            't' => try builder.append(self.arena, '\t'),
+            '"', '\\' => try builder.append(self.storage.allocator, escape),
+            'b' => try builder.append(self.storage.allocator, '\x08'),
+            'f' => try builder.append(self.storage.allocator, '\x0c'),
+            'n' => try builder.append(self.storage.allocator, '\n'),
+            'r' => try builder.append(self.storage.allocator, '\r'),
+            't' => try builder.append(self.storage.allocator, '\t'),
             'u' => try self.appendUnicodeEscape(builder, 4),
             'U' => try self.appendUnicodeEscape(builder, 8),
             else => return error.InvalidStringEscape,
@@ -475,7 +471,7 @@ const Parser = struct {
         const codepoint = try self.parseHexCodepoint(digits);
         var utf8: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(codepoint, &utf8) catch return error.InvalidUnicodeEscape;
-        try builder.appendSlice(self.arena, utf8[0..len]);
+        try builder.appendSlice(self.storage.allocator, utf8[0..len]);
     }
 
     fn parseHexCodepoint(self: *Parser, comptime digits: usize) Error!u21 {

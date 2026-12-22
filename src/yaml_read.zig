@@ -34,8 +34,9 @@ pub const YamlDeserializer = document.Deserializer(struct {
     pub const nesting_error = error.YamlNestingTooDeep;
     pub const state_error = error.InvalidYamlState;
 
-    pub fn parse(arena: Allocator, input: []const u8, offset: *?usize) !document.Parsed {
-        var parser = Parser{ .arena = arena, .input = input };
+    pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
+        var parser = Parser{ .storage = storage, .input = input };
+        defer parser.lines.deinit(storage.allocator);
         parser.loadLines() catch |err| {
             // Allocation failures have no input position, so the offset stays unset for them.
             offset.* = parser.failure_offset;
@@ -130,7 +131,7 @@ const Scanned = struct {
 };
 
 const Parser = struct {
-    arena: Allocator,
+    storage: *document.Storage,
     input: []const u8,
     lines: std.ArrayList(Line) = .empty,
     line_index: usize = 0,
@@ -187,12 +188,12 @@ const Parser = struct {
     fn parseMap(self: *Parser, indent: usize, first: KeyedRest) Error!*Table {
         try self.enter();
         defer self.depth -= 1;
-        const table = try self.newTable();
+        const table = try self.storage.newTable();
 
         var entry = first;
         while (true) {
             const value = try self.parseEntryValue(indent, entry.rest);
-            try table.add(self.arena, entry.key, value);
+            try table.add(self.storage.allocator, entry.key, value);
 
             if (self.line_index >= self.lines.items.len) break;
             const line = self.lines.items[self.line_index];
@@ -224,7 +225,7 @@ const Parser = struct {
     fn parseSequence(self: *Parser, indent: usize) Error!*Array {
         try self.enter();
         defer self.depth -= 1;
-        const array = try self.newArray();
+        const array = try self.storage.newArray();
 
         while (self.line_index < self.lines.items.len) {
             const line = self.lines.items[self.line_index];
@@ -242,7 +243,7 @@ const Parser = struct {
                 self.lines.items[self.line_index] = .{ .indent = indent + line.content.len - rest.len, .content = rest };
                 value = try self.parseNode();
             }
-            try array.items.append(self.arena, value);
+            try array.items.append(self.storage.allocator, value);
         }
 
         return array;
@@ -293,7 +294,7 @@ const Parser = struct {
             '{' => {
                 try self.enter();
                 self.depth -= 1;
-                return .{ .node = .{ .table = try self.newTable() }, .rest = text[2..] };
+                return .{ .node = .{ .table = try self.storage.newTable() }, .rest = text[2..] };
             },
             // A comment: only an item of a flow sequence can start with one here.
             '#' => return error.InvalidYamlFlowSequence,
@@ -327,7 +328,7 @@ const Parser = struct {
     fn parseFlowSequence(self: *Parser, text: []const u8) Error!Scanned {
         try self.enter();
         defer self.depth -= 1;
-        const array = try self.newArray();
+        const array = try self.storage.newArray();
 
         var rest = trimStart(text[1..]);
         while (true) {
@@ -336,7 +337,7 @@ const Parser = struct {
             if (rest[0] == ',') return error.InvalidYamlFlowSequence;
 
             const item = try self.scanValue(rest, .flow);
-            try array.items.append(self.arena, item.node);
+            try array.items.append(self.storage.allocator, item.node);
 
             rest = trimStart(item.rest);
             if (rest.len == 0) return error.InvalidYamlFlowSequence;
@@ -354,23 +355,24 @@ const Parser = struct {
     fn parseQuoted(self: *Parser, text: []const u8) Error!struct { token: StringToken, rest: []const u8 } {
         const quote = text[0];
         var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(self.storage.allocator);
         var index: usize = 1;
         var chunk_start: usize = 1;
         while (index < text.len) {
             const char = text[index];
             if (quote == '\'' and char == '\'' and index + 1 < text.len and text[index + 1] == '\'') {
-                try out.appendSlice(self.arena, text[chunk_start .. index + 1]);
+                try out.appendSlice(self.storage.allocator, text[chunk_start .. index + 1]);
                 index += 2;
                 chunk_start = index;
             } else if (char == quote) {
                 var token: StringToken = .{ .bytes = text[1..index], .allocated = false };
                 if (chunk_start != 1) {
-                    try out.appendSlice(self.arena, text[chunk_start..index]);
-                    token = .{ .bytes = out.items, .allocated = true };
+                    try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
+                    token = .{ .bytes = try self.storage.keep(&out), .allocated = true };
                 }
                 return .{ .token = token, .rest = text[index + 1 ..] };
             } else if (quote == '"' and char == '\\') {
-                try out.appendSlice(self.arena, text[chunk_start..index]);
+                try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
                 index = try self.appendEscape(&out, text, index + 1);
                 chunk_start = index;
             } else {
@@ -419,20 +421,8 @@ const Parser = struct {
         var utf8: [4]u8 = undefined;
         const scalar = std.math.cast(u21, codepoint) orelse return error.InvalidYamlEscape;
         const len = std.unicode.utf8Encode(scalar, &utf8) catch return error.InvalidYamlEscape;
-        try out.appendSlice(self.arena, utf8[0..len]);
+        try out.appendSlice(self.storage.allocator, utf8[0..len]);
         return index;
-    }
-
-    fn newTable(self: *Parser) Error!*Table {
-        const table = try self.arena.create(Table);
-        table.* = .{};
-        return table;
-    }
-
-    fn newArray(self: *Parser) Error!*Array {
-        const array = try self.arena.create(Array);
-        array.* = .{};
-        return array;
     }
 
     /// Splits the input into the lines that hold content, without indentation, trailing white space, comment lines and the
@@ -442,16 +432,11 @@ const Parser = struct {
         var start: usize = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0;
         var state: enum { before, started, ended } = .before;
         while (start < input.len) {
-            var end = start;
-            while (end < input.len) : (end += 1) {
-                switch (input[end]) {
-                    '\n', '\r' => break,
-                    '\t' => {},
-                    0...8, 11, 12, 14...31, 127 => {
-                        self.failure_offset = end;
-                        return error.InvalidYamlCharacter;
-                    },
-                    else => {},
+            var end = findControl(input, start);
+            while (end < input.len and input[end] != '\n' and input[end] != '\r') : (end = findControl(input, end + 1)) {
+                if (input[end] != '\t') {
+                    self.failure_offset = end;
+                    return error.InvalidYamlCharacter;
                 }
             }
 
@@ -488,10 +473,25 @@ const Parser = struct {
             if (state == .ended) return error.UnsupportedYamlFeature;
             state = .started;
 
-            try self.lines.append(self.arena, .{ .indent = indent, .content = content });
+            try self.lines.append(self.storage.allocator, .{ .indent = indent, .content = content });
         }
     }
 };
+
+/// The index of the first control character, DEL included, at or after `from`, or the length of `bytes`.
+fn findControl(bytes: []const u8, from: usize) usize {
+    var index = from;
+    if (std.simd.suggestVectorLength(u8)) |len| {
+        while (index + len <= bytes.len) : (index += len) {
+            const chunk: @Vector(len, u8) = bytes[index..][0..len].*;
+            const low = chunk < @as(@Vector(len, u8), @splat(' '));
+            const found: @Int(.unsigned, len) = @bitCast(low | (chunk == @as(@Vector(len, u8), @splat(127))));
+            if (found != 0) return index + @ctz(found);
+        }
+    }
+    while (index < bytes.len and bytes[index] >= ' ' and bytes[index] != 127) index += 1;
+    return index;
+}
 
 /// Refuses a node that starts with an indicator of YAML that this reader does not take. A plain scalar starts with none of
 /// them, apart from `-`, `?` and `:` with no white space after them.
