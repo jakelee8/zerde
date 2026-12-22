@@ -1691,6 +1691,40 @@ pub fn growList(comptime Item: type, allocator: Allocator, items: *[]Item, index
     items.* = try allocator.realloc(items.*, @min(len, items.len *| 2));
 }
 
+/// Whether the binary format reads a `T` from no byte: a struct of nothing but such fields, or a pointer to such a value.
+/// Everything else starts with a byte at least, an array with its length. A type that reaches itself this way ends at
+/// the nesting limit before it takes memory, so it counts as one that reads bytes.
+fn takesNoInput(comptime T: type) bool {
+    return takesNoInputSeen(T, &.{});
+}
+
+fn takesNoInputSeen(comptime T: type, comptime seen: []const type) bool {
+    for (seen) |earlier| if (earlier == T) return false;
+    switch (@typeInfo(T)) {
+        .void => return true,
+        .@"struct" => |info| {
+            if (meta.isPacked(T)) return false;
+            inline for (info.field_types) |Field| if (!takesNoInputSeen(Field, seen ++ .{T})) return false;
+            return true;
+        },
+        .pointer => |info| return info.size == .one and takesNoInputSeen(info.child, seen ++ .{T}),
+        else => return false,
+    }
+}
+
+/// The bytes that the pointers of a `T` that `takesNoInput` allocate.
+fn sizeBehind(comptime T: type) usize {
+    var total: usize = 0;
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| inline for (info.field_types) |Field| {
+            total += sizeBehind(Field);
+        },
+        .pointer => |info| total = @sizeOf(info.child) + sizeBehind(info.child),
+        else => {},
+    }
+    return total;
+}
+
 fn deserializePointer(
     s: anytype,
     comptime T: type,
@@ -1737,9 +1771,9 @@ fn deserializePointer(
             if (known_len) |len| {
                 // Bounds are checked before the allocation they exist to limit.
                 try checkLength(bounds, len);
-                // An item of no size takes no memory, so in a format where it takes no input either only a limit ends the loop.
-                if (comptime @sizeOf(Out(info.child)) == 0 and @hasDecl(DeserializerType, "maxInputBytes")) {
-                    if (len > deserializer.maxInputBytes()) return error.LengthOutOfBounds;
+                // Where an item takes no input, the input ends neither the loop nor the memory: a limit does.
+                if (comptime @hasDecl(DeserializerType, "claimFreeItems") and takesNoInput(info.child)) {
+                    try deserializer.claimFreeItems(len, @max(1, @sizeOf(Out(info.child)) + sizeBehind(info.child)));
                 }
                 var items = try allocator.alloc(Out(info.child), firstItems(@TypeOf(s), Out(info.child), deserializer, len));
                 errdefer allocator.free(items);
@@ -2651,6 +2685,17 @@ fn matchStructFieldIndexInfo(
     }
 
     return null;
+}
+
+/// `meta.requireUtf8Name` for each name that `matchStructFieldIndex` matches a key against.
+pub fn requireUtf8FieldNames(comptime T: type, comptime cfg: anytype) void {
+    inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+        if (comptime meta.isExtrasField(T, field_name)) continue;
+        switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
+            .text => |name| comptime meta.requireUtf8Name(T, name),
+            .integer => {},
+        }
+    }
 }
 
 /// Index of the field whose wire key is the integer `actual`.

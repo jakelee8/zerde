@@ -124,7 +124,8 @@ pub fn BsonSerializer(comptime Config: type) type {
             var payload: [8]u8 = undefined;
             appendLittleEndian(&payload, @as(u64, @bitCast(@as(f64, switch (@typeInfo(@TypeOf(value))) {
                 .comptime_float => value,
-                .float => @as(f64, @floatCast(value)),
+                // A wider float would lose digits, or become infinity.
+                .float => |info| if (info.bits > 64) return error.UnsupportedType else @as(f64, @floatCast(value)),
                 else => return error.UnsupportedType,
             }))));
             try self.appendScalar(.double, &payload);
@@ -185,6 +186,7 @@ pub fn BsonSerializer(comptime Config: type) type {
             _ = FieldType;
             // A key is a C string, so the NUL would end it early.
             if (comptime std.mem.indexOfScalar(u8, name, 0) != null) @compileError("a BSON key cannot hold a NUL byte: " ++ @typeName(Parent));
+            comptime meta.requireUtf8Name(Parent, name);
             self.pending_slot = .{ .field = name };
             return true;
         }
@@ -469,6 +471,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             if (!try self.startKey()) return .end;
             const key = try self.readKey();
             // A key that names a field is UTF-8, as the name is.
+            typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             try self.checkText(key);
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.

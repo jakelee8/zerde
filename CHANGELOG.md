@@ -35,9 +35,10 @@
 - An untagged union with a non-exhaustive enum in name form and an integer variant does not compile: the enum takes integers too, since a value without a name is written as its number.
 - `enum_repr = .integer` refuses a name in MessagePack and ZON (`error.UnexpectedType`), as in the other formats.
 - A value read from a default is allocated like one read from the input, so a read of a struct with a string, slice or pointer default needs `zerde.free` (or an arena) also when the input does not name the field. `zerdeFree` is called for a default too.
-- MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
+- MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format lists of items that take no input (`struct {}`, a pointer to one) once their memory, an item counted as one byte at least, passes `max_input_bytes` in one read (`error.LengthOutOfBounds`).
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
 - The binary format refuses more than 128 open arrays and pointers together (`error.BinaryNestingTooDeep`), and a varint with a bit above 64 (`error.IntegerOverflow`), which it dropped.
+- MessagePack and BSON make a field name that is not UTF-8 a compile error, and BSON refuses to write an `f80` or `f128` (`error.UnsupportedType`), as the other binary formats do.
 - MessagePack compares the string and number keys of a skipped map by value, so a repeat in another spelling (`1` and `cc 01`) is `error.DuplicateField`. The byte `c1` is `error.UnexpectedToken`; it was `error.UnsupportedExtensionType`.
 - BSON refuses a skipped boolean byte above 1 (`error.InvalidBooleanValue`) and a binary of subtype 2 whose inner length is not the outer length minus 4 (`error.InvalidBinaryLength`), and reads only the data after that inner length. A field name that holds a NUL byte is a compile error. A member of a type zerde does not map is skipped, so under `deny_unknown_fields` it is `error.UnknownField` where it was `error.UnsupportedBsonType`.
 - The binary format, MessagePack and BSON refuse text that is not UTF-8 (`error.InvalidUtf8`), on read and on write: strings, keys, and in a skipped member its strings and keys (and in BSON its regular expressions). `[N]u8` and `ByteString` are bytes and are not checked.
@@ -164,6 +165,8 @@
 - A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
 - A recursive type read from the binary format overflowed the stack on about 100 KB of input.
 - The binary format wrote `minInt(i64)` and could not read it.
+- A few bytes that state a long list of pointers to `struct {}` made a binary format read take all memory.
+- BSON wrote an `f80` or `f128` through `f64`: digits were lost, and a large value became infinity.
 - On a 32-bit target, the binary format could not write or read an integer above 32 bits.
 - MessagePack could not skip an unknown member that holds an extension value, a timestamp for one.
 - BSON refused an unknown top-level member of a type it does not map, such as the `_id` ObjectId of a MongoDB document or a datetime.

@@ -157,15 +157,13 @@ pub fn MsgpackSerializer(comptime Config: type) type {
         }
 
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
             _ = FieldType;
-            try self.writeFieldName(name);
+            try self.writeFieldName(Parent, name);
             return true;
         }
 
         pub fn beginStructFieldValue(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type, value: FieldType) !bool {
-            _ = Parent;
-            try self.writeFieldName(name);
+            try self.writeFieldName(Parent, name);
 
             if (try self.writeInlineValue(FieldType, value)) return false;
             return true;
@@ -206,7 +204,8 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             _ = len;
         }
 
-        fn writeFieldName(self: *Self, comptime name: []const u8) !void {
+        fn writeFieldName(self: *Self, comptime Parent: type, comptime name: []const u8) !void {
+            comptime meta.requireUtf8Name(Parent, name);
             const encoded = comptime encodeFieldName(name);
             try self.writer.writeAll(&encoded);
         }
@@ -487,6 +486,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             if (!try self.startKey()) return .end;
             const key = try self.readBorrowedString();
             // A key that names a field is UTF-8, as the name is.
+            typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             try self.checkText(key);
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.

@@ -12198,3 +12198,30 @@ test "an aliased read of a binary format keeps the caller's config" {
         try std.testing.expect(@intFromPtr(read.s.ptr) >= start and @intFromPtr(read.s.ptr) < start + written.written().len);
     }
 }
+
+test "bin holds the lists of items that take no input to a limit" {
+    const Empty = struct {};
+    const Boxed = struct { p: *const Empty };
+    const huge = "\xff\xff\xff\xff\x0f";
+    inline for (.{ []const *const Empty, []const Boxed, []const *const Boxed }) |T| {
+        try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSlice(T, allocator, huge));
+    }
+    // The limit counts the pointer and what it points at, and all the lists of a read together.
+    const limit: zerde.bin.ReadConfig = .{ .max_input_bytes = 200 * @sizeOf(usize) + 10 };
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const Lists = []const []const *const Empty;
+    _ = try zerde.bin.parseSliceWith(Lists, arena.allocator(), "\x01\x96\x01", .{}, limit);
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSliceWith(Lists, arena.allocator(), "\x02\x96\x01\x96\x01", .{}, limit));
+    const Twice = []const *const Boxed;
+    _ = try zerde.bin.parseSliceWith(Twice, arena.allocator(), "\x64", .{}, limit);
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSliceWith(Twice, arena.allocator(), "\x96\x01", .{}, limit));
+}
+
+test "bson refuses to write a float wider than 64 bits" {
+    inline for (.{ f80, f128 }) |Float| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try std.testing.expectError(error.UnsupportedType, zerde.bson.serialize(&out.writer, struct { a: Float }{ .a = std.math.floatMax(Float) }));
+    }
+}

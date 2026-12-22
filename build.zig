@@ -279,6 +279,10 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/canonical_render.zig", "so a canonical render would buffer each map, which a window cannot; read it with cbor.pullReader into json.valueWriter with `.canonical = true`" },
         .{ "tests/compile_fail/stream_check_untagged_depth.zig", "and this one's struct holds some: stream_check_untagged_depth.Inner" },
         .{ "tests/compile_fail/bson_key_nul.zig", "a BSON key cannot hold a NUL byte: bson_key_nul.Renamed" },
+        .{ "tests/compile_fail/msgpack_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_write.Named" },
+        .{ "tests/compile_fail/msgpack_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_read.Named" },
+        .{ "tests/compile_fail/bson_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_write.Named" },
+        .{ "tests/compile_fail/bson_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_read.Named" },
     }) |case| {
         const compile_fail = b.addTest(.{
             .root_module = b.createModule(.{

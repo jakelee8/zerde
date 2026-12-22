@@ -325,7 +325,9 @@ Numbers in the text formats other than JSON:
 
 ### What the binary format, MessagePack and BSON readers accept
 
-Each refuses more than 128 open containers (`error.BinaryNestingTooDeep`, `error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`), so a hostile input cannot exhaust the stack. In the binary format a pointer counts as a container, since a recursive type would otherwise let the input choose the depth.
+Each refuses more than 128 open containers (`error.BinaryNestingTooDeep`, `error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`), so a hostile input cannot exhaust the stack. In the binary format a pointer counts as a container, since a recursive type would otherwise let the input choose the depth. The writers of the binary format and MessagePack do not count the levels, so they write a deeper value, which a read refuses.
+
+A binary format item that takes no input (`struct {}`, or a pointer to one) costs the input nothing, so all lists of them in one read share `max_input_bytes`, an item counted with its memory and as one byte at least (`error.LengthOutOfBounds`).
 
 The binary format writes an integer as a varint of at most 64 bits. A varint with a bit above 64 is `error.IntegerOverflow`. A longer spelling of a value (`80 80 00` for 0) is read, so these bytes are not a canonical form: do not compare or sign them as one.
 

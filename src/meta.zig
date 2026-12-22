@@ -348,6 +348,13 @@ pub fn effectiveFieldName(comptime T: type, comptime field_name: []const u8, com
     return applyCase(field_name, effectiveRenameAll(T, cfg));
 }
 
+/// For MessagePack and BSON, which refuse text that is not UTF-8 and do not check a declared name at run time: a name
+/// taken from the identifier can be any bytes (`@"\xff"`), so it is a compile error there.
+pub fn requireUtf8Name(comptime T: type, comptime name: []const u8) void {
+    @setEvalBranchQuota(20_000);
+    if (!std.unicode.utf8ValidateSlice(name)) @compileError("a field name is not valid UTF-8, which this format refuses: " ++ @typeName(T));
+}
+
 /// A wire name is text in every format, and the readers skip validating a key that equals a declared
 /// name; both hold only if a declared name is UTF-8, so an invalid `rename` is a compile error.
 fn validName(comptime field_name: []const u8, comptime name: []const u8) []const u8 {

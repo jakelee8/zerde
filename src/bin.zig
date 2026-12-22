@@ -167,6 +167,8 @@ pub fn BinDeserializer(comptime Config: type) type {
         array_stack_len: usize = 0,
         /// The pointers being read into: with the open arrays, the nesting of the value.
         pointer_depth: usize = 0,
+        /// What the lists of items that take no input have claimed of `max_input_bytes`.
+        claimed: usize = 0,
 
         const Self = @This();
 
@@ -230,9 +232,11 @@ pub fn BinDeserializer(comptime Config: type) type {
             if (self.openDepth() >= self.array_stack.len) return error.BinaryNestingTooDeep;
         }
 
-        /// A list of items of no size takes no input in this format, so its length is held to this.
-        pub fn maxInputBytes(self: *Self) usize {
-            return effectiveMaxInputBytes(self.cfg);
+        /// A list whose items take no input is held by no byte of it. All of them together may take `max_input_bytes`,
+        /// each item counted with the `weight` of its memory, and as one at least.
+        pub fn claimFreeItems(self: *Self, count: usize, weight: usize) !void {
+            if (count > (effectiveMaxInputBytes(self.cfg) - self.claimed) / weight) return error.LengthOutOfBounds;
+            self.claimed += count * weight;
         }
 
         pub fn readOptionalPresent(self: *Self) !bool {
@@ -513,7 +517,7 @@ fn writeLittle(writer: *std.Io.Writer, value: anytype) !void {
     try writer.writeAll(&buffer);
 }
 
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
+fn effectiveMaxInputBytes(cfg: anytype) usize {
     if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
     return (ReadConfig{}).max_input_bytes;
 }
