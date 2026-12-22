@@ -1327,6 +1327,11 @@ MUTANTS = [
     ("value.zig", "cbor_format.encodeText(writer, s.bytes, false)", "cbor_format.encodeText(writer, s.bytes, true)"),
     ("value.zig", "msgpack_format.writeText(writer, s.bytes, false)", "msgpack_format.writeText(writer, s.bytes, true)"),
     ("value.zig", "bson_format.appendText(buffer, text.bytes, false)", "bson_format.appendText(buffer, text.bytes, true)"),
+    ("msgpack.zig", ".comptime_int, .int => if (value >= 0) {", ".comptime_int, .int => if (@typeInfo(@TypeOf(value)) == .comptime_int or @typeInfo(@TypeOf(value)).int.signedness == .unsigned) {"),
+    ("zon_read.zig", "token.loc.end - token.loc.start > max_number_len", "token.loc.end - token.loc.start > max_number_len + 1"),
+    ("value.zig", "path: [document.max_nesting - 1][]const u8", "path: [64][]const u8"),
+    ("value.zig", "path: [document.max_nesting - 1][]const u8", "path: [document.max_nesting][]const u8"),
+    ("meta.zig", "if (typed.hasHook(Reached, hook)) continue;", "if (typed.hasHook(Reached, \"zerdeDecode\") or typed.hasHook(Reached, \"zerdeEncode\")) continue;"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

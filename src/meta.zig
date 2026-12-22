@@ -279,10 +279,11 @@ const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_optio
 
 /// Refuses, when it is compiled, an option that no code would look at: a misspelled name, or a field that the type does not
 /// have. It covers the `serde` of every type that `T` reaches and the config of the call, so a limit is never dropped in silence.
-pub fn checkConfig(comptime T: type, comptime cfg: anytype) void {
+/// `hook` is the one that replaces the walk: `zerdeDecode` for a read, `zerdeEncode` for a write.
+pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []const u8) void {
     comptime {
         @setEvalBranchQuota(10_000_000);
-        const types = reachable(T);
+        const types = reachable(T, hook);
         for (types) |Reached| {
             if (!hasSerde(Reached)) continue;
             for (fieldNames(@TypeOf(Reached.serde))) |option| {
@@ -346,14 +347,14 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
     }
 }
 
-/// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with a
-/// hook, a `Raw`, a `ByteString` or a packed struct.
-fn reachable(comptime T: type) []const type {
+/// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with the
+/// hook `hook`, a `Raw`, a `ByteString` or a packed struct.
+fn reachable(comptime T: type, comptime hook: []const u8) []const type {
     var types: []const type = &.{T};
     var at: usize = 0;
     while (at < types.len) : (at += 1) {
         const Reached = types[at];
-        if (typed.hasHook(Reached, "zerdeDecode") or typed.hasHook(Reached, "zerdeEncode")) continue;
+        if (typed.hasHook(Reached, hook)) continue;
         const inner: []const type = switch (@typeInfo(Reached)) {
             .optional => |info| &.{info.child},
             .array => |info| &.{info.child},

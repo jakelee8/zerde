@@ -11982,6 +11982,23 @@ test "a ZON document is refused before its nesting reaches the stack of Zig's pa
     try std.testing.expectEqual(@as(usize, 3000), value.array.len);
 }
 
+test "a ZON number literal is held to 16 KiB, in a skipped member too, before Zig's parser reads it" {
+    inline for (.{ .{ 16 * 1024, {} }, .{ 16 * 1024 + 1, error.InvalidNumber } }) |case| {
+        const digits = try pieceRepeated("9", case[0]);
+        defer allocator.free(digits);
+        const input = try std.mem.concat(allocator, u8, &.{ ".{ .a = -", digits, " }" });
+        defer allocator.free(input);
+        var diagnostic: zerde.Diagnostic = .{};
+        const read = zerde.parseSliceWithDiagnostics(zerde.zon, struct {}, allocator, input, &diagnostic, .{}, .{});
+        if (@TypeOf(case[1]) == void) {
+            _ = try read;
+        } else {
+            try std.testing.expectError(case[1], read);
+            try std.testing.expectEqual(@as(?usize, 9), diagnostic.location.offset);
+        }
+    }
+}
+
 test "random ZON and Zig tokens end in a value or an error" {
     const tokens = [_][]const u8{
         ".{", "}",  "{",       "(",      ")",    "[",       "]",      "-",         "!",       "?",     "&",      "*",    "**",      "[*]",  "[]",  "~",      "=",     ",",      ".",       ".a",
@@ -13892,6 +13909,68 @@ test "a dynamic value's keys, text and numbers are refused where the format cann
         try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_table }));
         if (Format != zerde.toml) try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_key }));
     }
+}
+
+test "a MessagePack write takes each integer that MessagePack holds, whatever the sign of its type" {
+    inline for (.{ .{ std.math.maxInt(i64), "\xcf\x7f\xff\xff\xff\xff\xff\xff\xff" }, .{ 1 << 63, "\xcf\x80\x00\x00\x00\x00\x00\x00\x00" }, .{ std.math.maxInt(u64), "\xcf\xff\xff\xff\xff\xff\xff\xff\xff" }, .{ std.math.minInt(i64), "\xd3\x80\x00\x00\x00\x00\x00\x00\x00" } }) |case| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.value.serialize(zerde.msgpack, &out.writer, .{ .integer = case[0] });
+        try std.testing.expectEqualStrings(case[1], out.written());
+        try zerde.serialize(zerde.msgpack, &out.writer, @as(i128, case[0]));
+        try std.testing.expectEqualStrings(case[1] ++ case[1], out.written());
+        try std.testing.expectEqual(@as(i128, case[0]), try zerde.parseSlice(zerde.msgpack, i128, allocator, case[1]));
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(error.IntegerOverflow, zerde.serialize(zerde.msgpack, &out.writer, @as(i128, std.math.minInt(i64) - 1)));
+}
+
+test "a dynamic value writes every TOML table path that the reader takes" {
+    for ([_]usize{ 65, 127 }) |parts| {
+        const path = try pieceRepeated("a.", parts - 1);
+        defer allocator.free(path);
+        const input = try std.mem.concat(allocator, u8, &.{ "[", path, "a]\nb = 1\n" });
+        defer allocator.free(input);
+        var value = try zerde.value.parseSlice(zerde.toml, allocator, input);
+        defer value.deinit(allocator);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.value.serialize(zerde.toml, &out.writer, value);
+        var back = try zerde.value.parseSlice(zerde.toml, allocator, out.written());
+        defer back.deinit(allocator);
+        try std.testing.expect(value.eql(back));
+        // One table more is refused by both.
+        if (parts == 127) {
+            var entry = [_]zerde.value.Entry{.{ .key = .{ .bytes = "a", .allocated = false }, .value = value }};
+            try std.testing.expectError(error.TomlNestingTooDeep, zerde.value.serialize(zerde.toml, &out.writer, .{ .object = &entry }));
+            const deeper = try std.mem.concat(allocator, u8, &.{ "[a.", path, "a]\nb = 1\n" });
+            defer allocator.free(deeper);
+            try std.testing.expectError(error.TomlNestingTooDeep, zerde.value.parseSlice(zerde.toml, allocator, deeper));
+        }
+    }
+}
+
+test "a type with a hook for one direction has its options checked and used in the other" {
+    const Child = struct { text: []const u8 };
+    const Encoded = struct {
+        child: Child,
+        pub fn zerdeEncode(self: @This(), encoder: anytype) anyerror!void {
+            try encoder.writeText(self.child.text);
+        }
+    };
+    const bound = .{ .fields = .{ .text = .{ .max_len = 4 } } };
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSliceWith(zerde.json, Encoded, allocator, "{\"child\":{\"text\":\"longer\"}}", bound, .{}));
+    const Decoded = struct {
+        child: Child,
+        pub fn zerdeDecode(_: std.mem.Allocator, _: anytype) anyerror!@This() {
+            return .{ .child = .{ .text = "" } };
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.json, &out.writer, Decoded{ .child = .{ .text = "x" } }, .{ .fields = .{ .text = .{ .rename = "t" } } }, .{});
+    try std.testing.expectEqualStrings("{\"child\":{\"t\":\"x\"}}", out.written());
 }
 
 test "a dynamic value keeps a float a float" {

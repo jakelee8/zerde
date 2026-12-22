@@ -11,6 +11,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const bulk = @import("bulk.zig");
+const document = @import("document.zig");
 const typed = @import("typed.zig");
 const bson_format = @import("bson.zig");
 const cbor_format = @import("cbor.zig");
@@ -412,7 +413,7 @@ fn writeToml(writer: *std.Io.Writer, value: Value) !void {
 
 const TomlWriterState = struct {
     writer: *std.Io.Writer,
-    path: [64][]const u8 = undefined,
+    path: [document.max_nesting - 1][]const u8 = undefined, // the root is a container too
     path_len: usize = 0,
     wrote_anything: bool = false,
 

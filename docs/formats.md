@@ -33,7 +33,7 @@ Both readers accept the well-formed forms of their format that a typed value can
 ### Numbers in TOML and YAML
 
 - TOML reads the whole TOML 1.0 number grammar: `_` between digits in integers, fractions and exponents (`1_000`, `1_000.5`, `1e1_0`), `inf`, `nan` and their signed forms, and `0x`, `0o` and `0b` integers. A leading zero in a decimal integer part (`0123`, `00.5`), `1.`, `.5`, `0X1`, a sign on a prefixed integer and an underscore anywhere but between two digits are refused. An integer outside the range of `i128` is `error.InvalidNumber`.
-- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`; a hex float such as `0x1.8` is text. An integer outside the range of `i128` is `error.InvalidNumber`.
+- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. An integer may hold `_` between digits (`1_000`) and may be written in hex, octal or binary (`0b11`), where the YAML 1.2 core schema takes `1_000` and `0b11` for text. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`; a hex float such as `0x1.8` is text. An integer outside the range of `i128` is `error.InvalidNumber`.
 - A float too large for its float field is `error.FloatOutOfRange` in YAML, TOML and ZON, as in JSON, CBOR and MessagePack: it is never infinity. An `inf` literal is a value. In YAML and TOML a number too large for a double is `error.FloatOutOfRange` in every read that takes it, a dynamic `Value` and an integer field included; only a float field wider than `f64` reads it, since it reads a number from its text.
 - TOML, YAML and `zerde.Value` write a float with a point or an exponent (`2.0`, `1e+39`; `-0.0`), so that it reads back as a float where the format has a separate integer. Infinity and NaN are `inf`, `-inf`, `nan` in TOML and `.inf`, `-.inf`, `.nan` in YAML.
 
@@ -80,7 +80,7 @@ What the writers put out reads back equal, and text that is not UTF-8 is `error.
 
 ZON text goes through Zig's own parser, so the reader takes the whole of ZON. It refuses:
 
-- more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens that belong to Zig and not to ZON (`error.ParseZon`), and text that is not UTF-8, also when an escape such as `\xff` makes it so (`error.InvalidUtf8`). A `[N]u8` or a `ByteString` takes such a literal as its bytes, and is written that way. A skipped string is not decoded, so an escape in it is not checked.
+- more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens that belong to Zig and not to ZON (`error.ParseZon`), a number literal of more than 16,384 bytes (`error.InvalidNumber`), and text that is not UTF-8, also when an escape such as `\xff` makes it so (`error.InvalidUtf8`). A `[N]u8` or a `ByteString` takes such a literal as its bytes, and is written that way. A skipped string is not decoded, so an escape in it is not checked.
 - a name that a struct literal repeats (`error.ParseZon`), and, in a dynamic `Value`, a number too large for an `f64` (`error.FloatOutOfRange`)
 
 The reader decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.

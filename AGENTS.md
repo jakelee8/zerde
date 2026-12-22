@@ -3,7 +3,7 @@
 ## Checks for a change
 
 - Every code change: `zig build test`. It also runs the property-style roundtrip fuzzing, the parser hardening fuzzing and the invalid-input leak tests. After an edit to `src/`, also run `python3 tests/mutants.py --check`: it fails when a mutant's pattern is gone from the source, as CI does.
-- Before you merge a change to `src/`: `zig build test` with `-Doptimize=ReleaseSafe`, with `-Doptimize=ReleaseFast` and with `-Dtarget=x86-linux-musl`, and the `zig fmt --check` line of `.github/workflows/ci.yml`. CI runs all of them. An undefined value or a 32-bit length fails only there.
+- Before you merge a change to `src/`: `zig build test` with `-Doptimize=ReleaseSafe`, with `-Doptimize=ReleaseFast` and with `-Dtarget=x86-linux-musl`, and the `zig fmt --check` line of `.github/workflows/ci.yml`. An undefined value or a 32-bit length fails only there.
 - A new guard: add its mutant (the guard removed or weakened) to `tests/mutants.py`, and run `python3 tests/mutants.py` on a clean tree before you commit. Do not commit while it runs: it edits `src/`.
 - Benchmarked code: the matching `zig build bench-<format> -Doptimize=ReleaseFast`. `bench/README.md` describes the benchmark workflow.
 - `examples/`: `zig build examples`. `bin/`, the transcoder CLI: `zig build transcode`.

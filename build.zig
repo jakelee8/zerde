@@ -285,6 +285,8 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/option_field_name.zig", "serde.fields names `nam`, which is no field of: option_field_name.Bad" },
         .{ "tests/compile_fail/option_field_name_call.zig", "serde.fields of this call names `nam`, which no type it reaches has: option_field_name_call.Bad" },
         .{ "tests/compile_fail/option_field.zig", "`max_length` is not an option of a field: option_field.Bad" },
+        .{ "tests/compile_fail/option_hook_read.zig", "`max_length` is not an option of a field: option_hook_read.Child" },
+        .{ "tests/compile_fail/option_hook_write.zig", "`max_length` is not an option of a field: option_hook_write.Child" },
         .{ "tests/compile_fail/option_field_elem.zig", "`rename` is not an option of a field: option_field_elem.Bad" },
         .{ "tests/compile_fail/option_optional.zig", "`optional` applies to an optional field: option_optional.Bad" },
         .{ "tests/compile_fail/option_optional_call.zig", "`optional` applies to an optional field: option_optional_call.Bad" },

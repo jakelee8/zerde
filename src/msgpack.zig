@@ -829,21 +829,11 @@ pub fn parseSliceAliasedWith(
 
 pub fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
-        .comptime_int => {
-            if (value >= 0) {
-                const unsigned = std.math.cast(u64, value) orelse return error.IntegerOverflow;
-                try writeUnsigned(writer, unsigned);
-            } else {
-                const signed = std.math.cast(i64, value) orelse return error.IntegerOverflow;
-                try writeSigned(writer, signed);
-            }
-        },
-        .int => |info| {
-            if (info.signedness == .unsigned) {
-                try writeUnsigned(writer, std.math.cast(u64, value) orelse return error.IntegerOverflow);
-            } else {
-                try writeSigned(writer, std.math.cast(i64, value) orelse return error.IntegerOverflow);
-            }
+        // The sign of the value decides, not that of its type: an `i128` holds numbers that only a uint 64 does.
+        .comptime_int, .int => if (value >= 0) {
+            try writeUnsigned(writer, std.math.cast(u64, value) orelse return error.IntegerOverflow);
+        } else {
+            try writeSigned(writer, std.math.cast(i64, value) orelse return error.IntegerOverflow);
         },
         else => return error.UnsupportedType,
     }

@@ -31,6 +31,10 @@ pub const ReadConfig = struct {
 /// The most containers open at once, and the most tokens foreign to ZON a document may hold (`checkTokens`).
 const max_nesting = 128;
 
+/// The longest number literal in bytes: Zig's parser takes time in the square of an integer's length. The largest `f128` has
+/// 4,933 digits.
+const max_number_len = 16 * 1024;
+
 const Frame = union(enum) {
     array: struct {
         range: Zoir.Node.Index.Range,
@@ -476,13 +480,16 @@ pub fn ZonDeserializer(comptime Config: type) type {
                     .comma,
                     .equal,
                     .identifier,
-                    .number_literal,
                     .string_literal,
                     .multiline_string_literal_line,
                     .char_literal,
                     .doc_comment,
                     .container_doc_comment,
                     => {},
+                    .number_literal => if (token.loc.end - token.loc.start > max_number_len) {
+                        self.last_error_location = diagnostic_mod.locationFromOffset(self.input, token.loc.start);
+                        return error.InvalidNumber;
+                    },
                     // One sign is a number's; a second is an operator on the first.
                     .minus => if (previous == .minus) {
                         foreign += 1;
