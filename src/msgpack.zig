@@ -386,8 +386,24 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return try self.readStringLike(allocator, len);
         }
 
+        /// The bytes not read yet, and the containers open: what bounds the memory a stated length gets (`sizing.firstItems`).
+        pub fn bytesLeft(self: *Self) usize {
+            return self.input.len - self.index;
+        }
+
+        pub fn openDepth(self: *Self) usize {
+            return self.stack_len;
+        }
+
+        /// The count of a container whose items take at least `per_item` bytes each: more than the input holds is refused at once.
+        fn boundedLen(self: *Self, comptime kind: anytype, per_item: usize) !usize {
+            const len = try self.readContainerLen(kind);
+            if (len > self.bytesLeft() / per_item) return error.UnexpectedEndOfInput;
+            return len;
+        }
+
         pub fn beginArray(self: *Self) !void {
-            const len = try self.readContainerLen(.array);
+            const len = try self.boundedLen(.array, 1);
             try self.push(.{
                 .kind = .array,
                 .remaining = len,
@@ -395,7 +411,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
-            const len = try self.readContainerLen(.array);
+            const len = try self.boundedLen(.array, 1);
             try self.push(.{
                 .kind = .array,
                 .remaining = len,
@@ -421,7 +437,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
-            const len = try self.readContainerLen(.map);
+            const len = try self.boundedLen(.map, 2);
             try self.push(.{
                 .kind = .object,
                 .remaining = len,

@@ -24,6 +24,7 @@ const bulk = @import("bulk.zig");
 const cbor = @import("cbor.zig");
 const chunk = @import("chunk.zig");
 const sorted = @import("sorted.zig");
+const sizing = @import("sizing.zig");
 
 const ReadLevel = typed.ReadLevel;
 
@@ -328,9 +329,25 @@ fn fillAbsent(
     level.cursor = rank + 1;
 }
 
-/// The `level.count` items that the head of a list or a sorted map allocated.
-fn levelItems(comptime Item: type, level: *const ReadLevel) []Item {
-    return @as([*]Item, @ptrCast(@alignCast(level.items.?)))[0..level.count];
+/// The items of a list or a sorted map, with room for the one at `level.index`. They are allocated in part at the head and grow
+/// as they arrive (`sizing.firstItems`); nothing keeps a pointer into them between calls, which walk down from the root again.
+fn levelItems(comptime Item: type, allocator: Allocator, level: *ReadLevel) Allocator.Error![]Item {
+    var items = @as([*]Item, @ptrCast(@alignCast(level.items.?)))[0..level.cap];
+    if (level.index < level.count) {
+        try typed.growList(Item, allocator, &items, level.index, level.count);
+        level.items = @ptrCast(items.ptr);
+        level.cap = items.len;
+    }
+    return items;
+}
+
+/// Allocates the first items of a list or a sorted map of `count`.
+fn beginItems(comptime Sink: type, comptime Item: type, allocator: Allocator, level: *ReadLevel, count: usize) Allocator.Error!void {
+    // The bytes the stream still holds are not known, only what its limit allows.
+    level.cap = if (comptime @hasDecl(Sink, "fixed_regions")) count else sizing.firstItems(count, @sizeOf(Item), null, 1);
+    level.items = @ptrCast((try allocator.alloc(Item, level.cap)).ptr);
+    level.count = count;
+    level.phase = 1;
 }
 
 /// The position among `order` of the field `index`.
@@ -440,8 +457,8 @@ pub fn structValue(
     level.* = .{};
 }
 
-/// A slice of items: its head gives the length, which is bounded before the one allocation that holds the items, and the
-/// items are read in place, one after another, from the first the chunk had not finished.
+/// A slice of items: its head gives the length, which is bounded before anything is allocated, and the items are read in place,
+/// one after another, from the first the chunk had not finished.
 pub fn list(
     s: anytype,
     comptime T: type,
@@ -461,18 +478,15 @@ pub fn list(
     if (level.phase == 0) {
         const len = try deserializer.beginArrayLen();
         try typed.checkLength(bounds, len);
-        const items = try allocator.alloc(Item, len);
-        level.items = @ptrCast(items.ptr);
-        level.count = len;
-        level.phase = 1;
+        try beginItems(@TypeOf(s), Item, allocator, level, len);
     }
-    const items = levelItems(Item, level);
     while (level.index < level.count) {
+        const items = try levelItems(Item, allocator, level);
         try typed.deserializeElement(s, info.child, &items[level.index], allocator, deserializer, cfg, diagnostics, track_diagnostics, level.index, bounds, rc);
         level.index += 1;
     }
     deserializer.endContainer();
-    dest.* = try s.list(T, items);
+    dest.* = try s.list(T, try levelItems(Item, allocator, level));
     level.* = .{};
 }
 
@@ -528,7 +542,7 @@ pub fn one(
     level.* = .{};
 }
 
-/// A `SortedMap`: its head gives the entries, bounded before the one allocation that holds them, and each key is copied
+/// A `SortedMap`: its head gives the entries, bounded before anything is allocated for them, and each key is copied
 /// as it arrives and compared with the one before it, which is `level.prev`. `phase` is 1 where a key is due, 2 in a value.
 pub fn sortedMap(
     s: anytype,
@@ -548,13 +562,10 @@ pub fn sortedMap(
     if (level.phase == 0) {
         const count = try deserializer.beginMapLen();
         try typed.checkLength(bounds, count);
-        const entries = try allocator.alloc(Item, count);
-        level.items = @ptrCast(entries.ptr);
-        level.count = count;
-        level.phase = 1;
+        try beginItems(@TypeOf(s), Item, allocator, level, count);
     }
-    const entries = levelItems(Item, level);
     while (level.index < level.count) {
+        const entries = try levelItems(Item, allocator, level);
         if (level.phase == 1) {
             if (!rc.leaf.started) try deserializer.checkKey();
             const key = try text(3, allocator, deserializer, .{}, rc);
@@ -568,6 +579,6 @@ pub fn sortedMap(
         level.phase = 1;
     }
     deserializer.endContainer();
-    dest.* = .{ .entries = try s.list([]const T.Entry, entries) };
+    dest.* = .{ .entries = try s.list([]const T.Entry, try levelItems(Item, allocator, level)) };
     level.* = .{};
 }

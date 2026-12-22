@@ -766,6 +766,15 @@ pub fn CborDeserializer(comptime Config: type) type {
             _ = try self.beginArrayLen();
         }
 
+        /// The bytes not read yet, and the containers open: what bounds the memory a stated length gets (`sizing.firstItems`).
+        pub fn bytesLeft(self: *Self) usize {
+            return self.input.len - self.index;
+        }
+
+        pub fn openDepth(self: *Self) usize {
+            return self.stack_len;
+        }
+
         pub fn beginArrayLen(self: *Self) !?usize {
             const header = try self.readHeader();
             if (header.major != 4) return error.UnexpectedType;

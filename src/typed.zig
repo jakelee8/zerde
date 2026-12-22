@@ -16,6 +16,7 @@ const sorted = @import("sorted.zig");
 const bulk = @import("bulk.zig");
 const resume_read = @import("typed_resume.zig");
 const untagged = @import("untagged.zig");
+const sizing = @import("sizing.zig");
 
 pub const Error = Allocator.Error || error{
     UnsupportedType,
@@ -1116,11 +1117,13 @@ pub const ReadLevel = struct {
     index: usize = 0,
     /// Items or entries the container states.
     count: usize = 0,
+    /// A list or a sorted map: the items `items` has room for, up to `count`.
+    cap: usize = 0,
     /// A struct: the fields before this rank have a value, read or resolved as absent.
     cursor: usize = 0,
     /// A struct's field rank or a union's variant, from the key just read.
     pick: usize = 0,
-    /// A list or a sorted map: the array its head allocated, in the sink's element type.
+    /// A list or a sorted map: the array of its items, in the sink's element type.
     items: ?*anyopaque = null,
     /// A sorted map: the key of the entry before.
     prev: []const u8 = &.{},
@@ -1674,6 +1677,20 @@ fn deserializeArray(
     if (index != info.len) return error.LengthMismatch;
 }
 
+/// How many of the `len` items that a container's head states are allocated before the first is read (`sizing.firstItems`). A sink
+/// of fixed regions has its sizes from one exact allocation, and a format that holds the whole document has seen every item.
+pub fn firstItems(comptime Sink: type, comptime Item: type, deserializer: anytype, len: usize) usize {
+    if (comptime @hasDecl(Sink, "fixed_regions") or !@hasDecl(@TypeOf(deserializer.*), "bytesLeft")) return len;
+    return sizing.firstItems(len, @sizeOf(Item), deserializer.bytesLeft(), deserializer.openDepth());
+}
+
+/// Makes room for the item at `index` of a list of `len`: twice the items, and `len` in the end.
+pub fn growList(comptime Item: type, allocator: Allocator, items: *[]Item, index: usize, len: usize) Allocator.Error!void {
+    if (comptime @sizeOf(Item) == 0) return;
+    if (index < items.len) return;
+    items.* = try allocator.realloc(items.*, @min(len, items.len *| 2));
+}
+
 fn deserializePointer(
     s: anytype,
     comptime T: type,
@@ -1720,7 +1737,11 @@ fn deserializePointer(
             if (known_len) |len| {
                 // Bounds are checked before the allocation they exist to limit.
                 try checkLength(bounds, len);
-                const items = try allocator.alloc(Out(info.child), len);
+                // An item of no size takes no memory, so in a format where it takes no input either only a limit ends the loop.
+                if (comptime @sizeOf(Out(info.child)) == 0 and @hasDecl(DeserializerType, "maxInputBytes")) {
+                    if (len > deserializer.maxInputBytes()) return error.LengthOutOfBounds;
+                }
+                var items = try allocator.alloc(Out(info.child), firstItems(@TypeOf(s), Out(info.child), deserializer, len));
                 errdefer allocator.free(items);
 
                 var initialized: usize = 0;
@@ -1730,6 +1751,7 @@ fn deserializePointer(
 
                 if (@hasDecl(DeserializerType, "finishKnownLenArray")) {
                     for (0..len) |index| {
+                        try growList(Out(info.child), allocator, &items, index, len);
                         try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
@@ -1737,6 +1759,7 @@ fn deserializePointer(
                 } else {
                     for (0..len) |index| {
                         if (!try deserializer.nextArrayItem()) return error.LengthMismatch;
+                        try growList(Out(info.child), allocator, &items, index, len);
                         try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
@@ -1983,8 +2006,8 @@ fn deserializeStruct(
 /// A `SortedMap`: the entries of a map of text keys. Every read refuses a repeated key (`error.DuplicateField`); a strict CBOR
 /// read also refuses a key that does not sort after the one before it (`error.NonDeterministicEncoding`); any other read
 /// (lenient CBOR, JSON) accepts the keys in any order and sorts the entries, so the value is always sorted and binary search
-/// holds. A key is the input's own bytes in an aliased read and a copy otherwise; the entries are one exact allocation when the
-/// format states their number. `bounds.max_len` is checked before that allocation, and at each entry when the format does not
+/// holds. A key is the input's own bytes in an aliased read and a copy otherwise; the entries are allocated as a list's items are
+/// (`firstItems`) when the format states their number. `bounds.max_len` is checked before that allocation, and at each entry when the format does not
 /// state it, and `bounds.elem` bounds each value.
 fn deserializeSortedMap(
     s: anytype,
@@ -2013,7 +2036,7 @@ fn deserializeSortedMap(
         if (deserializer.objectLen()) |count| {
             // Bounds are checked before the allocation they exist to limit.
             try checkLength(bounds, count);
-            try items.ensureTotalCapacityPrecise(allocator, count);
+            try items.ensureTotalCapacityPrecise(allocator, firstItems(@TypeOf(s), Out(Entry), deserializer, count));
         }
     }
     var unsorted = false;

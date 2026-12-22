@@ -195,6 +195,20 @@ pub fn BinDeserializer(comptime Config: type) type {
             return self.index;
         }
 
+        /// The bytes not read yet, and the containers open: what bounds the memory a stated length gets (`sizing.firstItems`).
+        pub fn bytesLeft(self: *Self) usize {
+            return self.input.len - self.index;
+        }
+
+        pub fn openDepth(self: *Self) usize {
+            return self.array_stack_len;
+        }
+
+        /// A list of items of no size takes no input in this format, so its length is held to this.
+        pub fn maxInputBytes(self: *Self) usize {
+            return effectiveMaxInputBytes(self.cfg);
+        }
+
         pub fn readOptionalPresent(self: *Self) !bool {
             return switch (try self.readByte()) {
                 0x00 => false,
