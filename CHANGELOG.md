@@ -37,6 +37,13 @@
 - A value read from a default is allocated like one read from the input, so a read of a struct with a string, slice or pointer default needs `zerde.free` (or an arena) also when the input does not name the field. `zerdeFree` is called for a default too.
 - MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
+- A typed CBOR write refuses to open a 129th container (`error.CborNestingTooDeep`). It wrote an item that every read refused.
+- The encoder of an encode hook counts the containers around the hook's item in its bound of 128, for its own containers and its `writeRaw` text (`error.JsonNestingTooDeep`, `error.CborNestingTooDeep`).
+- A write refuses a `Raw` or extras item that nests past 128 containers with those around it, in the typed writes, the value writers and the hook encoders.
+- `PullReader.skip` at the end of a container, where there is no value, is `error.UnexpectedType`, in JSON and CBOR.
+- A `json.valueWriter` with `sort_keys = false` refuses a repeated key (`error.DuplicateField`).
+- A deterministic `cbor.valueWriter` or encoder refuses a map with the keys 0.0 and -0.0 (`error.DuplicateField`), and an array or map key that holds a float zero (`error.NonDeterministicEncoding`). `cbor.canonicalize` refuses such a key too.
+- `json.canonicalize`, `json.serializeCanonical` and a JSON read of extras report that memory ran out as `error.OutOfMemory`. It was `error.WriteFailed`.
 
 ### Added
 
@@ -157,6 +164,10 @@
 - A few bytes that state a long list made a CBOR, MessagePack, binary or resumable read allocate for the whole of it at once (5 bytes asked for 34 GB). The memory now follows the input: a list of at most 64 KiB, or of items about as large as their bytes, is one exact allocation, and any other grows as its items arrive.
 - `resumable.Decoder` and `resumable.Writer` measured a union's Zig variant names, not its names on the wire. With `rename` or `rename_all` a longer name overflowed the decoder's key buffer, and a write with a window of `min_window` bytes made no progress.
 - A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
+- `PullReader.skip` at the end of a container panicked in Debug and lost its place in ReleaseFast.
+- A `json.Raw` of 129 nested containers was written, and then no read took it.
+- `cbor.canonicalizeInto` panicked on a scratch region too small to align.
+- A CBOR write of `std.math.minInt(i128)` panicked. It is `error.CborIntegerOutOfRange`.
 
 ## 0.1.0
 

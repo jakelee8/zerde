@@ -11894,3 +11894,304 @@ test "a resumable read takes a config of the named type" {
     _ = try decoder.feed("\x62ab");
     try std.testing.expectEqualStrings("ab", try decoder.finish());
 }
+
+// ---- what a write accepts reads back: nesting, repeated keys, float-zero keys, out of memory --------------------------------
+
+/// `depth` one-element arrays around a 0, in JSON text and in CBOR.
+fn jsonArrays(arena: std.mem.Allocator, depth: usize) ![]u8 {
+    const out = try arena.alloc(u8, 2 * depth + 1);
+    @memset(out[0..depth], '[');
+    out[depth] = '0';
+    @memset(out[depth + 1 ..], ']');
+    return out;
+}
+
+fn cborArrays(arena: std.mem.Allocator, depth: usize) ![]u8 {
+    const out = try arena.alloc(u8, depth + 1);
+    @memset(out[0..depth], 0x81);
+    out[depth] = 0x00;
+    return out;
+}
+
+/// The write of `value` by `serializeWith`, in `arena`, read back whole by the format's own reader.
+fn writeAndReadBack(comptime Format: type, arena: std.mem.Allocator, value: anytype, comptime format_cfg: anytype) !void {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try zerde.serializeWith(Format, &out.writer, value, .{}, format_cfg);
+    _ = try Format.parseSlice(Format.Raw, arena, out.written());
+}
+
+fn writeInFills(comptime Format: type, value: anytype) !void {
+    var writer = zerde.resumable.Writer(Format, @TypeOf(value), .{}, .{}).init();
+    var window: [4096]u8 = undefined;
+    while (!(try writer.fill(value, &window)).done) {}
+}
+
+test "a pull reader skip at the end of a container is an error" {
+    var json = try zerde.json.pullReader(allocator, "[[],7,8]", .{});
+    defer json.deinit();
+    _ = try json.next();
+    _ = try json.next();
+    try std.testing.expectError(error.UnexpectedType, json.skip());
+
+    var cbor = try zerde.cbor.pullReader(allocator, "\x80", .{});
+    defer cbor.deinit();
+    _ = try cbor.next();
+    try std.testing.expectError(error.UnexpectedType, cbor.skip());
+}
+
+test "a written Raw nests no deeper than 128 with the containers around it" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Json = struct { r: zerde.json.Raw };
+    const Cbor = struct { r: zerde.cbor.Raw };
+    const fits_json = Json{ .r = .{ .bytes = try jsonArrays(arena, 127) } };
+    const deep_json = Json{ .r = .{ .bytes = try jsonArrays(arena, 128) } };
+    const fits_cbor = Cbor{ .r = .{ .bytes = try cborArrays(arena, 127) } };
+    const deep_cbor = Cbor{ .r = .{ .bytes = try cborArrays(arena, 128) } };
+    var out: std.Io.Writer.Allocating = .init(arena);
+
+    inline for (.{ .{}, .{ .canonical = true } }) |cfg| {
+        try writeAndReadBack(zerde.json, arena, fits_json, cfg);
+        try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, deep_json, .{}, cfg));
+    }
+    try zerde.json.serializeCanonical(arena, &out.writer, fits_json, .{}, .{});
+    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.serializeCanonical(arena, &out.writer, deep_json, .{}, .{}));
+    inline for (.{ .{}, .{ .deterministic = true } }) |cfg| {
+        try writeAndReadBack(zerde.cbor, arena, fits_cbor, cfg);
+        try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, deep_cbor, .{}, cfg));
+    }
+
+    try writeInFills(zerde.json, fits_json);
+    try writeInFills(zerde.cbor, fits_cbor);
+    try std.testing.expectError(error.JsonNestingTooDeep, writeInFills(zerde.json, deep_json));
+    try std.testing.expectError(error.CborNestingTooDeep, writeInFills(zerde.cbor, deep_cbor));
+
+    var skeleton: [256]u8 = undefined;
+    var refs: [1]zerde.gather.Ref = undefined;
+    _ = try zerde.gather.encode(Cbor, &skeleton, &refs, @intFromPtr(fits_cbor.r.bytes.ptr), 1, fits_cbor, .{}, .{});
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.gather.encode(Cbor, &skeleton, &refs, @intFromPtr(deep_cbor.r.bytes.ptr), 1, deep_cbor, .{}, .{}));
+}
+
+test "written extras nest no deeper than 128 with the structs around them" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Json = struct {
+        inner: struct {
+            rest: zerde.json.Raw,
+            pub const serde = .{ .extras = "rest" };
+        },
+    };
+    const Cbor = struct {
+        inner: struct {
+            rest: zerde.cbor.Raw,
+            pub const serde = .{ .extras = "rest" };
+        },
+    };
+    var out: std.Io.Writer.Allocating = .init(arena);
+    // Two structs are open around the value of the member `x`.
+    for ([_]usize{ 126, 127 }) |depth| {
+        const json: Json = .{ .inner = .{ .rest = .{ .bytes = try std.mem.concat(arena, u8, &.{ "{\"x\":", try jsonArrays(arena, depth), "}" }) } } };
+        const cbor: Cbor = .{ .inner = .{ .rest = .{ .bytes = try std.mem.concat(arena, u8, &.{ "\xa1\x61x", try cborArrays(arena, depth) }) } } };
+        if (depth == 126) {
+            try writeAndReadBack(zerde.json, arena, json, .{});
+            try writeAndReadBack(zerde.json, arena, json, .{ .canonical = true });
+            try zerde.json.serializeCanonical(arena, &out.writer, json, .{}, .{});
+            try writeAndReadBack(zerde.cbor, arena, cbor, .{});
+            try writeAndReadBack(zerde.cbor, arena, cbor, .{ .deterministic = true });
+        } else {
+            try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, json, .{}, .{}));
+            try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, json, .{}, .{ .canonical = true }));
+            try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.serializeCanonical(arena, &out.writer, json, .{}, .{}));
+            try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, cbor, .{}, .{}));
+            try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, cbor, .{}, .{ .deterministic = true }));
+        }
+    }
+}
+
+test "a typed CBOR write refuses the 129th container" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Maps alone, then arrays between the maps.
+    const Node = struct {
+        next: ?*const @This() = null,
+    };
+    const Tree = struct { items: []const @This() };
+    var chain: Node = .{};
+    for (1..128) |_| {
+        const next = try arena.create(Node);
+        next.* = chain;
+        chain = .{ .next = next };
+    }
+    var tree: Tree = .{ .items = &.{} };
+    for (1..64) |_| {
+        const items = try arena.alloc(Tree, 1);
+        items[0] = tree;
+        tree = .{ .items = items };
+    }
+    var out: std.Io.Writer.Allocating = .init(arena);
+    inline for (.{ .{}, .{ .deterministic = true } }) |cfg| {
+        try writeAndReadBack(zerde.cbor, arena, chain, cfg);
+        try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, Node{ .next = &chain }, .{}, cfg));
+        try writeAndReadBack(zerde.cbor, arena, tree, cfg);
+        try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, @as([]const Tree, &.{tree}), .{}, cfg));
+    }
+}
+
+/// A hook that writes `arrays` one-element arrays around a 0, or around `raw` when it has one.
+const HookNest = struct {
+    arrays: usize,
+    raw: ?[]const u8 = null,
+
+    pub fn zerdeEncode(self: HookNest, encoder: anytype) anyerror!void {
+        for (0..self.arrays) |_| try encoder.beginArray(1);
+        if (self.raw) |bytes| try encoder.writeRaw(bytes) else try encoder.writeInt(0);
+        for (0..self.arrays) |_| try encoder.endArray();
+    }
+};
+
+test "a hook's containers and Raw count the containers around the hook" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Holder = struct { h: HookNest };
+    var out: std.Io.Writer.Allocating = .init(arena);
+    // The struct is one container, so the hook has 127 left, its own and its Raw's together.
+    const fits_json = [_]Holder{ .{ .h = .{ .arrays = 127 } }, .{ .h = .{ .arrays = 1, .raw = try jsonArrays(arena, 126) } } };
+    const deep_json = [_]Holder{ .{ .h = .{ .arrays = 128 } }, .{ .h = .{ .arrays = 1, .raw = try jsonArrays(arena, 127) } } };
+    for (fits_json, deep_json) |fits, deep| {
+        inline for (.{ .{}, .{ .canonical = true } }) |cfg| {
+            try writeAndReadBack(zerde.json, arena, fits, cfg);
+            try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, deep, .{}, cfg));
+        }
+        try zerde.json.serializeCanonical(arena, &out.writer, fits, .{}, .{});
+        try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.serializeCanonical(arena, &out.writer, deep, .{}, .{}));
+    }
+    const fits_cbor = [_]Holder{ .{ .h = .{ .arrays = 127 } }, .{ .h = .{ .arrays = 1, .raw = try cborArrays(arena, 126) } } };
+    const deep_cbor = [_]Holder{ .{ .h = .{ .arrays = 128 } }, .{ .h = .{ .arrays = 1, .raw = try cborArrays(arena, 127) } } };
+    for (fits_cbor, deep_cbor) |fits, deep| {
+        inline for (.{ .{}, .{ .deterministic = true } }) |cfg| {
+            try writeAndReadBack(zerde.cbor, arena, fits, cfg);
+            try std.testing.expectError(error.CborNestingTooDeep, zerde.serializeWith(zerde.cbor, &out.writer, deep, .{}, cfg));
+        }
+    }
+}
+
+test "a value writer's writeRaw counts the containers the writer has open" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: std.Io.Writer.Allocating = .init(arena);
+    inline for (.{ .{}, .{ .canonical = true } }) |cfg| {
+        var writer = zerde.json.valueWriter(arena, &out.writer, cfg);
+        defer writer.deinit();
+        try writer.beginArray();
+        try writer.writeRaw(try jsonArrays(arena, 127));
+        try std.testing.expectError(error.JsonNestingTooDeep, writer.writeRaw(try jsonArrays(arena, 128)));
+    }
+    inline for (.{ .{}, .{ .deterministic = true } }) |cfg| {
+        var writer = zerde.cbor.valueWriter(arena, &out.writer, cfg);
+        defer writer.deinit();
+        try writer.beginArray();
+        try writer.writeRaw(try cborArrays(arena, 127));
+        try std.testing.expectError(error.CborNestingTooDeep, writer.writeRaw(try cborArrays(arena, 128)));
+    }
+}
+
+test "an unsorted JSON value writer refuses a repeated key and keeps the order it was given" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var writer = zerde.json.valueWriter(allocator, &out.writer, .{ .sort_keys = false });
+    defer writer.deinit();
+    try writer.beginMap();
+    for ([_][]const u8{ "bb", "c", "a" }) |key| {
+        try writer.writeText(key);
+        try writer.writeNull();
+    }
+    try writer.endMap();
+    try std.testing.expectEqualStrings("{\"bb\":null,\"c\":null,\"a\":null}", out.written());
+    // The two `a` are not neighbours as written.
+    try writer.beginMap();
+    for ([_][]const u8{ "a", "b", "a" }) |key| {
+        try writer.writeText(key);
+        try writer.writeNull();
+    }
+    try std.testing.expectError(error.DuplicateField, writer.endMap());
+}
+
+test "a deterministic CBOR write takes no float-zero key a strict read refuses" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const composite = "\x81\xf9\x00\x00";
+    {
+        var writer = zerde.cbor.valueWriter(allocator, &out.writer, .{ .deterministic = true });
+        defer writer.deinit();
+        try writer.beginMap();
+        try writer.writeFloat(0.0);
+        try writer.writeInt(1);
+        try writer.writeFloat(-0.0);
+        try writer.writeInt(2);
+        try std.testing.expectError(error.DuplicateField, writer.endMap());
+    }
+    {
+        var writer = zerde.cbor.valueWriter(allocator, &out.writer, .{ .deterministic = true });
+        defer writer.deinit();
+        try writer.beginMap();
+        try writer.writeRaw(composite);
+        try writer.writeInt(1);
+        try std.testing.expectError(error.NonDeterministicEncoding, writer.endMap());
+    }
+    var serializer = zerde.cbor.serializer(&out.writer, .{ .deterministic = true });
+    var encoder = serializer.encoder();
+    try encoder.beginMap(2);
+    try encoder.writeFloat(0.0);
+    try encoder.writeInt(1);
+    try std.testing.expectError(error.DuplicateField, encoder.writeFloat(-0.0));
+    encoder = serializer.encoder();
+    try encoder.beginMap(1);
+    try std.testing.expectError(error.NonDeterministicEncoding, encoder.writeRaw(composite));
+
+    try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.canonicalize(allocator, "\xa1" ++ composite ++ "\x01"));
+    // One map, one zero of either sign: a key like any other.
+    const one = try zerde.cbor.canonicalize(allocator, "\xa1\xf9\x80\x00\x01");
+    defer allocator.free(one);
+    try zerde.cbor.verifyStrict(one, true);
+}
+
+test "canonicalizeInto takes a scratch too small to align" {
+    var backing: [8]u8 align(4) = undefined;
+    var dst: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("\x01", try zerde.cbor.canonicalizeInto(&dst, backing[1..2], "\x01"));
+    try std.testing.expectError(error.OutOfMemory, zerde.cbor.canonicalizeInto(&dst, backing[1..2], "\xa1\x01\x02"));
+}
+
+test "CBOR writes refuse an integer below what the head holds" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var writer = zerde.cbor.valueWriter(allocator, &out.writer, .{});
+    defer writer.deinit();
+    try std.testing.expectError(error.CborIntegerOutOfRange, writer.writeInt(std.math.minInt(i128)));
+    try writer.writeInt(-(1 << 64));
+    try std.testing.expectEqualStrings("\x3b\xff\xff\xff\xff\xff\xff\xff\xff", out.written());
+}
+
+fn canonicalizeAndFree(gpa: std.mem.Allocator, text: []const u8) !void {
+    gpa.free(try zerde.json.canonicalize(gpa, text));
+}
+
+fn readExtrasAndFree(gpa: std.mem.Allocator, text: []const u8) !void {
+    const Value = struct {
+        rest: zerde.json.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    const value = try zerde.parseSlice(zerde.json, Value, gpa, text);
+    zerde.free(gpa, value);
+}
+
+test "a JSON write into its own memory reports that it ran out as OutOfMemory" {
+    const text = "{\"a\":[{\"b\":\"" ++ &@as([300]u8, @splat('x')) ++ "\"}],\"c\":1.5}";
+    try std.testing.checkAllAllocationFailures(allocator, canonicalizeAndFree, .{@as([]const u8, text)});
+    try std.testing.checkAllAllocationFailures(allocator, readExtrasAndFree, .{@as([]const u8, text)});
+}
