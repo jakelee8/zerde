@@ -1168,6 +1168,7 @@ MUTANTS = [
     ("bson.zig", "comptime meta.requireUtf8Name(Parent, name);", ""),
     ("msgpack.zig", "typed.requireUtf8FieldNames(T, cfg);\n", ""),
     ("bson.zig", "typed.requireUtf8FieldNames(T, cfg);\n", ""),
+    ("typed.zig", "for (@typeInfo(T).@\"struct\".field_names) |name| branches += 200 * (name.len + 1);", "_ = .{ &branches, name };"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

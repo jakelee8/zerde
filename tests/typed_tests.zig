@@ -12228,3 +12228,60 @@ test "bson refuses to write a float wider than 64 bits" {
         try std.testing.expectError(error.UnsupportedType, zerde.bson.serialize(&out.writer, struct { a: Float }{ .a = std.math.floatMax(Float) }));
     }
 }
+
+/// Enough long names that walking them at compile time needs more than the default quota.
+const ManyLongNames = struct {
+    someRatherLongFieldNameForTheQuotaNumber0: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber1: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber2: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber3: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber4: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber5: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber6: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber7: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber8: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber9: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber10: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber11: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber12: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber13: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber14: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber15: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber16: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber17: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber18: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber19: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber20: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber21: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber22: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber23: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber24: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber25: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber26: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber27: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber28: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber29: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber30: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber31: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber32: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber33: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber34: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber35: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber36: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber37: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber38: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber39: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber40: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber41: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber42: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber43: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber44: u8 = 0,
+    someRatherLongFieldNameForTheQuotaNumber45: u8 = 0,
+
+    pub const serde = .{ .rename_all = .snake_case };
+};
+
+test "msgpack and bson read a struct of many long field names" {
+    _ = try zerde.msgpack.parseSlice(ManyLongNames, allocator, "\x80");
+    _ = try zerde.bson.parseSlice(ManyLongNames, allocator, "\x05\x00\x00\x00\x00");
+}
