@@ -340,7 +340,7 @@ YAML, one document:
 - anchors, aliases, tags, block scalars (`|`, `>`), flow mappings, complex keys (`? `), directives, a second document and a node that starts with `%`, `@` or a backtick are `error.UnsupportedYamlFeature`, as is a pair inside a flow sequence (`[a: 1]`).
 - anything after a value but a comment is `error.UnexpectedToken`, as are a plain scalar that holds `: ` and one that starts with `,`, `]`, `}` or `- `. A line that no mapping or sequence takes, which includes the second line of a scalar over two lines, is `error.InvalidYamlIndentation`, as is a tab in the indentation. A control character other than a tab, DEL included, is `error.InvalidYamlCharacter`.
 
-What the writers put out reads back equal:
+What the writers put out reads back equal, and text that is not UTF-8 is `error.InvalidUtf8`, also in a byte array or a `ByteString`, since a document holds text only:
 
 - the YAML writer quotes a string or key that would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`), that starts with an indicator or a space, or that is a bool word, which YAML 1.1 parsers take for a bool. It escapes control characters, U+2028, U+2029 and U+FEFF. It writes a struct without written fields as `{}` (nothing at the root), and indents by `indent_width`, at least 2.
 - the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. A list of lists of structs does not compile.

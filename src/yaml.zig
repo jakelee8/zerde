@@ -10,6 +10,7 @@ const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const read_impl = @import("yaml_read.zig");
 const json_format = @import("json.zig");
+const bulk = @import("bulk.zig");
 const root = @import("root.zig");
 const diagnostic_mod = @import("diagnostic.zig");
 
@@ -389,8 +390,9 @@ pub fn writeKey(writer: *std.Io.Writer, key: []const u8) !void {
     }
 }
 
-/// Writes `value` as a double-quoted scalar.
+/// Writes `value` as a double-quoted scalar. A YAML stream is Unicode, so bytes that are not UTF-8 are `error.InvalidUtf8`.
 pub fn writeQuotedString(writer: *std.Io.Writer, value: []const u8) !void {
+    if (!bulk.validUtf8(value)) return error.InvalidUtf8;
     try writer.writeByte('"');
     var start: usize = 0;
     var index: usize = 0;
@@ -450,7 +452,8 @@ fn isPlainKey(key: []const u8) bool {
 }
 
 fn isPlainScalarString(value: []const u8) bool {
-    if (value.len == 0) return false;
+    // Bytes that are not UTF-8 go to `writeQuotedString`, which refuses them.
+    if (value.len == 0 or !bulk.validUtf8(value)) return false;
     // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`: null, a
     // bool, an integer and a float, `.inf` and `.nan` included. A bool word is a string to it, but a YAML 1.1 parser takes it
     // for a bool.

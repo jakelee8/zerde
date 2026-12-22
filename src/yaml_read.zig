@@ -22,7 +22,6 @@ pub const ParseError = anyerror;
 
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
-    borrow_strings: bool = false,
 };
 
 const Line = struct {
@@ -54,17 +53,19 @@ pub fn sliceDeserializerWithDiagnostic(
     comptime cfg: anytype,
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !YamlDeserializer {
-    return YamlDeserializer.init(allocator, input, false, effectiveBorrowStrings(cfg), diagnostic);
+    _ = cfg;
+    return YamlDeserializer.init(allocator, input, false, diagnostic);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !YamlDeserializer {
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     errdefer allocator.free(input);
-    return YamlDeserializer.init(allocator, input, true, effectiveBorrowStrings(cfg), null);
+    return YamlDeserializer.init(allocator, input, true, null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !YamlDeserializer {
-    return YamlDeserializer.init(allocator, input, false, effectiveBorrowStrings(cfg), null);
+    _ = cfg;
+    return YamlDeserializer.init(allocator, input, false, null);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -110,11 +111,9 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    var deserializer = try sliceDeserializer(allocator, input, .{
-        .max_input_bytes = effectiveMaxInputBytes(read_cfg),
-        .borrow_strings = true,
-    });
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
+    deserializer.can_borrow_strings = true;
     return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
@@ -538,11 +537,6 @@ fn trimStart(text: []const u8) []const u8 {
 fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
     if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
     return (ReadConfig{}).max_input_bytes;
-}
-
-fn effectiveBorrowStrings(cfg: anytype) bool {
-    if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
-    return false;
 }
 
 fn isSequenceLine(content: []const u8) bool {

@@ -10,6 +10,7 @@ const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
 const json_format = @import("json.zig");
+const bulk = @import("bulk.zig");
 
 pub const ReadConfig = read_impl.ReadConfig;
 pub const WriteConfig = struct {};
@@ -465,7 +466,9 @@ pub fn writeKey(writer: *std.Io.Writer, key: []const u8) !void {
     }
 }
 
+/// Writes `bytes` as a basic string. A TOML document is UTF-8, so bytes that are not are `error.InvalidUtf8`.
 pub fn writeBasicString(writer: *std.Io.Writer, bytes: []const u8) !void {
+    if (!bulk.validUtf8(bytes)) return error.InvalidUtf8;
     try writer.writeByte('"');
     var cursor: usize = 0;
     while (cursor <= bytes.len) {

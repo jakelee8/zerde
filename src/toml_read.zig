@@ -39,12 +39,12 @@ pub const TomlDeserializer = document.Deserializer(struct {
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !TomlDeserializer {
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     errdefer allocator.free(input);
-    return TomlDeserializer.init(allocator, input, true, false, null);
+    return TomlDeserializer.init(allocator, input, true, null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !TomlDeserializer {
     _ = cfg;
-    return TomlDeserializer.init(allocator, input, false, false, null);
+    return TomlDeserializer.init(allocator, input, false, null);
 }
 
 /// Like `sliceDeserializer`, but records the failing input offset in `diagnostic` when the document does not parse.
@@ -55,7 +55,7 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !TomlDeserializer {
     _ = cfg;
-    return TomlDeserializer.init(allocator, input, false, false, diagnostic);
+    return TomlDeserializer.init(allocator, input, false, diagnostic);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -101,9 +101,9 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    _ = read_cfg;
-    var deserializer = try TomlDeserializer.init(allocator, input, false, true, null);
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
+    deserializer.can_borrow_strings = true;
     return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 

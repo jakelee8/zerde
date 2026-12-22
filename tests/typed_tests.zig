@@ -12378,3 +12378,29 @@ test "hostile strings round-trip as TOML and YAML values and keys" {
         }
     }
 }
+
+test "TOML and YAML refuse text that is not UTF-8, read and written" {
+    const bad = "a\xffb";
+    const Doc = struct { a: []const u8 };
+    for ([_][]const u8{ "a = \"" ++ bad ++ "\"", "a = [\"" ++ bad ++ "\"]", "\"" ++ bad ++ "\" = 1", "a = \"x\"\nskipped = \"" ++ bad ++ "\"", "a = \"x\"\n\"" ++ bad ++ "\" = 1" }) |input| {
+        try std.testing.expectError(error.InvalidUtf8, zerde.parseSlice(zerde.toml, Doc, allocator, input));
+    }
+    for ([_][]const u8{ "a: " ++ bad, "a: [" ++ bad ++ "]", bad ++ ": 1", "a: x\nskipped: \"" ++ bad ++ "\"", "a: x\n" ++ bad ++ ": 1" }) |input| {
+        try std.testing.expectError(error.InvalidUtf8, zerde.parseSlice(zerde.yaml, Doc, allocator, input));
+    }
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    inline for (.{ zerde.toml, zerde.yaml }) |Format| {
+        // A field, lists of strings, quoted and plain, and a key.
+        for ([_][]const u8{ bad, "- " ++ bad }) |text| {
+            try std.testing.expectError(error.InvalidUtf8, zerde.serialize(Format, &out.writer, Doc{ .a = text }));
+            try std.testing.expectError(error.InvalidUtf8, zerde.serialize(Format, &out.writer, struct { l: []const []const u8 }{ .l = &.{ "ok", text } }));
+            try std.testing.expectError(error.InvalidUtf8, Format.writeKey(&out.writer, text));
+        }
+        // A TOML or YAML document holds text only, so a byte array and a byte string are checked as text.
+        try std.testing.expectError(error.InvalidUtf8, zerde.serialize(Format, &out.writer, struct { b: [2]u8 }{ .b = .{ 0xff, 0 } }));
+        try std.testing.expectError(error.InvalidUtf8, zerde.serialize(Format, &out.writer, struct { b: zerde.ByteString }{ .b = .{ .bytes = "\xff\x00" } }));
+    }
+    try std.testing.expectError(error.InvalidUtf8, zerde.serialize(zerde.yaml, &out.writer, @as([]const u8, bad)));
+}

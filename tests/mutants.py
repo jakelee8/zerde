@@ -1165,6 +1165,9 @@ MUTANTS = [
     ("toml.zig", "if (T == typed.ByteString)", "if (false)"),
     ("toml.zig", ".optional => |info| isArrayOfStructs(info.child),", ""),
     ("toml.zig", "if (comptime holdsStructLists(FieldType))", "if (comptime false)"),
+    ("toml.zig", "if (!bulk.validUtf8(bytes)) return error.InvalidUtf8;", ""),
+    ("yaml.zig", "if (!bulk.validUtf8(value)) return error.InvalidUtf8;", ""),
+    ("yaml.zig", "value.len == 0 or !bulk.validUtf8(value)", "value.len == 0"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

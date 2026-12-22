@@ -184,7 +184,8 @@ pub fn Deserializer(comptime Dialect: type) type {
         storage: Storage,
         input: []const u8,
         owns_input: bool,
-        can_borrow_strings: bool,
+        /// Set by an aliased read, which keeps the bytes of its strings.
+        can_borrow_strings: bool = false,
         root: Node,
         empty_document: bool,
         current: ?*const Node = null,
@@ -203,7 +204,6 @@ pub fn Deserializer(comptime Dialect: type) type {
             allocator: Allocator,
             input: []const u8,
             owns_input: bool,
-            can_borrow_strings: bool,
             diagnostic: ?*diagnostic_mod.Diagnostic,
         ) !Self {
             var storage: Storage = .{ .allocator = allocator };
@@ -221,7 +221,6 @@ pub fn Deserializer(comptime Dialect: type) type {
                 .storage = storage,
                 .input = input,
                 .owns_input = owns_input,
-                .can_borrow_strings = can_borrow_strings,
                 .root = parsed.root,
                 .empty_document = parsed.empty,
             };
