@@ -12080,8 +12080,14 @@ test "the root of a wire read keeps no padding" {
     decoder.init(&region, @intFromPtr(&region));
     _ = try decoder.feed("\xa2\x61a\x01\x61b\x02");
     _ = try decoder.finish();
-    // Where the value was read, before it is returned by value.
-    try std.testing.expectEqualSlices(u8, &zero, std.mem.asBytes(&decoder.reading.dest)[1..4]);
+    // Where the value is read, before it is returned by value: all of it, before the first chunk.
+    var region_arena = std.heap.FixedBufferAllocator.init(&region);
+    const sink: zerde.wire.WireSink = .{ .base = 0, .memory = .{ .base = 0, .regions = &.{} }, .arena = &region_arena };
+    const Reading = zerde.resumable.Reading(zerde.wire.WireSink, WdPad, serde, wd_strict, false);
+    var reading: Reading = undefined;
+    @memset(std.mem.asBytes(&reading), 0x53);
+    reading = Reading.init(sink, region_arena.allocator());
+    try std.testing.expectEqualSlices(u8, &@as([@sizeOf(zerde.wire.Wire(WdPad))]u8, @splat(0)), std.mem.asBytes(&reading.dest));
 }
 
 test "the wire sink and toWire zero every byte they do not set" {
