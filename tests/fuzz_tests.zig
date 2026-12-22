@@ -145,7 +145,7 @@ fn exerciseUntagged(comptime Format: type, input: []const u8) !void {
     try zerde.serializeWith(Format, &canonical.writer, parsed, .{}, .{ .deterministic = true });
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    const cut = std.hash.Wyhash.hash(0, input) % (canonical.written().len + 1);
+    const cut: usize = @intCast(std.hash.Wyhash.hash(0, input) % (canonical.written().len + 1));
     var decoder = zerde.resumable.Decoder(FuzzValue, .{}, untagged_chunked).init(.{}, arena_state.allocator());
     _ = try decoder.feed(canonical.written()[0..cut]);
     _ = try decoder.feed(canonical.written()[cut..]);

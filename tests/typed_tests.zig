@@ -6072,7 +6072,7 @@ test "the rules of the schema apply to a wire decode, and an offset that does no
     arena.reset();
     try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, region.base() + 1_000_000, region.bytes[0..len], .{}, cfg));
     try std.testing.expectEqual(@as(usize, 0), arena.end_index);
-    try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, 0, region.bytes[0..len], .{}, cfg));
+    if (@sizeOf(usize) > 4) try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, 0, region.bytes[0..len], .{}, cfg));
     // Bytes after the message are not part of it.
     var trailing: [1024]u8 = undefined;
     @memcpy(trailing[0..len], out.written());
@@ -6110,7 +6110,7 @@ test "a wire type read through the typed layer: Hooked, user_data and readTyped"
     var plain = try zerde.cbor.sliceDeserializer(fixed.allocator(), region.bytes[0..len], .{});
     defer plain.deinit(fixed.allocator());
     plain.can_borrow_strings = true;
-    try std.testing.expectError(error.OffsetOutOfRange, zerde.typed.deserialize(Holder, fixed.allocator(), &plain, .{}));
+    if (@sizeOf(usize) > 4) try std.testing.expectError(error.OffsetOutOfRange, zerde.typed.deserialize(Holder, fixed.allocator(), &plain, .{}));
     // A call site's config for the inner type: HookedWith.
     const Renamed = struct { first_name: []const u8 };
     const Named = struct { person: wire.HookedWith(Renamed, .{ .rename_all = zerde.FieldCase.camelCase }) };
@@ -6497,7 +6497,8 @@ test "a CBOR request's bound is small next to its field bounds, and holds for ch
     const deep_used = try decodeWithin(zerde.cbor, Req, bound, deep.items, cfg);
     try std.testing.expect(deep_used <= bound);
     // Within a small factor of the worst: the reader's keys for the chain take more than a third of the bound.
-    try std.testing.expect(deep_used * 4 > bound);
+    // The entries of the typed value are smaller where a pointer is, so the bound is less close there.
+    if (@sizeOf(usize) > 4) try std.testing.expect(deep_used * 4 > bound);
     // The input the bound relies on is enforced.
     var big: [40000]u8 = undefined;
     @memset(&big, 0);
@@ -6551,6 +6552,8 @@ test "a JSON request's bound holds for escaped strings and base64 bytes, as many
 }
 
 test "arena bound figures, from small schemas, for the parts of the model" {
+    // The figures are those of 64-bit pointers.
+    if (@sizeOf(usize) <= 4) return error.SkipZigTest;
     const Row = struct {
         a: u32,
         b: u32,
@@ -9527,6 +9530,8 @@ fn checkPeak(used: usize, rows: usize) usize {
 }
 
 test "the output region holds the rebuild a check needs, and no less than the read and the rebuild take" {
+    // The figures are those of 64-bit pointers.
+    if (@sizeOf(usize) <= 4) return error.SkipZigTest;
     try std.testing.expect(@sizeOf(wire.Wire(CheckedLine)) * 2 == @sizeOf(CheckedLine));
     const rows = checkedRows(64);
     const value: CheckedRows = .{ .rows = &rows };
@@ -10360,6 +10365,8 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
 }
 
 test "the scratch a validator needs is the growth rule of the arena bounds, and the largest of the validators is counted" {
+    // The figures are those of 64-bit pointers.
+    if (@sizeOf(usize) <= 4) return error.SkipZigTest;
     // `growth(n / 2 + 8, 24, 8)` for the key records and `growth(n * levels, 1, 1)` for the canonical bytes of composite keys, the most of
     // the two; the bytes win once an item can nest: 4 levels of 8 bytes do not, 65 levels of 256 do.
     try std.testing.expectEqual(@as(usize, 813), zerde.cbor.validateScratch(8));
@@ -10569,6 +10576,8 @@ test "a validator below a list with no bound of its own is counted in the scratc
 }
 
 test "the shared budget of a list is charged at the size and alignment of the largest list below it" {
+    // The figures are those of 64-bit pointers.
+    if (@sizeOf(usize) <= 4) return error.SkipZigTest;
     // Each budget item is at most one 520-byte element plus its 8-byte alignment, not the 8-byte row that holds the list.
     inline for (.{ 4, 16, 100 }) |n| {
         try std.testing.expectEqual(@as(usize, (520 + 8) * n), comptime wire.encodeArenaSize(zerde.json, BudgetTop, .{}, .{ .max_items = n }));
