@@ -11532,12 +11532,12 @@ test "an aliased read copies a string into a field the caller may write to" {
     const T = struct { s: []u8, c: []const u8 };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    const input = "{\"s\":\"abc\",\"c\":\"def\"}";
-    const value = try zerde.parseSliceAliased(zerde.json, T, arena_state.allocator(), input);
+    var input = "{\"s\":\"abc\",\"c\":\"def\"}".*;
+    const value = try zerde.parseSliceAliased(zerde.json, T, arena_state.allocator(), &input);
     value.s[0] = 'X';
     try std.testing.expectEqualStrings("Xbc", value.s);
-    try std.testing.expectEqualStrings("{\"s\":\"abc\",\"c\":\"def\"}", input);
-    try std.testing.expectEqual(@intFromPtr(input.ptr) + 16, @intFromPtr(value.c.ptr));
+    try std.testing.expectEqual(@as(u8, 'a'), input[6]);
+    try std.testing.expectEqual(@intFromPtr(&input) + 16, @intFromPtr(value.c.ptr));
 }
 
 test "a wire read of a writable string field keeps the span, so the regions of the documented sizes hold it" {
