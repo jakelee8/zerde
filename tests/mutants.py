@@ -9,10 +9,11 @@ crash counts: the guard is structural). A mutant that survives is a guard withou
     python3 tests/mutants.py --check    # every pattern is still in the source (run it after editing src/)
 
 The source is copied aside and restored after each mutant, and again on exit. Run it on a clean tree;
-`flock` is used when a lock path is given in MUTANT_LOCK.
+`flock` is used when a lock path is given in MUTANT_LOCK. Run one at a time: a mutant can take MEMORY_LIMIT.
 """
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -1351,6 +1352,15 @@ MUTANTS = [
 # `sameDecimalValue` refuses with the same `error.InexactNumber`).
 
 
+# The most address space that a process of a mutant's run may take. A mutant can remove the bound that keeps a read's memory
+# small, and its test would then take all the memory of the host.
+MEMORY_LIMIT = 4 * 1024**3
+
+
+def limit_memory():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+
+
 def run(index):
     name, old, new = MUTANTS[index]
     path = os.path.join("src", name)
@@ -1363,7 +1373,7 @@ def run(index):
         cmd = ["flock", os.environ["MUTANT_LOCK"]] + cmd
     # A mutant can loop forever. A run that does not end in two minutes is a kill, and its whole
     # process group is ended, test binary included.
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=limit_memory)
     try:
         output, _ = process.communicate(timeout=120)
         returncode = process.returncode
