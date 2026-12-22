@@ -150,6 +150,7 @@ const Parser = struct {
         InvalidYamlFlowSequence,
         UnsupportedYamlFeature,
         YamlNestingTooDeep,
+        InvalidNumber,
     };
 
     /// Input offset of the line being parsed, or the end of input once all lines are consumed.
@@ -191,8 +192,13 @@ const Parser = struct {
 
         var entry = first;
         while (true) {
+            const key_line = self.line_index;
             const value = try self.parseEntryValue(indent, entry.rest);
-            try table.add(self.storage.allocator, entry.key, value);
+            table.add(self.storage.allocator, entry.key, value) catch |err| {
+                // The error is at the repeated key, not behind its value.
+                self.line_index = key_line;
+                return err;
+            };
 
             if (self.line_index >= self.lines.items.len) break;
             const line = self.lines.items[self.line_index];
@@ -319,6 +325,7 @@ const Parser = struct {
             .bool_word => |value| .{ .bool_word = .{ .text = plain, .value = value } },
             .integer => |value| .{ .integer = value },
             .float => |float| .{ .float = float },
+            .integer_overflow => return error.InvalidNumber,
             .string => .{ .string = .{ .bytes = plain, .allocated = false } },
         };
         return .{ .node = node, .rest = text[plain.len..] };
@@ -547,13 +554,15 @@ fn isSequenceLine(content: []const u8) bool {
 /// string that reads back as anything else is quoted. `null` (`null`, `Null`, `NULL`, `~` or nothing), a bool (`true` and
 /// `false`, also capitalized and in capitals), a bool word (`y`, `yes`, `on`, `n`, `no`, `off` in any case: a string that a
 /// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
-/// `e` and `E`, which make a decimal text look like a float), a float (a text with `.`, `e` or `E` that `parseFloat` takes,
-/// or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string.
+/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `parseFloat`
+/// takes, or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An integer
+/// that does not fit 128 bits is no string: the reader refuses it.
 pub const Scalar = union(enum) {
     null,
     bool: bool,
     bool_word: bool,
     integer: i128,
+    integer_overflow,
     float: Float,
     string,
 };
@@ -562,22 +571,45 @@ pub fn classifyScalar(text: []const u8) Scalar {
     if (parseNull(text)) return .null;
     if (parseBool(text)) |value| return .{ .bool = value };
     if (parseBoolWord(text)) |value| return .{ .bool_word = value };
-    if (hasHexPrefix(text)) {
-        if (std.fmt.parseInt(i128, text, 0)) |value| return .{ .integer = value } else |_| {}
+    // A hex text is an integer or nothing: `parseFloat` would take `0x1.8`, which YAML does not have.
+    const hex = hasHexPrefix(text);
+    if (!hex) {
+        if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
+        if (looksLikeFloat(text)) {
+            const value = std.fmt.parseFloat(f64, text) catch return .string;
+            return .{ .float = .{ .value = value, .text = text } };
+        }
     }
-    if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
-    if (looksLikeFloat(text)) {
-        if (std.fmt.parseFloat(f64, text)) |value| return .{ .float = .{ .value = value, .out_of_range = std.math.isInf(value) } } else |_| {}
-    } else {
-        if (std.fmt.parseInt(i128, text, 0)) |value| return .{ .integer = value } else |_| {}
-    }
-    return .string;
+    const value = std.fmt.parseInt(i128, text, 0) catch |err| {
+        // The overflow may come before the character that makes the text no number.
+        return if (err == error.Overflow and isDigits(text)) .integer_overflow else .string;
+    };
+    return .{ .integer = value };
 }
 
 /// Whether `text` is `0x` or `0X`, after an optional sign.
 fn hasHexPrefix(text: []const u8) bool {
     const digits = withoutSign(text);
     return digits.len > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X');
+}
+
+/// Whether `text` is nothing but the digits of an integer, after its sign and base prefix.
+fn isDigits(text: []const u8) bool {
+    var digits = withoutSign(text);
+    var base: u8 = 10;
+    if (digits.len > 2 and digits[0] == '0') {
+        base = switch (std.ascii.toLower(digits[1])) {
+            'x' => 16,
+            'o' => 8,
+            'b' => 2,
+            else => 10,
+        };
+        if (base != 10) digits = digits[2..];
+    }
+    for (digits) |char| {
+        if (char != '_') _ = std.fmt.charToDigit(char, base) catch return false;
+    }
+    return true;
 }
 
 /// `text` without a leading `-` or `+`.

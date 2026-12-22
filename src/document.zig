@@ -19,11 +19,17 @@ const ValueKind = typed.ValueKind;
 /// The most containers a document may hold open at once.
 pub const max_nesting = 128;
 
-/// A float: its value, and whether it is infinite only because its text is too large for a double (`1e999`), which a read
-/// refuses (`error.FloatOutOfRange`) where an `inf` literal is a value.
+/// A float: its value as a double, and the number's text in the input, from which a field wider than a double reads it. The
+/// text is empty for the words for infinity and NaN.
 pub const Float = struct {
     value: f64,
-    out_of_range: bool = false,
+    text: []const u8 = "",
+
+    /// Infinite only because the number is too large for a double (`1e999`), which a read into less than a wider float refuses
+    /// (`error.FloatOutOfRange`) where an `inf` literal is a value.
+    pub fn outOfRange(self: Float) bool {
+        return std.math.isInf(self.value) and self.text.len != 0;
+    }
 };
 
 /// A string's `allocated` says that its bytes are not in the input: the document's storage keeps them.
@@ -254,7 +260,7 @@ pub fn Deserializer(comptime Dialect: type) type {
         pub fn readNumber(self: *Self) !Number {
             return switch (self.currentNode().*) {
                 .integer => |value| .{ .integer = value },
-                .float => |float| if (float.out_of_range) error.FloatOutOfRange else .{ .float = float.value },
+                .float => |float| if (float.outOfRange()) error.FloatOutOfRange else .{ .float = float.value },
                 else => error.UnexpectedType,
             };
         }
@@ -262,8 +268,13 @@ pub fn Deserializer(comptime Dialect: type) type {
         /// A float field takes an integer or a float, and refuses a number too large for `T` as JSON does.
         pub fn readFloat(self: *Self, comptime T: type) !T {
             return switch (self.currentNode().*) {
-                .integer => |value| typed.narrowFloat(T, @floatFromInt(value)),
-                .float => |float| if (float.out_of_range) error.FloatOutOfRange else typed.narrowFloat(T, float.value),
+                .integer => |value| typed.narrowFloatFrom(T, @as(f128, @floatFromInt(value))),
+                .float => |float| if (@bitSizeOf(T) > 64 and float.text.len != 0)
+                    wideFloat(T, float.text)
+                else if (float.outOfRange())
+                    error.FloatOutOfRange
+                else
+                    typed.narrowFloat(T, float.value),
                 else => error.UnexpectedType,
             };
         }
@@ -385,6 +396,14 @@ pub fn Deserializer(comptime Dialect: type) type {
             return &self.stack[self.stack_len - 1];
         }
     };
+}
+
+/// The number that `text`, a float the parser accepted, is as a `T` wider than a double.
+fn wideFloat(comptime T: type, text: []const u8) !T {
+    // `parseFloat` takes a float type of a stated size, which `c_longdouble` is not.
+    const value = std.fmt.parseFloat(if (@bitSizeOf(T) == 80) f80 else f128, text) catch return error.InvalidNumber;
+    if (std.math.isInf(value)) return error.FloatOutOfRange;
+    return @floatCast(value);
 }
 
 /// Where the first byte that is not UTF-8 is, for the diagnostics of a text that is refused.

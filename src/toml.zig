@@ -11,6 +11,7 @@ const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
 const json_format = @import("json.zig");
 const bulk = @import("bulk.zig");
+const document = @import("document.zig");
 
 pub const ReadConfig = read_impl.ReadConfig;
 pub const WriteConfig = struct {};
@@ -34,11 +35,13 @@ pub fn TomlSerializer(comptime Config: type) type {
     return struct {
         writer: *std.Io.Writer,
         cfg: Config,
-        table_path: [64][]const u8 = undefined,
+        /// The tables and arrays open, at most what the reader takes.
+        depth: usize = 0,
+        table_path: [document.max_nesting][]const u8 = undefined,
         table_path_len: usize = 0,
-        array_table_field_stack: [64][]const u8 = undefined,
+        array_table_field_stack: [document.max_nesting][]const u8 = undefined,
         array_table_field_len: usize = 0,
-        inline_array_first: [64]bool = undefined,
+        inline_array_first: [document.max_nesting]bool = undefined,
         inline_array_len: usize = 0,
         current_field: ?[]const u8 = null,
         wrote_anything: bool = false,
@@ -95,6 +98,7 @@ pub fn TomlSerializer(comptime Config: type) type {
         pub fn beginStruct(self: *Self, comptime T: type) !void {
             _ = T;
             _ = self.cfg;
+            try self.enter();
             if (!self.root_started and self.current_field == null and self.table_path_len == 0) {
                 self.root_started = true;
             }
@@ -122,13 +126,13 @@ pub fn TomlSerializer(comptime Config: type) type {
             if (isStructType(FieldType)) {
                 // Nested structs become TOML tables.
                 try self.writeTableHeader(name, false);
-                try self.pushTable(name);
+                self.pushTable(name);
                 return true;
             }
 
             if (isArrayOfStructs(FieldType)) {
                 // Arrays of structs are emitted one element at a time as array-of-table entries.
-                try self.pushArrayTableField(name);
+                self.pushArrayTableField(name);
                 return true;
             }
 
@@ -161,11 +165,12 @@ pub fn TomlSerializer(comptime Config: type) type {
         }
 
         pub fn endStruct(self: *Self, comptime T: type) !void {
-            _ = self;
             _ = T;
+            self.depth -= 1;
         }
 
         pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
+            try self.enter();
             if (isStructType(Child)) {
                 if (len == 0) return error.EmptyTomlArrayOfTables;
                 return;
@@ -174,7 +179,7 @@ pub fn TomlSerializer(comptime Config: type) type {
             // Non-struct arrays stay inline in TOML.
             try self.ensureValueContext();
             try self.writer.writeByte('[');
-            try self.pushInlineArray();
+            self.pushInlineArray();
         }
 
         pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
@@ -185,7 +190,7 @@ pub fn TomlSerializer(comptime Config: type) type {
                 else
                     self.current_field orelse return error.InvalidTomlState;
                 try self.writeTableHeader(field_name, true);
-                try self.pushTable(field_name);
+                self.pushTable(field_name);
                 return;
             }
 
@@ -207,10 +212,17 @@ pub fn TomlSerializer(comptime Config: type) type {
 
         pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
             _ = len;
+            self.depth -= 1;
             if (isStructType(Child)) return;
 
             self.inline_array_len -= 1;
             try self.writer.writeByte(']');
+        }
+
+        /// Refuses a container that the reader would refuse (`document.max_nesting`). The stacks below are that large.
+        fn enter(self: *Self) !void {
+            if (self.depth == document.max_nesting) return error.TomlNestingTooDeep;
+            self.depth += 1;
         }
 
         fn ensureValueContext(self: *Self) !void {
@@ -290,6 +302,8 @@ pub fn TomlSerializer(comptime Config: type) type {
         fn writeInlineSequenceContents(self: *Self, comptime T: type, value: T) !void {
             const Child = sequenceChild(T);
 
+            try self.enter();
+            defer self.depth -= 1;
             try self.writer.writeByte('[');
             var first = true;
 
@@ -344,8 +358,7 @@ pub fn TomlSerializer(comptime Config: type) type {
             try self.writer.writeByte(']');
         }
 
-        fn pushTable(self: *Self, field_name: []const u8) !void {
-            if (self.table_path_len == self.table_path.len) return error.TomlNestingTooDeep;
+        fn pushTable(self: *Self, field_name: []const u8) void {
             self.table_path[self.table_path_len] = field_name;
             self.table_path_len += 1;
         }
@@ -354,14 +367,12 @@ pub fn TomlSerializer(comptime Config: type) type {
             self.table_path_len -= 1;
         }
 
-        fn pushInlineArray(self: *Self) !void {
-            if (self.inline_array_len == self.inline_array_first.len) return error.TomlNestingTooDeep;
+        fn pushInlineArray(self: *Self) void {
             self.inline_array_first[self.inline_array_len] = true;
             self.inline_array_len += 1;
         }
 
-        fn pushArrayTableField(self: *Self, field_name: []const u8) !void {
-            if (self.array_table_field_len == self.array_table_field_stack.len) return error.TomlNestingTooDeep;
+        fn pushArrayTableField(self: *Self, field_name: []const u8) void {
             self.array_table_field_stack[self.array_table_field_len] = field_name;
             self.array_table_field_len += 1;
         }
@@ -491,8 +502,9 @@ fn writeBool(writer: *std.Io.Writer, value: bool) !void {
     }
 }
 
+/// An integer that the reader holds: one beyond 128 bits is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
-    try writer.print("{d}", .{value});
+    try writer.print("{d}", .{std.math.cast(i128, value) orelse return error.IntegerOverflow});
 }
 
 /// A float as a TOML float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits of

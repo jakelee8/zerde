@@ -158,6 +158,7 @@ const Parser = struct {
         const array_of_tables = self.peek() == '[';
         if (array_of_tables) _ = self.consume();
 
+        self.skipInlineSpace();
         const path = try self.parseKeyPath();
         self.skipInlineSpace();
         if (self.consume() != ']') return error.UnexpectedToken;
@@ -785,5 +786,5 @@ fn parseInteger(text: []const u8, base: u8) error{InvalidNumber}!i128 {
 /// refused for its length.
 fn parseFloatText(text: []const u8) error{InvalidNumber}!Float {
     const value = std.fmt.parseFloat(f64, text) catch return error.InvalidNumber;
-    return .{ .value = value, .out_of_range = std.math.isInf(value) };
+    return .{ .value = value, .text = text };
 }

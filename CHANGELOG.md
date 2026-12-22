@@ -40,9 +40,11 @@
 - The YAML reader takes a stated subset of YAML 1.2 and refuses the rest, which it read with data dropped or changed: anchors, aliases, tags, block scalars, flow mappings other than `{}`, complex keys, directives and a second document (`error.UnsupportedYamlFeature`), a line that nothing takes or that continues a scalar (`error.InvalidYamlIndentation`), text after a value and a plain scalar that holds `: ` or starts with an indicator (`error.UnexpectedToken`), an empty item of a flow sequence (`error.InvalidYamlFlowSequence`, `[1,]` is `[1]`) and a control character other than a tab (`error.InvalidYamlCharacter`).
 - YAML `yes`, `no`, `on`, `off`, `y` and `n` without quotes are text, which a `bool` field also reads. Booleans are `true` and `false`, capitalized or in capitals too; other spellings such as `tRue` are text. `Null` and `NULL` are null. A plain `# ...` after a value is a comment.
 - TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML 1.0 counts it, through headers and dotted keys (`error.DuplicateField`).
-- TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers also in a document that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
+- TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers, in YAML and in TOML arrays also in a value that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
 - The YAML writer quotes more strings and keys (a leading space or indicator, a bool word such as `y` or `no`, `<<`, a text that starts with `...` and a space) and escapes every control character (`\xNN`, `\uNNNN` for C1, U+2028, U+2029, U+FEFF). `indent_width` is at least 2, a sequence item pads its `-` to the width, and a struct that writes no field is `{}`.
 - A TOML write of a list of lists of structs is a compile error. It wrote a document that did not read back.
+- TOML and YAML writes refuse an integer beyond 128 bits (`error.IntegerOverflow`) and more than 128 open containers, which their readers refuse.
+- A YAML integer beyond 128 bits is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
 - TOML and YAML writes refuse text that is not UTF-8 (`error.InvalidUtf8`), byte arrays and `ByteString` included.
 - `yaml.ReadConfig.borrow_strings` is removed. `parseSliceAliased` borrows, and a deserializer borrows when its field `can_borrow_strings` is set.
 
@@ -169,6 +171,7 @@
 - Deeply nested TOML and YAML input overflowed the stack, and a document of many keys took quadratic time.
 - The YAML reader dropped every line after an indentless sequence, and read a comment, a tab after `:` or a byte order mark as part of a value or a key. A TOML tab inside a string was refused.
 - The YAML writer misaligned the fields of a sequence item whose first field is a struct, wrote a struct without fields as null, wrote strings with control characters or a leading indicator that did not read back, put a `ByteString` value on the line below its key, and refused a root list of strings (`error.InvalidYamlState`).
+- A TOML or YAML read into `f80` or `f128` went through a double and changed the value. A repeated YAML key was reported at a later line. A TOML header with a space after `[` was refused.
 - The TOML writer wrote DEL raw, wrote an optional list of structs and a `ByteString` as tables that did not read back, and did not escape an enum name.
 
 ## 0.1.0

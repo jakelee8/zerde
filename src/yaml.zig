@@ -11,6 +11,7 @@ const meta = @import("meta.zig");
 const read_impl = @import("yaml_read.zig");
 const json_format = @import("json.zig");
 const bulk = @import("bulk.zig");
+const document = @import("document.zig");
 const root = @import("root.zig");
 const diagnostic_mod = @import("diagnostic.zig");
 
@@ -53,9 +54,11 @@ pub fn YamlSerializer(comptime Config: type) type {
     return struct {
         writer: *std.Io.Writer,
         cfg: Config,
-        object_stack: [128]ObjectFrame = undefined,
+        /// The mappings and sequences open, at most what the reader takes.
+        depth: usize = 0,
+        object_stack: [document.max_nesting]ObjectFrame = undefined,
         object_len: usize = 0,
-        array_stack: [128]ArrayFrame = undefined,
+        array_stack: [document.max_nesting]ArrayFrame = undefined,
         array_len: usize = 0,
         /// What the next value follows: nothing, the `key:` just written, or the sequence item at this column. A scalar goes
         /// on the same line, and a block of a mapping or sequence on the lines below.
@@ -82,7 +85,7 @@ pub fn YamlSerializer(comptime Config: type) type {
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
             try self.prepareValuePrefix();
-            try self.writer.print("{}", .{value});
+            try writeInteger(self.writer, value);
         }
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
@@ -227,7 +230,7 @@ pub fn YamlSerializer(comptime Config: type) type {
         fn writeInlineValue(self: *Self, comptime T: type, value: T) !void {
             switch (@typeInfo(T)) {
                 .bool => try self.writer.writeAll(if (value) "true" else "false"),
-                .int, .comptime_int => try self.writer.print("{}", .{value}),
+                .int, .comptime_int => try writeInteger(self.writer, value),
                 .float, .comptime_float => try writeFloat(self.writer, value),
                 .optional => {
                     if (value) |child| {
@@ -236,8 +239,8 @@ pub fn YamlSerializer(comptime Config: type) type {
                         try self.writer.writeAll("null");
                     }
                 },
-                .@"enum" => if (typed.isUnnamed(T, value)) try self.writer.print("{}", .{@backingInt(value)}) else try self.writeScalarString(@tagName(value)),
-                .@"struct" => if (comptime meta.isPacked(T)) try self.writer.print("{}", .{meta.packedToInt(T, value)}) else return error.UnsupportedYamlInlineType,
+                .@"enum" => if (typed.isUnnamed(T, value)) try writeInteger(self.writer, @backingInt(value)) else try self.writeScalarString(@tagName(value)),
+                .@"struct" => if (comptime meta.isPacked(T)) try writeInteger(self.writer, meta.packedToInt(T, value)) else return error.UnsupportedYamlInlineType,
                 .array => |info| {
                     if (info.child == u8) {
                         try self.writeScalarString(value[0..]);
@@ -261,6 +264,8 @@ pub fn YamlSerializer(comptime Config: type) type {
         }
 
         fn writeInlineSequence(self: *Self, comptime T: type, value: T) !void {
+            try self.enter();
+            defer self.depth -= 1;
             if (value.len == 0) return self.writer.writeAll("[]");
             try self.writer.writeAll("[ ");
             switch (@typeInfo(T)) {
@@ -298,14 +303,21 @@ pub fn YamlSerializer(comptime Config: type) type {
             }
         }
 
+        /// Refuses a container that the reader would refuse (`document.max_nesting`). The stacks are that large.
+        fn enter(self: *Self) !void {
+            if (self.depth == document.max_nesting) return error.YamlNestingTooDeep;
+            self.depth += 1;
+        }
+
         fn pushObject(self: *Self, frame: ObjectFrame) !void {
-            if (self.object_len == self.object_stack.len) return error.YamlNestingTooDeep;
+            try self.enter();
             self.object_stack[self.object_len] = frame;
             self.object_len += 1;
         }
 
         fn popObject(self: *Self) ObjectFrame {
             self.object_len -= 1;
+            self.depth -= 1;
             return self.object_stack[self.object_len];
         }
 
@@ -314,13 +326,14 @@ pub fn YamlSerializer(comptime Config: type) type {
         }
 
         fn pushArray(self: *Self, frame: ArrayFrame) !void {
-            if (self.array_len == self.array_stack.len) return error.YamlNestingTooDeep;
+            try self.enter();
             self.array_stack[self.array_len] = frame;
             self.array_len += 1;
         }
 
         fn popArray(self: *Self) ArrayFrame {
             self.array_len -= 1;
+            self.depth -= 1;
             return self.array_stack[self.array_len];
         }
 
@@ -364,6 +377,11 @@ fn isInlineSequenceElementType(comptime T: type) bool {
         .array, .pointer => isInlineSequenceType(T),
         else => false,
     };
+}
+
+/// An integer that the reader holds: one beyond 128 bits is refused.
+fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
+    try writer.print("{}", .{std.math.cast(i128, value) orelse return error.IntegerOverflow});
 }
 
 /// A float as a YAML 1.2 float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits

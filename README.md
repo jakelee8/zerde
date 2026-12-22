@@ -318,14 +318,14 @@ Both readers accept the well-formed forms of their format that a typed value can
 Numbers in the text formats other than JSON:
 
 - TOML reads the whole TOML 1.0 number grammar: `_` between digits in integers, fractions and exponents (`1_000`, `1_000.5`, `1e1_0`), `inf`, `nan` and their signed forms, and `0x`, `0o` and `0b` integers. A leading zero in a decimal integer part (`0123`, `00.5`), `1.`, `.5`, `0X1`, a sign on a prefixed integer and an underscore anywhere but between two digits are refused. An integer beyond 128 bits is `error.InvalidNumber`.
-- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`.
-- A float too large for its float field is `error.FloatOutOfRange` in YAML, TOML and ZON, as in JSON, CBOR and MessagePack: it is never infinity. An `inf` literal is a value. In YAML and TOML a number too large for a double is `error.FloatOutOfRange` in every read that takes it, a dynamic `Value` and an integer field included.
+- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`; a hex float such as `0x1.8` is text. An integer beyond 128 bits is `error.InvalidNumber`.
+- A float too large for its float field is `error.FloatOutOfRange` in YAML, TOML and ZON, as in JSON, CBOR and MessagePack: it is never infinity. An `inf` literal is a value. In YAML and TOML a number too large for a double is `error.FloatOutOfRange` in every read that takes it, a dynamic `Value` and an integer field included; only a float field wider than `f64` reads it, since it reads a number from its text.
 - TOML, YAML and `zerde.Value` write a float with a point or an exponent (`2.0`, `1e+39`; `-0.0`), so that it reads back as a float where the format has a separate integer. Infinity and NaN are `inf`, `-inf`, `nan` in TOML and `.inf`, `-.inf`, `.nan` in YAML.
 - ZON decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.
 
 ### What the TOML and YAML readers accept
 
-Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). A repeated key is `error.DuplicateField`.
+Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). The TOML parser holds only arrays to that bound: the tables of a dotted key or a header count where a read opens them, so a deeper path that no field takes is read past. A repeated key is `error.DuplicateField`.
 
 TOML:
 
@@ -342,8 +342,9 @@ YAML, one document:
 
 What the writers put out reads back equal, and text that is not UTF-8 is `error.InvalidUtf8`, also in a byte array or a `ByteString`, since a document holds text only:
 
-- the YAML writer quotes a string or key that would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`), that starts with an indicator or a space, or that is a bool word, which YAML 1.1 parsers take for a bool. It escapes control characters, U+2028, U+2029 and U+FEFF. It writes a struct without written fields as `{}` (nothing at the root), and indents by `indent_width`, at least 2.
-- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. A list of lists of structs does not compile.
+- the YAML writer quotes a string or key that would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`), that starts with an indicator or a space, or that is a bool word, which YAML 1.1 parsers take for a bool. It escapes control characters, U+2028, U+2029 and U+FEFF. It writes a struct without written fields as `{}` (nothing at the root, so a root `?struct` without written fields reads back as null), and indents by `indent_width`, at least 2.
+- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. An empty list of structs is `error.EmptyTomlArrayOfTables`. A list of lists of structs does not compile.
+- both writers refuse an integer beyond 128 bits (`error.IntegerOverflow`) and more than 128 open containers (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), as the readers do.
 
 ### Bounds and `check`
 

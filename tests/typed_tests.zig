@@ -5521,9 +5521,13 @@ test "YAML reads .inf and .nan as floats, a hex integer with an E as an integer,
     try std.testing.expectEqual(@as(u8, 14), (try zerde.parseSlice(zerde.yaml, struct { x: u8 }, allocator, "x: 0xe\n")).x);
     try std.testing.expectEqual(@as(u64, 0xFFFFFFFFFFFFFFFE), (try zerde.parseSlice(zerde.yaml, struct { x: u64 }, allocator, "x: 0xFFFFFFFFFFFFFFFE\n")).x);
     try std.testing.expectEqual(@as(i64, -30), (try zerde.parseSlice(zerde.yaml, struct { x: i64 }, allocator, "x: -0x1E\n")).x);
-    // A hex float is still a float: an integer field refuses it, a float field reads it.
-    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, struct { x: u8 }, allocator, "x: 0x1.8p3\n"));
-    try std.testing.expectEqual(@as(f64, 12), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 0x1.8p3\n")).x);
+    // YAML has no hex float: it is text.
+    for ([_][]const u8{ "x: 0x1.8\n", "x: 0x1.8p3\n", "x: 0x1Fa1.5\n" }) |source| {
+        try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, Doc, allocator, source));
+        const text = try zerde.parseSlice(zerde.yaml, struct { x: []const u8 }, allocator, source);
+        defer zerde.free(allocator, text);
+        try std.testing.expectEqualStrings(source[3 .. source.len - 1], text.x);
+    }
     // A number too large for its float field is not infinity.
     try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 1e999\n"));
     try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.yaml, Doc, allocator, "x: -1e999\n"));
@@ -12406,4 +12410,103 @@ test "TOML and YAML refuse text that is not UTF-8, read and written" {
         try std.testing.expectError(error.InvalidUtf8, zerde.serialize(Format, &out.writer, struct { b: zerde.ByteString }{ .b = .{ .bytes = "\xff\x00" } }));
     }
     try std.testing.expectError(error.InvalidUtf8, zerde.serialize(zerde.yaml, &out.writer, @as([]const u8, bad)));
+}
+
+/// A recursive value of `n` nested lists, each a mapping and a sequence, and at the bottom a list of numbers.
+const Chain = struct { v: u8 = 1, l: ?[]const Chain = null, e: ?[]const u16 = null, deeper: ?[]const []const u16 = null };
+
+fn chain(arena: std.mem.Allocator, lists: usize, bottom: Chain) !Chain {
+    var value = bottom;
+    for (0..lists) |_| value = .{ .l = try arena.dupe(Chain, &.{value}) };
+    return value;
+}
+
+test "the TOML and YAML writers take as many open containers as their readers" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The root, 63 lists of one mapping each and one list of numbers are 128 containers; a list in a list is 129.
+    const fits = try chain(arena, 63, .{ .e = &.{1} });
+    const too_deep = [_]Chain{
+        try chain(arena, 63, .{ .deeper = &.{&.{1}} }),
+        try chain(arena, 64, .{}),
+        try chain(arena, 200, .{}),
+    };
+    inline for (.{ zerde.toml, zerde.yaml }, .{ error.TomlNestingTooDeep, error.YamlNestingTooDeep }) |Format, err| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serializeWith(Format, &out.writer, fits, .{ .omit_null_fields = true }, .{});
+        _ = try zerde.parseSlice(Format, Chain, arena, out.written());
+        for (too_deep) |value| {
+            out.clearRetainingCapacity();
+            try std.testing.expectError(err, zerde.serializeWith(Format, &out.writer, value, .{ .omit_null_fields = true }, .{}));
+        }
+    }
+}
+
+test "the TOML and YAML writers refuse an integer beyond 128 bits" {
+    const Wide = struct { x: u128, l: []const u256 };
+    const top: u128 = std.math.maxInt(i128);
+    try expectWritesBack(zerde.toml, Wide, .{ .x = top, .l = &.{top} }, .{});
+    try expectWritesBack(zerde.yaml, Wide, .{ .x = top, .l = &.{top} }, .{});
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    inline for (.{ zerde.toml, zerde.yaml }) |Format| {
+        const E = enum(u128) { a, _ };
+        const P = packed struct(u128) { x: u128 };
+        try std.testing.expectError(error.IntegerOverflow, zerde.serialize(Format, &out.writer, struct { x: u128 }{ .x = top + 1 }));
+        try std.testing.expectError(error.IntegerOverflow, zerde.serialize(Format, &out.writer, Wide{ .x = 0, .l = &.{top + 1} }));
+        try std.testing.expectError(error.IntegerOverflow, zerde.serialize(Format, &out.writer, struct { e: []const E }{ .e = &.{@fromBackingInt(@intCast(top + 1))} }));
+        try std.testing.expectError(error.IntegerOverflow, zerde.serialize(Format, &out.writer, struct { e: E }{ .e = @fromBackingInt(@intCast(top + 1)) }));
+        try std.testing.expectError(error.IntegerOverflow, zerde.serialize(Format, &out.writer, struct { p: []const P }{ .p = &.{.{ .x = top + 1 }} }));
+    }
+}
+
+test "a YAML integer beyond 128 bits is refused, not read as text" {
+    const nines: [41]u8 = @splat('9');
+    for ([_][]const u8{ &nines, "-" ++ &@as([41]u8, @splat('9')), "0x1" ++ &@as([32]u8, @splat('f')) }) |number| {
+        const input = try std.fmt.allocPrint(allocator, "x: {s}\n", .{number});
+        defer allocator.free(input);
+        try expectDocumentError(zerde.yaml, error.InvalidNumber, input);
+        // As a string it is written quoted, and so is a key.
+        try expectWritesBack(zerde.yaml, struct { x: []const u8 }, .{ .x = number }, .{});
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.yaml.writeKey(&out.writer, number);
+        try std.testing.expectEqual('"', out.written()[0]);
+    }
+    // Digits and then a letter are text, however many.
+    try expectDocument(zerde.yaml, "a: " ++ &@as([41]u8, @splat('9')) ++ "x\n", "{\"a\":\"" ++ &@as([41]u8, @splat('9')) ++ "x\"}");
+}
+
+test "a TOML or YAML number reads into a float wider than a double without rounding" {
+    inline for (.{ f80, f128, c_longdouble }) |Wide| {
+        const Doc = struct { x: Wide, l: []const Wide };
+        const tiny: Wide = 0.1;
+        try expectWritesBack(zerde.toml, Doc, .{ .x = tiny, .l = &.{ tiny, -1.5 } }, .{});
+        try expectWritesBack(zerde.yaml, Doc, .{ .x = tiny, .l = &.{ tiny, -1.5 } }, .{});
+    }
+    const Doc = struct { x: f128 };
+    try std.testing.expectEqual(@as(f128, 9007199254740993), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 9007199254740993\n")).x);
+    try std.testing.expectEqual(@as(f128, 1e999), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 1e999\n")).x);
+    try std.testing.expectEqual(@as(f128, 1e999), (try zerde.parseSlice(zerde.toml, Doc, allocator, "x = 1e999\n")).x);
+    try std.testing.expectEqual(std.math.inf(f128), (try zerde.parseSlice(zerde.toml, Doc, allocator, "x = inf\n")).x);
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.toml, Doc, allocator, "x = 1e99999\n"));
+}
+
+test "a repeated YAML key is reported at its own line" {
+    for ([_]struct { []const u8, usize }{
+        .{ "a: 1\na: 2\nb: 3\nc: 4\n", 5 },
+        .{ "a: 1\na: 2\n", 5 },
+        .{ "a: 1\na:\n  x: 1\nb: 2\n", 5 },
+        .{ "- a: 1\n  a: 2\n", 9 },
+    }) |case| {
+        var diagnostic: zerde.Diagnostic = .{};
+        try std.testing.expectError(error.DuplicateField, zerde.parseSliceWithDiagnostics(zerde.yaml, struct {}, allocator, case[0], &diagnostic, .{}, .{}));
+        try std.testing.expectEqual(@as(?usize, case[1]), diagnostic.location.offset);
+    }
+}
+
+test "TOML ignores space inside a header's brackets" {
+    try expectDocument(zerde.toml, "[ a . b ]\nx = 1\n[[ c ]]\n", "{\"a\":{\"b\":{\"x\":1}},\"c\":[{}]}");
 }
