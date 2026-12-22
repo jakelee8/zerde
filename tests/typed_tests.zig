@@ -11894,3 +11894,92 @@ test "a resumable read takes a config of the named type" {
     _ = try decoder.feed("\x62ab");
     try std.testing.expectEqualStrings("ab", try decoder.finish());
 }
+
+// ---- ZON: nesting, text and numbers of untrusted documents -----------------------------------------------------------------------
+
+fn pieceRepeated(comptime piece: []const u8, count: usize) ![]u8 {
+    const bytes = try allocator.alloc(u8, piece.len * count);
+    for (0..count) |i| @memcpy(bytes[i * piece.len ..][0..piece.len], piece);
+    return bytes;
+}
+
+test "a ZON document is refused before its nesting reaches the stack of Zig's parser" {
+    const pieces = .{ ".{", "-", "- ", "!", "?", "&", "*", "[]", "(", "try ", "if(1) ", "fn()", "x[", "a(", "1+(", "~", "{", "x.{", "for(x) ", "while(x) ", "comptime ", "return ", "switch(", "asm(", "1 orelse (", "a,(", "|a", ".{.a=", "union{a:", "error{", "@a(", "x:{", "nosuspend " };
+    inline for (pieces) |piece| {
+        const input = try pieceRepeated(piece, 250_000);
+        defer allocator.free(input);
+        try expectAnyError(zerde.value.parseSlice(zerde.zon, allocator, input));
+    }
+    inline for (.{ .{ 127, null }, .{ 128, null }, .{ 129, error.ZonNestingTooDeep } }) |case| {
+        const open = try pieceRepeated(".{", case[0]);
+        defer allocator.free(open);
+        const close = try pieceRepeated("}", case[0]);
+        defer allocator.free(close);
+        const input = try std.mem.concat(allocator, u8, &.{ open, close });
+        defer allocator.free(input);
+        if (@as(?anyerror, case[1])) |expected| {
+            var diagnostic: zerde.Diagnostic = .{};
+            try std.testing.expectError(expected, zerde.parseSliceWithDiagnostics(zerde.zon, struct {}, allocator, input, &diagnostic, .{}, .{}));
+            try std.testing.expectEqual(@as(?usize, 257), diagnostic.location.offset);
+            try std.testing.expectEqual(@as(?usize, 258), diagnostic.location.column);
+        } else {
+            var value = try zerde.value.parseSlice(zerde.zon, allocator, input);
+            value.deinit(allocator);
+        }
+    }
+    // Breadth is no depth: negative numbers, siblings and comments of any count.
+    const wide = try pieceRepeated("-1, .{ -2.5 }, .a,\n// c\n", 1000);
+    defer allocator.free(wide);
+    const input = try std.mem.concat(allocator, u8, &.{ ".{", wide, "}" });
+    defer allocator.free(input);
+    var value = try zerde.value.parseSlice(zerde.zon, allocator, input);
+    defer value.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3000), value.array.len);
+}
+
+test "random ZON and Zig tokens end in a value or an error" {
+    const tokens = [_][]const u8{
+        ".{", "}",  "{",       "(",      ")",    "[",       "]",      "-",         "!",       "?",     "&",      "*",    "**",      "[*]",  "[]",  "~",      "=",     ",",      ".",       ".a",
+        "=>", ":",  ";",       "|",      "||",   "|x|",     "try ",   "if(",       "else ",   "for(",  "while(", "fn(",  "switch(", "x",    "1",   "0x1p4",  "\"s\"", "'c'",    "\\\\m\n", "// c\n",
+        "+",  "++", "orelse ", "catch ", "and ", "return ", "break ", "comptime ", "struct{", "enum{", "union{", "asm(", "const ",  "var ", "@a(", "error{", "test{", "defer ", "a:{",     "null",
+    };
+    var prng = std.Random.DefaultPrng.init(1);
+    const random = prng.random();
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(allocator);
+    for (0..10_000) |_| {
+        input.clearRetainingCapacity();
+        for (0..random.uintLessThan(usize, 400)) |_| try input.appendSlice(allocator, tokens[random.uintLessThan(usize, tokens.len)]);
+        if (zerde.value.parseSlice(zerde.zon, allocator, input.items)) |parsed| {
+            var value = parsed;
+            value.deinit(allocator);
+        } else |_| {}
+    }
+}
+
+test "ZON text is UTF-8 and ZON bytes are any bytes" {
+    const Text = struct { s: []const u8 = "" };
+    // As a raw byte, and written with an escape.
+    inline for (.{ ".{ .s = \"\xff\" }", ".{ .s = \"\\xff\" }", ".{ .@\"\\xff\" = 1 }", ".{ .other = \"\xff\" }", ".{ .s = .@\"\\xff\" }" }) |input| {
+        try std.testing.expectError(error.InvalidUtf8, zerde.parseSlice(zerde.zon, Text, allocator, input));
+        try std.testing.expectError(error.InvalidUtf8, zerde.value.parseSlice(zerde.zon, allocator, input));
+    }
+    try std.testing.expectError(error.InvalidUtf8, zerde.parseSlice(zerde.zon, []const []const u8, allocator, ".{ \"a\", \"\\xff\" }"));
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(error.InvalidUtf8, zerde.serialize(zerde.zon, &out.writer, Text{ .s = "\xff" }));
+
+    const Bytes = struct { a: [2]u8, b: zerde.ByteString };
+    const bytes: Bytes = .{ .a = .{ 0xff, 0x00 }, .b = .{ .bytes = "\xff\x00" } };
+    out.clearRetainingCapacity();
+    try zerde.serialize(zerde.zon, &out.writer, bytes);
+    const back = try zerde.parseSlice(zerde.zon, Bytes, allocator, out.written());
+    defer zerde.free(allocator, back);
+    try std.testing.expectEqualDeep(bytes, back);
+}
+
+test "a ZON number beyond the range of a double is refused in a dynamic value" {
+    try std.testing.expectError(error.FloatOutOfRange, zerde.value.parseSlice(zerde.zon, allocator, "1e999"));
+    try std.testing.expectError(error.FloatOutOfRange, zerde.value.parseSlice(zerde.zon, allocator, ".{ -1e400 }"));
+    try std.testing.expectEqual(std.math.inf(f64), (try zerde.value.parseSlice(zerde.zon, allocator, "inf")).float);
+}

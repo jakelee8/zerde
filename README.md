@@ -321,6 +321,7 @@ Numbers in the text formats other than JSON:
 - YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`. The writer quotes a string that the reader would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`).
 - A float too large for its float field is `error.FloatOutOfRange` in YAML, TOML and ZON, as in JSON, CBOR and MessagePack: it is never infinity. An `inf` literal is a value.
 - TOML, YAML and `zerde.Value` write a float with a point or an exponent (`2.0`, `1e+39`; `-0.0`), so that it reads back as a float where the format has a separate integer. Infinity and NaN are `inf`, `-inf`, `nan` in TOML and `.inf`, `-.inf`, `.nan` in YAML.
+- ZON refuses more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens that belong to Zig and not to ZON (`error.ParseZon`), and text that is not UTF-8, also when an escape such as `\xff` makes it so (`error.InvalidUtf8`). A `[N]u8` or a `ByteString` takes such a literal as its bytes, and is written that way. A skipped string is not decoded, so an escape in it is not checked.
 - ZON decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.
 
 ### Bounds and `check`

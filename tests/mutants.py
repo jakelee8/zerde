@@ -1116,6 +1116,18 @@ MUTANTS = [
     ("resumable.zig", "longest = @max(longest, typed.longestVariantName(T, info, cfg));", "for (info.field_names) |name| {\n                    longest = @max(longest, name.len);\n                };"),
     ("resumable.zig", "                else => return error.UnexpectedToken,\n            },\n            else => {},", "                else => {},\n            },\n            else => {},"),
     ("chunk.zig", "\"max_depth\", @as(usize, cbor.max_nesting)", "\"max_depth\", cbor.max_nesting"),
+    ("zon_read.zig", "            try self.checkTokens();\n", ""),
+    ("zon_read.zig", "braces > max_nesting or foreign", "braces > max_nesting + 1 or foreign"),
+    ("zon_read.zig", ".r_brace => braces -|= 1,", ".r_brace => {},"),
+    ("zon_read.zig", "                    else => foreign += 1,", "                    else => {},"),
+    ("zon_read.zig", "if (previous == .minus) {", "if (previous == .eof) {"),
+    ("zon_read.zig", "if (!bulk.validUtf8(self.input)) return error.InvalidUtf8;", ""),
+    ("zon_read.zig", "if (!bulk.validUtf8(token.bytes)) return self.failCurrent(error.InvalidUtf8);", ""),
+    ("zon_read.zig", "            if (!bulk.validUtf8(name)) return self.failCurrent(error.InvalidUtf8);\n            return .{", "            return .{"),
+    ("zon_read.zig", "            if (!bulk.validUtf8(name)) return self.failCurrent(error.InvalidUtf8);\n            return .unknown", "            return .unknown"),
+    ("zon_read.zig", "if (std.math.isInf(narrowed)) return self.failCurrent(error.FloatOutOfRange);", ""),
+    ("zon.zig", "if (!bulk.validUtf8(value)) return error.InvalidUtf8;", ""),
+    ("zon.zig", "            try self.low.string(value, .{});\n        }\n\n        pub fn emitEnum", "            try writeText(&self.low, value);\n        }\n\n        pub fn emitEnum"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

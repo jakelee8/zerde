@@ -14,6 +14,7 @@ const ZonGen = std.zig.ZonGen;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
 const number_text = @import("number_text.zig");
+const bulk = @import("bulk.zig");
 
 const Number = typed.Number;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
@@ -25,6 +26,9 @@ pub const ParseError = anyerror;
 pub const ReadConfig = struct {
     max_input_bytes: usize = 128 * 1024 * 1024,
 };
+
+/// The most containers open at once, and the most tokens foreign to ZON a document may hold (`checkTokens`).
+const max_nesting = 128;
 
 const Frame = union(enum) {
     array: struct {
@@ -91,7 +95,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
         ast: ?Ast = null,
         zoir: ?Zoir = null,
         current: ?Zoir.Node.Index = null,
-        stack: [128]Frame = undefined,
+        stack: [max_nesting]Frame = undefined,
         stack_len: usize = 0,
         last_error_location: ?diagnostic_mod.Location = null,
 
@@ -172,7 +176,12 @@ pub fn ZonDeserializer(comptime Config: type) type {
                         break :blk .{ .integer = try big.toInt(i128) };
                     },
                 },
-                .float_literal => |value| .{ .float = @as(f64, @floatCast(value)) },
+                .float_literal => |value| blk: {
+                    const narrowed: f64 = @floatCast(value);
+                    // An infinity is the identifier `inf`, never a literal.
+                    if (std.math.isInf(narrowed)) return self.failCurrent(error.FloatOutOfRange);
+                    break :blk .{ .float = narrowed };
+                },
                 .pos_inf => .{ .float = std.math.inf(f64) },
                 .neg_inf => .{ .float = -std.math.inf(f64) },
                 .nan => .{ .float = std.math.nan(f64) },
@@ -262,6 +271,15 @@ pub fn ZonDeserializer(comptime Config: type) type {
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
+            const token = try self.readByteToken(allocator);
+            errdefer token.deinit(self.allocator);
+            // The input is UTF-8 (`ensureParsed`), but an escape can make a byte that is not.
+            if (!bulk.validUtf8(token.bytes)) return self.failCurrent(error.InvalidUtf8);
+            return token;
+        }
+
+        /// The bytes of a string literal, which a byte field takes as they are: `"\xff"` is one byte.
+        pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
             try self.ensureParsed();
             return switch (self.currentNode()) {
@@ -276,7 +294,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         /// A string compared with names a type declares, decoded into `buffer` without allocating (see
         /// `typed.ShortText`). A literal whose decoded text is longer than `cap` is `.long`, and is still checked to
-        /// its end, so an invalid escape is refused as it is when the text is allocated.
+        /// its end, so an invalid escape is refused as it is when the text is allocated. A text that is not UTF-8 is no
+        /// declared name, so it is not checked for that.
         pub fn readStringShort(self: *Self, comptime cap: usize, buffer: *[cap]u8) !typed.ShortText {
             try self.ensureParsed();
             const node = switch (self.currentNode()) {
@@ -376,6 +395,13 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
             _ = allocator;
+            const name = (try self.nextName()) orelse return null;
+            if (!bulk.validUtf8(name)) return self.failCurrent(error.InvalidUtf8);
+            return .{ .bytes = name, .allocated = false };
+        }
+
+        /// The next field name of the object being read, decoded; null closes the object.
+        fn nextName(self: *Self) !?[]const u8 {
             const frame = switch (self.currentFrame().*) {
                 .object => |*object_frame| object_frame,
                 else => return error.InvalidZonState,
@@ -389,32 +415,14 @@ pub fn ZonDeserializer(comptime Config: type) type {
             const field_index = frame.index;
             frame.index += 1;
             self.current = frame.vals.at(@intCast(field_index));
-            return .{
-                .bytes = frame.names[field_index].get(&self.zoir.?),
-                .allocated = false,
-            };
+            return frame.names[field_index].get(&self.zoir.?);
         }
 
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !ObjectFieldLookup {
-            const frame = switch (self.currentFrame().*) {
-                .object => |*object_frame| object_frame,
-                else => return error.InvalidZonState,
-            };
-
-            if (frame.index >= frame.vals.len) {
-                _ = self.pop();
-                return .end;
-            }
-
-            const field_index = frame.index;
-            frame.index += 1;
-            self.current = frame.vals.at(@intCast(field_index));
-            const field_name = frame.names[field_index].get(&self.zoir.?);
-
-            return if (typed.matchStructFieldIndex(T, cfg, field_name)) |index|
-                .{ .field_index = index }
-            else
-                .unknown;
+            const name = (try self.nextName()) orelse return .end;
+            if (typed.matchStructFieldIndex(T, cfg, name)) |index| return .{ .field_index = index };
+            if (!bulk.validUtf8(name)) return self.failCurrent(error.InvalidUtf8);
+            return .unknown;
         }
 
         pub fn skipValue(self: *Self, allocator: Allocator) !void {
@@ -428,6 +436,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
                 return;
             }
 
+            if (!bulk.validUtf8(self.input)) return error.InvalidUtf8;
+            try self.checkTokens();
             var ast = try std.zig.Ast.parse(self.allocator, self.input, .{ .mode = .zon });
             const zoir = ZonGen.generate(self.allocator, ast, .{ .parse_str_lits = false }) catch |err| {
                 ast.deinit(self.allocator);
@@ -441,6 +451,46 @@ pub fn ZonDeserializer(comptime Config: type) type {
             if (zoir.hasCompileErrors()) {
                 self.last_error_location = firstCompileErrorLocation(ast, zoir);
                 return error.ParseZon;
+            }
+        }
+
+        /// Bounds the recursion of Zig's parser, which has no limit of its own and parses any Zig expression where a value is due,
+        /// so that `.{` or `!` repeated overflows the stack. Each of its steps down takes a brace or a token that ZON has no use
+        /// for, so its depth is at most the braces open and those tokens together. A document of up to 128 bytes cannot be deep.
+        fn checkTokens(self: *Self) !void {
+            if (self.input.len <= max_nesting) return;
+            var tokenizer: std.zig.Tokenizer = .init(self.input);
+            var braces: usize = 0;
+            var foreign: usize = 0;
+            var previous: std.zig.Token.Tag = .eof;
+            while (true) {
+                const token = tokenizer.next();
+                switch (token.tag) {
+                    .eof => return,
+                    .l_brace => braces += 1,
+                    .r_brace => braces -|= 1,
+                    .period,
+                    .comma,
+                    .equal,
+                    .identifier,
+                    .number_literal,
+                    .string_literal,
+                    .multiline_string_literal_line,
+                    .char_literal,
+                    .doc_comment,
+                    .container_doc_comment,
+                    => {},
+                    // One sign is a number's; a second is an operator on the first.
+                    .minus => if (previous == .minus) {
+                        foreign += 1;
+                    },
+                    else => foreign += 1,
+                }
+                if (braces > max_nesting or foreign > max_nesting) {
+                    self.last_error_location = diagnostic_mod.locationFromOffset(self.input, token.loc.start);
+                    return if (braces > max_nesting) error.ZonNestingTooDeep else error.ParseZon;
+                }
+                previous = token.tag;
             }
         }
 

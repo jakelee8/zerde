@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const meta = @import("meta.zig");
+const bulk = @import("bulk.zig");
 const read_impl = @import("zon_read.zig");
 
 const LowSerializer = std.zon.Serializer;
@@ -74,12 +75,12 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
-            try self.low.string(value, .{});
+            try writeText(&self.low, value);
         }
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
-            // ZON has no dedicated byte-string syntax, so byte arrays normalize to strings.
-            try self.emitString(value);
+            // ZON has no byte-string syntax of its own, but its strings hold any byte, escaped.
+            try self.low.string(value, .{});
         }
 
         pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
@@ -186,6 +187,12 @@ pub fn ZonSerializer(comptime Config: type) type {
             return self.stack[self.stack_len];
         }
     };
+}
+
+/// A text as a string literal: `error.InvalidUtf8` when it is not UTF-8.
+pub fn writeText(low: *LowSerializer, value: []const u8) !void {
+    if (!bulk.validUtf8(value)) return error.InvalidUtf8;
+    try low.string(value, .{});
 }
 
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {
