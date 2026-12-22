@@ -268,7 +268,8 @@ pub fn Deserializer(comptime Dialect: type) type {
         /// A float field takes an integer or a float, and refuses a number too large for `T` as JSON does.
         pub fn readFloat(self: *Self, comptime T: type) !T {
             return switch (self.currentNode().*) {
-                .integer => |value| typed.narrowFloatFrom(T, @as(f128, @floatFromInt(value))),
+                // In one step: by way of a float it would be rounded twice.
+                .integer => |value| finiteFloat(T, @floatFromInt(value)),
                 .float => |float| if (@bitSizeOf(T) > 64 and float.text.len != 0)
                     wideFloat(T, float.text)
                 else if (float.outOfRange())
@@ -396,6 +397,12 @@ pub fn Deserializer(comptime Dialect: type) type {
             return &self.stack[self.stack_len - 1];
         }
     };
+}
+
+/// `value`, an integer as a `T`, which is infinite when the integer is too large for it.
+fn finiteFloat(comptime T: type, value: T) !T {
+    if (std.math.isInf(value)) return error.FloatOutOfRange;
+    return value;
 }
 
 /// The number that `text`, a float the parser accepted, is as a `T` wider than a double.

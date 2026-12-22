@@ -12486,6 +12486,13 @@ test "a TOML or YAML number reads into a float wider than a double without round
         try expectWritesBack(zerde.toml, Doc, .{ .x = tiny, .l = &.{ tiny, -1.5 } }, .{});
         try expectWritesBack(zerde.yaml, Doc, .{ .x = tiny, .l = &.{ tiny, -1.5 } }, .{});
     }
+    // An integer is rounded once: by way of an `f128` this one would round down to 2^126.
+    const big: i128 = (1 << 126) + (1 << 73) + 1;
+    var source: [64]u8 = undefined;
+    const rounded = try zerde.parseSlice(zerde.yaml, struct { x: f64 }, allocator, try std.fmt.bufPrint(&source, "x: {d}\n", .{big}));
+    try std.testing.expectEqual(@as(u64, 0x47d0000000000001), @as(u64, @bitCast(rounded.x)));
+    try std.testing.expectEqual(rounded.x, (try zerde.parseSlice(zerde.toml, struct { x: f64 }, allocator, try std.fmt.bufPrint(&source, "x = {d}\n", .{big}))).x);
+    try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.toml, struct { x: f16 }, allocator, "x = 100000\n"));
     const Doc = struct { x: f128 };
     try std.testing.expectEqual(@as(f128, 9007199254740993), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 9007199254740993\n")).x);
     try std.testing.expectEqual(@as(f128, 1e999), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "x: 1e999\n")).x);

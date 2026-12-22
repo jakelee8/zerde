@@ -43,8 +43,8 @@
 - TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers, in YAML and in TOML arrays also in a value that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
 - The YAML writer quotes more strings and keys (a leading space or indicator, a bool word such as `y` or `no`, `<<`, a text that starts with `...` and a space) and escapes every control character (`\xNN`, `\uNNNN` for C1, U+2028, U+2029, U+FEFF). `indent_width` is at least 2, a sequence item pads its `-` to the width, and a struct that writes no field is `{}`.
 - A TOML write of a list of lists of structs is a compile error. It wrote a document that did not read back.
-- TOML and YAML writes refuse an integer beyond 128 bits (`error.IntegerOverflow`) and more than 128 open containers, which their readers refuse.
-- A YAML integer beyond 128 bits is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
+- TOML and YAML writes refuse an integer outside the range of `i128` (`error.IntegerOverflow`) and more than 128 open containers, which their readers refuse.
+- A YAML integer outside the range of `i128` is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
 - TOML and YAML writes refuse text that is not UTF-8 (`error.InvalidUtf8`), byte arrays and `ByteString` included.
 - `yaml.ReadConfig.borrow_strings` is removed. `parseSliceAliased` borrows, and a deserializer borrows when its field `can_borrow_strings` is set.
 

@@ -502,7 +502,7 @@ fn writeBool(writer: *std.Io.Writer, value: bool) !void {
     }
 }
 
-/// An integer that the reader holds: one beyond 128 bits is refused.
+/// An integer that the reader holds: one outside the range of `i128` is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     try writer.print("{d}", .{std.math.cast(i128, value) orelse return error.IntegerOverflow});
 }

@@ -379,7 +379,7 @@ fn isInlineSequenceElementType(comptime T: type) bool {
     };
 }
 
-/// An integer that the reader holds: one beyond 128 bits is refused.
+/// An integer that the reader holds: one outside the range of `i128` is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     try writer.print("{}", .{std.math.cast(i128, value) orelse return error.IntegerOverflow});
 }

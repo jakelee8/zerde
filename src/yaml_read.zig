@@ -556,7 +556,7 @@ fn isSequenceLine(content: []const u8) bool {
 /// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
 /// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `parseFloat`
 /// takes, or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An integer
-/// that does not fit 128 bits is no string: the reader refuses it.
+/// that does not fit `i128` is no string: the reader refuses it.
 pub const Scalar = union(enum) {
     null,
     bool: bool,
