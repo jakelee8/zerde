@@ -71,7 +71,7 @@
 - A YAML integer outside the range of `i128` is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
 - TOML and YAML writes refuse text that is not UTF-8 (`error.InvalidUtf8`), byte arrays and `ByteString` included.
 - `yaml.ReadConfig.borrow_strings` is removed. `parseSliceAliased` borrows, and a deserializer borrows when its field `can_borrow_strings` is set.
-- A write of a `zerde.Value` uses the encoders of the typed writes. New refusals: an infinity or a NaN in JSON (`error.NonFiniteFloat`), text or a key that is not UTF-8 in any format (`error.InvalidUtf8`), a key with a NUL byte in BSON (`error.InvalidBsonKey`), and an empty key or one with a NUL byte in ZON (`error.InvalidZonKey`). An integer out of range is `error.CborIntegerOutOfRange` and `error.BsonIntegerOutOfRange` where it was `error.IntegerOverflow`. JSON and ZON write a whole float with a point (`2.0`), CBOR writes the shortest exact float, and a TOML key is bare where TOML allows it.
+- A write of a `zerde.Value` uses the encoders of the typed writes. New refusals: an infinity or a NaN in JSON (`error.NonFiniteFloat`), text or a key that is not UTF-8 in any format (`error.InvalidUtf8`), a key with a NUL byte in BSON (`error.InvalidBsonKey`), and an empty key or one with a NUL byte in ZON (`error.InvalidZonKey`). An integer out of range is `error.CborIntegerOutOfRange` and `error.BsonIntegerOutOfRange` where it was `error.IntegerOverflow`. JSON and ZON write a whole float with a point (`2.0`), and a TOML key is bare where TOML allows it.
 - `zerde-transcode` prints `error: NAME` and exits with status 1, with no stack trace, and writes nothing to stdout, when it fails.
 
 ### Added
