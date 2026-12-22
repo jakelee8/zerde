@@ -237,7 +237,7 @@ A tagged union (`union(enum)`) is written in CBOR and JSON as its variant name w
 
 A variant can have an integer key like a struct field (`.fields = .{ .get = .{ .key = 2 } }`). A variant without a payload is then the bare integer. Any other variant is `{2: payload}`. Integer variant keys need a format with integer keys (CBOR). Text and integer keys can mix in one union.
 
-An enum is written as its name by default. Set `pub const serde = .{ .enum_repr = .integer }` on the enum, or `.enum_repr = .integer` at the call site, to write its number instead. Such an enum reads only a number. An enum in name form reads a name or a number.
+An enum is written as its name by default. Set `pub const serde = .{ .enum_repr = .integer }` on the enum, or `.enum_repr = .integer` at the call site, to write its number instead. Such an enum reads only a number. An enum in name form reads a name or a number. A value of a non-exhaustive enum that has no name is written as its number in every format.
 
 ### Untagged unions
 
@@ -268,7 +268,7 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 | `bool` | bool |
 | an integer, a `packed struct`, an enum with `enum_repr = .integer` | integer |
 | a float | float |
-| an enum with `enum_repr = .name` | string (only: its number form is not a kind here) |
+| an enum with `enum_repr = .name` | string (only: its number form is not a kind here); a non-exhaustive enum takes string and integer, since a value without a name is written as its number |
 | `[]const u8` | string |
 | `[N]u8`, `ByteString` | bytes; in JSON, which has no byte string, string |
 | any other slice or array | array |
@@ -396,7 +396,7 @@ The JSON and CBOR backends find the end of a string, escape text and validate UT
 
 A map key or string that is only compared with names a type declares (a union's variants, a struct's fields, an enum's names) is read without allocating, in CBOR and JSON. The format hands the typed layer the bytes: the input's own, or the chunks or unescaped characters joined in a stack buffer as long as the longest declared name. A key longer than every name is `.long`: it is read to its end and checked, and it matches no name. `readStringShort`, `nextObjectKeyShort` and, in JSON, `nextObjectFieldIndex` do this. A key that no field declares is allocated only for the repeated-key check of a CBOR read that accepts unknown members, and for `extras`. Under `deny_unknown_fields` without `extras`, such a key is refused as it is read and is not allocated.
 
-The other formats do not allocate for a key or a name either. MessagePack, BSON, TOML, YAML and ZON hand the typed layer the input's own bytes for a key and for an enum's name (their `nextObjectField` and `readString` ignore the allocator). ZON decodes an enum's name written as a string literal with escapes into a stack buffer as long as the longest name (`readStringShort`) and checks a longer literal to its end. TOML and YAML build a document before the typed read. A key or string with escapes is decoded into that document, which is an allocation of the parse, not of the read.
+The other formats do not allocate for a key or a name either. MessagePack, BSON, TOML, YAML and ZON hand the typed layer the input's own bytes for a key and for an enum's name. ZON decodes an enum's name written as a string literal with escapes into a stack buffer as long as the longest name (`readStringShort`) and checks a longer literal to its end. TOML and YAML build a document before the typed read. A key or string with escapes is decoded into that document, which is an allocation of the parse, not of the read.
 
 ### Raw items
 

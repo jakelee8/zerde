@@ -150,9 +150,7 @@ pub fn deserializeWith(
     var deserializer = try Format.readerDeserializer(allocator, reader, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
 
-    const value = try parseFromDeserializer(allocator, &deserializer);
-    if (@hasDecl(@TypeOf(deserializer), "finish")) try deserializer.finish();
-    return value;
+    return readWhole(allocator, &deserializer);
 }
 
 pub fn parseSlice(comptime Format: type, allocator: Allocator, input: []const u8) !Value {
@@ -172,8 +170,14 @@ pub fn parseSliceWith(
     var deserializer = try Format.sliceDeserializer(allocator, input, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
 
-    const value = try parseFromDeserializer(allocator, &deserializer);
-    if (@hasDecl(@TypeOf(deserializer), "finish")) try deserializer.finish();
+    return readWhole(allocator, &deserializer);
+}
+
+/// Reads one value and then ends the input: the value is released when that fails.
+fn readWhole(allocator: Allocator, deserializer: anytype) !Value {
+    var value = try parseFromDeserializer(allocator, deserializer);
+    errdefer value.deinit(allocator);
+    if (@hasDecl(@TypeOf(deserializer.*), "finish")) try deserializer.finish();
     return value;
 }
 
@@ -232,7 +236,9 @@ fn parseArrayValue(allocator: Allocator, deserializer: anytype) anyerror!Value {
     }
 
     while (try deserializer.nextArrayItem()) {
-        try items.append(allocator, try parseFromDeserializer(allocator, deserializer));
+        var item = try parseFromDeserializer(allocator, deserializer);
+        errdefer item.deinit(allocator);
+        try items.append(allocator, item);
     }
 
     return .{ .array = try items.toOwnedSlice(allocator) };

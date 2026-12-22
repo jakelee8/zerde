@@ -32,6 +32,9 @@
 - `meta.FieldOrder` has a new value, `.utf16`, so a `switch` over every value of it no longer compiles until it handles it.
 - `reflect.Kind` has a new value, `.@"packed"`, so a `switch` over every value of it no longer compiles until it handles it.
 - `Diagnostic.pushField`, `pushIndex` and `pop` are removed. A path longer than 64 segments now keeps its innermost segments and prints `root[...]` before them.
+- An untagged union with a non-exhaustive enum in name form and an integer variant does not compile: the enum takes integers too, since a value without a name is written as its number.
+- `enum_repr = .integer` refuses a name in MessagePack and ZON (`error.UnexpectedType`), as in the other formats.
+- A value read from a default is allocated like one read from the input, so a read of a struct with a string, slice or pointer default needs `zerde.free` (or an arena) also when the input does not name the field. `zerdeFree` is called for a default too.
 
 ### Added
 
@@ -142,6 +145,13 @@
 - The arena bound of a list that draws on the shared `max_items` budget (`regionSizes`, `maxArenaSize`, the resumable sizes, `encodeArenaSize`) ignored the element size of the lists nested below it, so a larger nested list could exceed the bound; it also dropped the largest `validate_bytes` below such a list. Both are counted now.
 - The documented bound of a wire decode (`wire.regionSizes`, `resumableRegionSizes`, `streamRegionSizes`, `maxArenaSize`) was not enough for a type with a struct `check`. The check runs on a typed copy that the sink rebuilds in the output region once the read has filled it, and no size counted that rebuild (a list of non-scalar elements can take twice its wire size). Each size now adds the largest rebuild over the structs with a `check`, so a region of the documented size is enough; the sizes grow for such a type. A stream read checked the wrong bytes of a text that stays in the stream; see Breaking.
 - CBOR: a lenient read takes a map key through tag 55799 (self-described CBOR) in a struct, as a union read does, and in a skipped map, a `Raw` item and the pull reader. 55799 inside a key (in an array or under another tag) is ignored when keys are compared; the bytes of a `Raw` item are not changed. A struct key behind the tag matched no field, so `a1 d9d9f7 6161 05` left field `a` unset; an unknown key behind it was refused as extras; and a key with the tag did not repeat the same key without it; a pull reader gave no `error.DuplicateField` for the pair.
+- A field the input does not name took its default from static memory, which `zerde.free` and a failing read then freed. A default is now a copy.
+- A read that failed at the end of the input (`error.TrailingCharacters`) leaked the value, through every entry point and `zerde.value`. A dynamic `Value` leaked an array item that the list could not hold, and `deserialize` from a reader leaked the input of a TOML or YAML document that does not parse.
+- `parseSliceAliased` of a TOML or YAML document returned strings and map keys with escapes that pointed into the freed document. They are copied into the caller's allocator.
+- An aliased read handed a `[]u8` field the input's own bytes, which the caller may not write to. It is a copy.
+- `[N:s]T` fields read without their sentinel.
+- A present optional was marked present through an undefined value, which crashed in ReleaseSafe and on 32-bit targets.
+- A value of a non-exhaustive enum that has no name crashed the text and tree formats. It is written as its number and reads back, in a strict CBOR read too.
 
 ## 0.1.0
 

@@ -382,9 +382,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -399,9 +397,7 @@ pub fn parseSliceWith(
     comptime read_cfg: anytype,
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSliceAliased(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -419,9 +415,7 @@ pub fn parseSliceAliasedWith(
         .max_input_bytes = effectiveMaxInputBytes(read_cfg),
         .borrow_strings = true,
     });
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {

@@ -273,7 +273,7 @@ pub fn YamlSerializer(comptime Config: type) type {
                         try self.writer.writeAll("null");
                     }
                 },
-                .@"enum" => try self.writeScalarString(@tagName(value)),
+                .@"enum" => if (typed.isUnnamed(T, value)) try self.writer.print("{}", .{@backingInt(value)}) else try self.writeScalarString(@tagName(value)),
                 .@"struct" => if (comptime meta.isPacked(T)) try self.writer.print("{}", .{meta.packedToInt(T, value)}) else return error.UnsupportedYamlInlineType,
                 .array => |info| {
                     if (info.child == u8) {

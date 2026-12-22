@@ -103,7 +103,8 @@ on a chunked stream that cannot rewind, as the resumable read is (D5).
 | `bool` | bool |
 | integer, packed struct, enum with `meta.effectiveEnumRepr(T, cfg) == .integer` | integer |
 | float | float |
-| enum with `meta.effectiveEnumRepr(T, cfg) == .name` | string only |
+| exhaustive enum with `meta.effectiveEnumRepr(T, cfg) == .name` | string only |
+| non-exhaustive enum with `meta.effectiveEnumRepr(T, cfg) == .name` | string and integer: a value without a name is written as its number |
 | `[]u8`, `[]const u8` | string |
 | `[N]u8`, `ByteString` | bytes (string in a format without byte strings) |
 | any other slice or array | array |
@@ -118,9 +119,10 @@ followed, so that a recursive union goes through a slice or a `SortedMap`), a `R
 `effectiveEnumRepr` lets a call-site `enum_repr` win over the type's, so a call-site `enum_repr = .integer` can turn a valid
 untagged union (`union { code: Code, n: i64 }` with `Code` in name form) into an overlap compile error.
 
-A name-form enum takes `string` only. A plain enum field in name form also reads an integer token (strict CBOR refuses it).
+An exhaustive name-form enum takes `string` only. A plain enum field in name form also reads an integer token (strict CBOR refuses it).
 Under dispatch the only cross-kind acceptance is a float variant taking an integer token, because every integer is a number a
-float can hold; an enum's number is a second spelling the writer never produces for the name form.
+float can hold; an enum's number is a second spelling the writer never produces for a value with a name. A non-exhaustive enum
+has values without a name, and the writer produces their number, so its number is a kind here.
 
 Overlap is two variants that take one kind after the fold: two structs, a struct and a `SortedMap`, `i32` and `i64`, `[]const u8`
 and `ByteString` in JSON, an untagged union that takes null and a `void` variant. The error names the union, both variants and

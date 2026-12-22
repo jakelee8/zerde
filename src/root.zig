@@ -75,7 +75,9 @@ pub fn Owned(comptime T: type) type {
     };
 }
 
-/// Recursively frees values produced by the owning parse paths.
+/// Frees a value of `parseSlice`, `deserialize` or their `With` and diagnostics forms, with the allocator given to them.
+/// Never pass a value of `parseSliceAliased`, or of a read with `borrow_strings`: its strings are the input's bytes.
+/// `zerdeFree` is called for every value of its type, a field's default value included.
 pub fn free(allocator: std.mem.Allocator, parsed: anytype) void {
     typed.free(allocator, parsed);
 }
@@ -124,9 +126,7 @@ pub fn deserializeWith(
 
     var deserializer = try Format.readerDeserializer(allocator, reader, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
-    const parsed = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    if (@hasDecl(@TypeOf(deserializer), "finish")) try deserializer.finish();
-    return parsed;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 /// Deserializes `T` while populating `diagnostic` with field-path and location context on failure.
@@ -148,19 +148,7 @@ pub fn deserializeWithDiagnostics(
     var deserializer = try Format.readerDeserializer(allocator, reader, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
 
-    const parsed = typed.deserializeWithDiagnostics(T, allocator, &deserializer, serde_cfg, diagnostic) catch |err| {
-        diagnostic.captureFromDeserializer(&deserializer);
-        return err;
-    };
-
-    if (@hasDecl(@TypeOf(deserializer), "finish")) {
-        deserializer.finish() catch |err| {
-            diagnostic.captureFromDeserializer(&deserializer);
-            return err;
-        };
-    }
-
-    return parsed;
+    return typed.readWholeWithDiagnostics(T, allocator, &deserializer, serde_cfg, diagnostic);
 }
 
 /// Deserializes `T` with separate typed-layer and format-layer configuration into an internal arena.
@@ -191,7 +179,9 @@ pub fn parseSliceOwned(comptime Format: type, comptime T: type, backing_allocato
     return parseSliceOwnedWith(Format, T, backing_allocator, input, .{}, .{});
 }
 
-/// Parses from a stable input slice and may alias unescaped strings directly into that slice.
+/// Parses from a stable input slice and aliases unescaped strings directly into that slice, which must outlive the value.
+/// `allocator` must be an arena: a string with escapes, a declared default and every list are allocated from it and the rest is
+/// borrowed, so the parts cannot be freed one by one (see `free`).
 pub fn parseSliceAliased(comptime Format: type, comptime T: type, allocator: std.mem.Allocator, input: []const u8) !T {
     return parseSliceAliasedWith(Format, T, allocator, input, .{}, .{});
 }
@@ -211,9 +201,7 @@ pub fn parseSliceWith(
 
     var deserializer = try Format.sliceDeserializer(allocator, input, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
-    const parsed = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    if (@hasDecl(@TypeOf(deserializer), "finish")) try deserializer.finish();
-    return parsed;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 /// Parses `T` from a slice while populating `diagnostic` with field-path and location context on failure.
@@ -238,19 +226,7 @@ pub fn parseSliceWithDiagnostics(
         try Format.sliceDeserializer(allocator, input, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
 
-    const parsed = typed.deserializeWithDiagnostics(T, allocator, &deserializer, serde_cfg, diagnostic) catch |err| {
-        diagnostic.captureFromDeserializer(&deserializer);
-        return err;
-    };
-
-    if (@hasDecl(@TypeOf(deserializer), "finish")) {
-        deserializer.finish() catch |err| {
-            diagnostic.captureFromDeserializer(&deserializer);
-            return err;
-        };
-    }
-
-    return parsed;
+    return typed.readWholeWithDiagnostics(T, allocator, &deserializer, serde_cfg, diagnostic);
 }
 
 /// Parses `T` with separate typed-layer and format-layer configuration into an internal arena.
@@ -271,7 +247,8 @@ pub fn parseSliceOwnedWith(
     };
 }
 
-/// Uses a format-specific aliased-slice fast path when the format provides one.
+/// `parseSliceAliased` with separate typed-layer and format-layer configuration. `allocator` must be an arena, as there. A format
+/// without an aliased read (ZON) copies every string.
 pub fn parseSliceAliasedWith(
     comptime Format: type,
     comptime T: type,

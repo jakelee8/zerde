@@ -2840,9 +2840,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -2858,9 +2856,7 @@ pub fn parseSliceWith(
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSliceAliased(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -2878,9 +2874,7 @@ pub fn parseSliceAliasedWith(
     defer deserializer.deinit(allocator);
     // The caller's whole configuration applies; only the aliasing is added.
     deserializer.can_borrow_strings = true;
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn headerKind(header: Header) !ValueKind {

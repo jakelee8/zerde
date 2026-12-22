@@ -64,9 +64,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -82,9 +80,7 @@ pub fn parseSliceWith(
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn ZonDeserializer(comptime Config: type) type {
@@ -251,6 +247,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
             try self.ensureParsed();
             return switch (self.currentNode()) {
                 .enum_literal => |field_name| std.meta.stringToEnum(T, field_name.get(&self.zoir.?)) orelse return self.failCurrent(error.InvalidEnumTag),
+                .int_literal, .float_literal, .char_literal => std.enums.fromInt(T, try self.readInt(@typeInfo(T).@"enum".tag_type)) orelse
+                    return self.failCurrent(error.InvalidEnumTag),
                 .string_literal => blk: {
                     const cap = comptime typed.longestEnumName(@typeInfo(T).@"enum");
                     var buffer: [cap]u8 = undefined;

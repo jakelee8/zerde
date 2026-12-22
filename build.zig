@@ -256,6 +256,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/encode_unbounded.zig", "has no bound a decode can rely on: max_items" },
         .{ "tests/compile_fail/encode_arena_size_unbounded.zig", "has no bound a decode can rely on: max_items" },
         .{ "tests/compile_fail/untagged_overlap_integer.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_integer.Bad" },
+        .{ "tests/compile_fail/untagged_overlap_open_enum.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_open_enum.Bad" },
         .{ "tests/compile_fail/untagged_overlap_nested.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_nested.Bad" },
         .{ "tests/compile_fail/untagged_overlap_bytes_json.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_bytes_json.Bad" },
         .{ "tests/compile_fail/untagged_no_kind_optional.zig", "an optional would take null a second time; a variant without payload takes null: untagged_no_kind_optional.Bad" },

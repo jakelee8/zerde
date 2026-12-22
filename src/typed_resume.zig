@@ -489,6 +489,7 @@ pub fn array(
     comptime track_diagnostics: bool,
     rc: anytype,
 ) anyerror!void {
+    if (comptime @TypeOf(s).Of(T) == T) typed.setSentinel(T, dest);
     if (info.child == u8) return byteArray(info.len, dest, deserializer, rc);
     const level = rc.enter();
     defer rc.leave();

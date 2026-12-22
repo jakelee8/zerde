@@ -136,8 +136,8 @@ pub const StringToken = struct {
     }
 };
 
-/// Frees values produced by the owning parse paths.
-/// Aliased slice parses should instead be released by dropping the input and allocator scope together.
+/// Frees a value that an owning read made, with the allocator of the read. A value of an aliased read must not come here: its
+/// strings are the input's bytes. `zerdeFree` is called for every value of its type, a field's default value included.
 pub fn free(allocator: Allocator, value: anytype) void {
     freeTyped(@TypeOf(value), allocator, value);
 }
@@ -246,6 +246,29 @@ pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype
     var result: T = undefined;
     try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
     return result;
+}
+
+/// Reads one `T` and then ends the input with the deserializer's `finish`, when it has one: the value is released when that fails.
+pub fn readWhole(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
+    const value = try deserialize(T, allocator, deserializer, cfg);
+    errdefer freeTypedPartial(T, allocator, value, borrowsStrings(deserializer));
+    if (@hasDecl(@TypeOf(deserializer.*), "finish")) try deserializer.finish();
+    return value;
+}
+
+/// `readWhole` that fills `diagnostic` when it fails.
+pub fn readWholeWithDiagnostics(
+    comptime T: type,
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostic: *diagnostic_mod.Diagnostic,
+) anyerror!T {
+    errdefer diagnostic.captureFromDeserializer(deserializer);
+    const value = try deserializeWithDiagnostics(T, allocator, deserializer, cfg, diagnostic);
+    errdefer freeTypedPartial(T, allocator, value, borrowsStrings(deserializer));
+    if (@hasDecl(@TypeOf(deserializer.*), "finish")) try deserializer.finish();
+    return value;
 }
 
 pub fn deserializeWithDiagnostics(
@@ -454,6 +477,8 @@ fn serializeValue(
         .@"enum" => {
             try reserveRoom(rc, atomic_room + 6 * longestEnumName(@typeInfo(T).@"enum"));
             if (comptime meta.effectiveEnumRepr(T, cfg) == .integer) {
+                try serializer.emitInteger(@backingInt(value));
+            } else if (isUnnamed(T, value)) {
                 try serializer.emitInteger(@backingInt(value));
             } else if (@hasDecl(SerializerType, "emitEnum")) {
                 try serializer.emitEnum(T, value);
@@ -721,6 +746,12 @@ fn serializeValue(
     }
 }
 
+/// Whether `value` is one of the values a non-exhaustive enum has no name for, which every format writes as its number.
+pub fn isUnnamed(comptime T: type, value: T) bool {
+    if (comptime @typeInfo(T).@"enum".mode == .exhaustive) return false;
+    return std.enums.tagName(T, value) == null;
+}
+
 /// An untagged union (`untagged.zig`): the payload alone, which is null for a variant without one. A float goes out as a float
 /// token where the format could write it as an integer (`emitFloatAsFloat`). It enters no `Level`: the variant is a function
 /// of `value`, and the payload's own levels carry what a resumable write has done.
@@ -929,7 +960,7 @@ pub const TypedSink = struct {
     /// Makes `dest` the present optional and gives its value to read into; with `init` false it is present already
     /// (a resumable read coming back to a value it began).
     pub fn someDest(_: TypedSink, comptime T: type, dest: *T, init: bool) *@typeInfo(T).optional.child {
-        if (init) dest.* = @as(@typeInfo(T).optional.child, undefined);
+        if (init) dest.* = placeholder(@typeInfo(T).optional.child);
         return &dest.*.?;
     }
 
@@ -952,9 +983,10 @@ pub const TypedSink = struct {
         return @unionInit(T, name, {});
     }
 
-    /// The value of a field the input did not name, from its declared default.
-    pub fn fromDefault(_: TypedSink, comptime T: type, _: Allocator, value: T) !T {
-        return value;
+    /// The value of a field the input did not name: a copy of its declared default, so that `free` can release it as it
+    /// releases what was read. An aliased read copies it too.
+    pub fn fromDefault(_: TypedSink, comptime T: type, allocator: Allocator, value: T) !T {
+        return copyDefault(T, allocator, value);
     }
 
     /// A type's own `check` runs once the struct is built, for rules across fields. Its error is
@@ -967,6 +999,76 @@ pub const TypedSink = struct {
         freeTypedPartial(T, allocator, value, borrowed_strings);
     }
 };
+
+/// A value that makes an optional of `Child` present before its payload is read. The payload is undefined, but an assignment of
+/// a plain `undefined` would leave the presence undefined too, and a pointer payload, whose null is the absence, needs an address.
+fn placeholder(comptime Child: type) Child {
+    if (comptime @typeInfo(Child) == .pointer) {
+        const info = @typeInfo(Child).pointer;
+        if (info.size == .slice) return @as([*]info.child, @ptrFromInt(@max(1, @alignOf(info.child))))[0..0];
+        return @ptrFromInt(@max(1, @alignOf(info.child)));
+    }
+    var payload: Child = undefined;
+    _ = &payload;
+    return payload;
+}
+
+/// `value`, a declared default in static memory, with every slice and pointer in it copied into `allocator`: what
+/// `freeTypedPartial` releases. A type with a hook owns its memory in its own way, so it is returned as it is.
+fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error!T {
+    if (comptime hasHook(T, "zerdeFree") or hasHook(T, "zerdeDecode") or hasHook(T, "zerdeEncode") or meta.isPacked(T)) return value;
+    switch (@typeInfo(T)) {
+        .optional => |info| {
+            const child = value orelse return null;
+            return try copyDefault(info.child, allocator, child);
+        },
+        .array => |info| {
+            if (info.child == u8) return value;
+            var result = value;
+            var done: usize = 0;
+            errdefer for (result[0..done]) |item| freeTypedPartial(info.child, allocator, item, false);
+            while (done < info.len) : (done += 1) result[done] = try copyDefault(info.child, allocator, value[done]);
+            return result;
+        },
+        .pointer => |info| switch (info.size) {
+            .slice => {
+                const items = try allocator.dupe(info.child, value);
+                if (info.child == u8) return items;
+                errdefer allocator.free(items);
+                var done: usize = 0;
+                errdefer for (items[0..done]) |item| freeTypedPartial(info.child, allocator, item, false);
+                while (done < items.len) : (done += 1) items[done] = try copyDefault(info.child, allocator, value[done]);
+                return items;
+            },
+            .one => {
+                const ptr = try allocator.create(info.child);
+                errdefer allocator.destroy(ptr);
+                ptr.* = try copyDefault(info.child, allocator, value.*);
+                return ptr;
+            },
+            else => return value,
+        },
+        .@"struct" => |info| {
+            var result = value;
+            var done: usize = 0;
+            errdefer inline for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, i| {
+                if (!attrs.@"comptime" and i < done) freeTypedPartial(FieldType, allocator, @field(result, name), false);
+            };
+            inline for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, i| {
+                if (!attrs.@"comptime") @field(result, name) = try copyDefault(FieldType, allocator, @field(value, name));
+                done = i + 1;
+            }
+            return result;
+        },
+        .@"union" => |info| {
+            if (info.tag_type == null) return value;
+            switch (value) {
+                inline else => |payload, tag| return @unionInit(T, @tagName(tag), try copyDefault(@TypeOf(payload), allocator, payload)),
+            }
+        },
+        else => return value,
+    }
+}
 
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
@@ -1453,18 +1555,26 @@ pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
     return readIntOf(i128, deserializer);
 }
 
-/// An enum read from a number: its tag. A strict read takes only the form the writer uses, which is the name for an enum written as
-/// its name.
+/// An enum read from a number: its tag. A strict read takes only the form the writer uses, which for an enum written as its name is
+/// the name, and the number only for a value without one.
 pub fn enumFromNumber(comptime T: type, comptime cfg: anytype, deserializer: anytype) anyerror!T {
-    if (comptime meta.effectiveEnumRepr(T, cfg) == .name) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
+    const strict = comptime meta.effectiveEnumRepr(T, cfg) == .name;
+    if (comptime strict and @typeInfo(T).@"enum".mode == .exhaustive) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
     const raw_tag = try readIntegerToken(deserializer);
     const cast_tag = std.math.cast(@typeInfo(T).@"enum".tag_type, raw_tag) orelse return error.InvalidEnumTag;
-    return std.enums.fromInt(T, cast_tag) orelse error.InvalidEnumTag;
+    const value = std.enums.fromInt(T, cast_tag) orelse return error.InvalidEnumTag;
+    if (comptime strict) if (readsStrict(deserializer) and !isUnnamed(T, value)) return error.NonDeterministicEncoding;
+    return value;
 }
 
 fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype, rc: anytype) anyerror!T {
     const DeserializerType = @TypeOf(deserializer.*);
     if (@hasDecl(DeserializerType, "readEnumTag")) {
+        // An enum written as its number reads only a number. A format that cannot tell (`bin`) has only the number.
+        if (comptime meta.effectiveEnumRepr(T, cfg) == .integer and @hasDecl(DeserializerType, "peekKind")) {
+            if (try deserializer.peekKind() != .number) return error.UnexpectedType;
+            return enumFromNumber(T, cfg, deserializer);
+        }
         return try deserializer.readEnumTag(T);
     }
     if (comptime @TypeOf(rc) != NoRead) return resume_read.enumValue(T, deserializer, cfg, rc);
@@ -1490,6 +1600,12 @@ fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype
     };
 }
 
+/// Writes the sentinel of a `[N:s]Child`, which is no element and so not in the input.
+pub fn setSentinel(comptime T: type, dest: *T) void {
+    const info = @typeInfo(T).array;
+    if (comptime info.sentinel()) |end| dest[info.len] = end;
+}
+
 fn deserializeArray(
     s: anytype,
     comptime T: type,
@@ -1506,6 +1622,8 @@ fn deserializeArray(
     const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.array(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
+    if (comptime @TypeOf(s).Of(T) == T) setSentinel(T, dest);
+
     if (info.child == u8) {
         // A byte array is read from the format's byte-string token, never from a text string.
         const token = try readByteToken(allocator, deserializer);
@@ -1514,6 +1632,7 @@ fn deserializeArray(
         if (token.bytes.len != info.len) return error.LengthMismatch;
         var result: T = undefined;
         @memcpy(result[0..], token.bytes);
+        setSentinel(T, &result);
         dest.* = try s.scalar(T, result);
         return;
     }
@@ -1585,8 +1704,10 @@ fn deserializePointer(
                     try deserializer.readString(allocator);
                 errdefer token.deinit(allocator);
                 try checkLength(bounds, token.bytes.len);
-                // Aliased slice parses can hand byte and string fields straight back to the caller without copying.
-                if (borrowed_strings or token.allocated) {
+                // An aliased read hands the input's own bytes back, except to a field the caller may write to. A sink of another
+                // layout keeps no slice, so it always takes the span.
+                const aliases = comptime info.attrs.@"const" or Out(T) != T;
+                if ((borrowed_strings and aliases) or token.allocated) {
                     dest.* = try s.text(T, token.bytes);
                     return;
                 }
@@ -2091,7 +2212,8 @@ pub fn deserializeStructField(
 }
 
 /// Resolves fields the input did not name, after the object is fully consumed: a declared default,
-/// else null for an optional, else an error. An optional with the `nullable` policy must be named.
+/// else null for an optional, else an error. An optional with the `nullable` policy must be named. A field filled here is
+/// marked in `seen`, since a default is allocated and is released with the others when a later step fails.
 fn fillMissingFields(
     s: anytype,
     comptime T: type,
@@ -2099,12 +2221,15 @@ fn fillMissingFields(
     comptime cfg: anytype,
     allocator: Allocator,
     result: *@TypeOf(s).Of(T),
-    seen: *const [info.field_names.len]bool,
+    seen: *[info.field_names.len]bool,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track: bool,
 ) anyerror!void {
     inline for (0..info.field_names.len) |i| {
-        if (!seen[i]) try fillFieldTracked(s, T, info, cfg, allocator, result, i, diagnostics, track);
+        if (!seen[i]) {
+            try fillFieldTracked(s, T, info, cfg, allocator, result, i, diagnostics, track);
+            seen[i] = true;
+        }
     }
 }
 

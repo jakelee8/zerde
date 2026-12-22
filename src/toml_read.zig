@@ -138,6 +138,7 @@ const Frame = union(enum) {
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !TomlDeserializer(@TypeOf(cfg)) {
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    errdefer allocator.free(input);
     return TomlDeserializer(@TypeOf(cfg)).init(allocator, input, true, false, cfg);
 }
 
@@ -168,9 +169,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -186,9 +185,7 @@ pub fn parseSliceWith(
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSliceAliased(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -204,9 +201,7 @@ pub fn parseSliceAliasedWith(
 ) ParseError!T {
     var deserializer = try TomlDeserializer(@TypeOf(read_cfg)).init(allocator, input, false, true, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn TomlDeserializer(comptime Config: type) type {
@@ -295,14 +290,25 @@ pub fn TomlDeserializer(comptime Config: type) type {
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
-            _ = allocator;
             return switch (self.currentNode()) {
-                .string => |token| .{
-                    .bytes = token.bytes,
-                    .allocated = false,
-                },
+                .string => |token| self.handOut(allocator, token),
                 else => error.UnexpectedType,
             };
+        }
+
+        /// A name that is only compared, from the document.
+        pub fn readStringShort(self: *Self, comptime cap: usize, _: *[cap]u8) !typed.ShortText {
+            return switch (self.currentNode()) {
+                .string => |token| if (token.bytes.len > cap) .long else .{ .text = token.bytes },
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// The document's token for the typed layer. The document goes when the read ends, so a read that keeps the bytes it is
+        /// given (an aliased one) gets its own copy of a string with escapes, which is not in the input.
+        fn handOut(self: *Self, allocator: Allocator, token: StringToken) !StringToken {
+            if (token.allocated and self.borrowStrings()) return .{ .bytes = try allocator.dupe(u8, token.bytes), .allocated = true };
+            return .{ .bytes = token.bytes, .allocated = false };
         }
 
         pub fn beginArray(self: *Self) !void {
@@ -361,8 +367,20 @@ pub fn TomlDeserializer(comptime Config: type) type {
             });
         }
 
+        /// A key that is only compared: it lies in the document, or in the input, until the read ends.
         pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
             _ = allocator;
+            const key = (try self.nextKey()) orelse return null;
+            return .{ .bytes = key.bytes, .allocated = false };
+        }
+
+        /// The next key of a `SortedMap`, which keeps it.
+        pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
+            const key = (try self.nextKey()) orelse return null;
+            return try self.handOut(allocator, key);
+        }
+
+        fn nextKey(self: *Self) !?StringToken {
             const frame = switch (self.currentFrame().*) {
                 .object => |*object_frame| object_frame,
                 else => return error.InvalidTomlState,
@@ -376,10 +394,7 @@ pub fn TomlDeserializer(comptime Config: type) type {
             const entry = &frame.table.entries.items[frame.index];
             frame.index += 1;
             self.current = &entry.value;
-            return .{
-                .bytes = entry.key.bytes,
-                .allocated = false,
-            };
+            return entry.key;
         }
 
         pub fn skipValue(self: *Self, allocator: Allocator) !void {

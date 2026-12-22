@@ -258,7 +258,7 @@ pub fn TomlSerializer(comptime Config: type) type {
                 .bool => try writeBool(self.writer, value),
                 .int, .comptime_int => try writeInteger(self.writer, value),
                 .float, .comptime_float => try writeFloat(self.writer, value),
-                .@"enum" => try writeQuotedEnumTag(self.writer, T, value),
+                .@"enum" => try writeInlineEnum(self.writer, T, value),
                 .@"struct" => if (comptime meta.isPacked(T)) try writeInteger(self.writer, meta.packedToInt(T, value)) else return error.UnsupportedType,
                 .optional => {
                     if (value) |child| {
@@ -310,7 +310,7 @@ pub fn TomlSerializer(comptime Config: type) type {
                 },
                 .@"enum" => for (value) |item| {
                     try writeInlineSeparator(self.writer, &first);
-                    try writeQuotedEnumTag(self.writer, Child, item);
+                    try writeInlineEnum(self.writer, Child, item);
                 },
                 .array => |info| {
                     if (info.child == u8) {
@@ -521,6 +521,12 @@ fn writeEscapedTomlByte(writer: *std.Io.Writer, byte: u8) !void {
         },
         else => unreachable,
     }
+}
+
+/// An enum value inside an inline array: its name, or its number when it has none.
+fn writeInlineEnum(writer: *std.Io.Writer, comptime Enum: type, value: Enum) !void {
+    if (typed.isUnnamed(Enum, value)) return writeInteger(writer, @backingInt(value));
+    try writeQuotedEnumTag(writer, Enum, value);
 }
 
 fn writeQuotedEnumTag(writer: *std.Io.Writer, comptime Enum: type, value: Enum) !void {

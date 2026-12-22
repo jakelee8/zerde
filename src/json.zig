@@ -1762,9 +1762,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -1781,9 +1779,7 @@ pub fn parseSliceWith(
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 /// Parses from a stable input slice and may alias unescaped strings directly into that slice.
@@ -1803,9 +1799,7 @@ pub fn parseSliceAliasedWith(
     defer deserializer.deinit(allocator);
     // The caller's whole configuration applies; only the aliasing is added.
     deserializer.can_borrow_strings = true;
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 /// The most bytes `floatText` writes, for any float type: 25 for an `f64`, 41 for an `f128`.
