@@ -299,6 +299,11 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/read_array_list.zig", "read a list into a slice, not into: array_list.Aligned(u32,null)" },
         .{ "tests/compile_fail/option_format_zon.zig", "`max_input` is not an option of: zon_read.ReadConfig" },
         .{ "tests/compile_fail/stream_check_untagged_depth.zig", "and this one's struct holds some: stream_check_untagged_depth.Inner" },
+        .{ "tests/compile_fail/bson_key_nul.zig", "a BSON key cannot hold a NUL byte: bson_key_nul.Renamed" },
+        .{ "tests/compile_fail/msgpack_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_write.Named" },
+        .{ "tests/compile_fail/msgpack_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_read.Named" },
+        .{ "tests/compile_fail/bson_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_write.Named" },
+        .{ "tests/compile_fail/bson_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_read.Named" },
     }) |case| {
         const compile_fail = b.addTest(.{
             .root_module = b.createModule(.{

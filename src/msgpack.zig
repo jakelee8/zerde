@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const Number = typed.Number;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
@@ -19,8 +20,13 @@ pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
+    /// Skips the UTF-8 check of text and keys, for input that has been checked already.
+    trusted_text: bool = false,
 };
-pub const WriteConfig = struct {};
+pub const WriteConfig = struct {
+    /// Skips the UTF-8 check of the text a write is given, for text that is known to be valid.
+    trusted_text: bool = false,
+};
 pub const ParseError = anyerror;
 
 const ContainerKind = enum {
@@ -35,13 +41,31 @@ const Container = struct {
     keys: usize = 0,
 };
 
-/// A map key the deserializer has read: the payload of a text key, or the whole encoded item of any other (met only in a
-/// skipped map). A text key never equals another kind of key.
-pub const RecordedKey = struct { bytes: []const u8, text: bool };
+/// A map key the deserializer has read; keys of different kinds are never equal. A string or a number is compared by its
+/// value, so two spellings of one are one key. Only a skipped map holds anything but `text`.
+pub const RecordedKey = union(enum) {
+    /// The payload of a string.
+    text: []const u8,
+    /// The payload of a byte string.
+    bytes: []const u8,
+    integer: i128,
+    /// The bits of the value as an `f64`.
+    float: u64,
+    /// The whole encoded item: nil, a bool, an array, a map or an extension.
+    other: []const u8,
+};
 
 fn recordedOrder(a: RecordedKey, b: RecordedKey) std.math.Order {
-    if (a.text != b.text) return std.math.order(@intFromBool(a.text), @intFromBool(b.text));
-    return std.mem.order(u8, a.bytes, b.bytes);
+    const Kind = std.meta.Tag(RecordedKey);
+    const kinds = std.math.order(@backingInt(@as(Kind, a)), @backingInt(@as(Kind, b)));
+    if (kinds != .eq) return kinds;
+    return switch (a) {
+        .text => |payload| std.mem.order(u8, payload, b.text),
+        .bytes => |payload| std.mem.order(u8, payload, b.bytes),
+        .integer => |value| std.math.order(value, b.integer),
+        .float => |bits| std.math.order(bits, b.float),
+        .other => |item| std.mem.order(u8, item, b.other),
+    };
 }
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) MsgpackSerializer(@TypeOf(cfg)) {
@@ -89,8 +113,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
-            try writeStrHeader(self.writer, value.len);
-            try self.writer.writeAll(value);
+            try writeText(self.writer, value, effectiveTrustedText(self.cfg));
         }
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
@@ -134,15 +157,13 @@ pub fn MsgpackSerializer(comptime Config: type) type {
         }
 
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
             _ = FieldType;
-            try self.writeFieldName(name);
+            try self.writeFieldName(Parent, name);
             return true;
         }
 
         pub fn beginStructFieldValue(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type, value: FieldType) !bool {
-            _ = Parent;
-            try self.writeFieldName(name);
+            try self.writeFieldName(Parent, name);
 
             if (try self.writeInlineValue(FieldType, value)) return false;
             return true;
@@ -183,7 +204,8 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             _ = len;
         }
 
-        fn writeFieldName(self: *Self, comptime name: []const u8) !void {
+        fn writeFieldName(self: *Self, comptime Parent: type, comptime name: []const u8) !void {
+            comptime meta.requireUtf8Name(Parent, name);
             const encoded = comptime encodeFieldName(name);
             try self.writer.writeAll(&encoded);
         }
@@ -378,7 +400,9 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
             const len = try self.readRawLenFor(.string);
-            return try self.readStringLike(allocator, len);
+            const token = try self.readStringLike(allocator, len);
+            try self.checkText(token.bytes);
+            return token;
         }
 
         pub fn readBytes(self: *Self, allocator: Allocator) !StringToken {
@@ -448,7 +472,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         /// The next key of the map being read, recorded for the repeat check when the map closes.
         pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
             const token = (try self.nextSortedKey(allocator)) orelse return null;
-            try self.repeats.add(self.allocator, .{ .bytes = token.bytes, .text = true });
+            try self.repeats.add(self.allocator, .{ .text = token.bytes });
             return token;
         }
 
@@ -461,10 +485,13 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !ObjectFieldLookup {
             if (!try self.startKey()) return .end;
             const key = try self.readBorrowedString();
+            // A key that names a field is UTF-8, as the name is.
+            typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
+            try self.checkText(key);
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
             if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
-                try self.repeats.add(self.allocator, .{ .bytes = key, .text = true });
+                try self.repeats.add(self.allocator, .{ .text = key });
             }
             return .unknown;
         }
@@ -511,6 +538,10 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             };
         }
 
+        fn checkText(self: *Self, text: []const u8) !void {
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(text)) return error.InvalidUtf8;
+        }
+
         fn readStringLike(self: *Self, allocator: Allocator, len: usize) !StringToken {
             _ = allocator;
             if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
@@ -554,22 +585,14 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// Steps over one value with `depth` containers open around it, refusing a map that repeats a key, at any depth.
-        fn skipOne(self: *Self, depth: usize) !void {
+        fn skipOne(self: *Self, depth: usize) anyerror!void {
             const tag = try self.readByte();
             switch (classify(tag)) {
                 .nil, .boolean => {},
                 .integer => _ = try self.decodeInteger(tag),
                 .float => _ = try self.decodeFloat(tag),
-                .string => {
-                    const len = try decodeRawLen(self, tag, .string);
-                    if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
-                    self.index += len;
-                },
-                .binary => {
-                    const len = try decodeRawLen(self, tag, .binary);
-                    if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
-                    self.index += len;
-                },
+                .string => try self.checkText(try self.readBorrowedStringTagged(tag)),
+                .binary => try self.skipBytes(try decodeRawLen(self, tag, .binary)),
                 .array => {
                     if (depth >= self.stack.len) return error.MsgpackNestingTooDeep;
                     const len = try decodeContainerLen(self, tag, .array);
@@ -580,22 +603,62 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                     const len = try decodeContainerLen(self, tag, .map);
                     const first = self.repeats.mark();
                     for (0..len) |_| {
-                        const start = self.index;
-                        const key_tag = try self.peekByte();
-                        if (classify(key_tag) == .string) {
-                            self.index += 1;
-                            try self.repeats.add(self.allocator, .{ .bytes = try self.readBorrowedStringTagged(key_tag), .text = true });
-                        } else {
-                            try self.skipOne(depth + 1);
-                            try self.repeats.add(self.allocator, .{ .bytes = self.input[start..self.index], .text = false });
-                        }
+                        const key = try self.skipKey(depth + 1);
+                        try self.repeats.add(self.allocator, key);
                         try self.skipOne(depth + 1);
                     }
                     try self.repeats.close(first);
                 },
-                .extension => return error.UnsupportedExtensionType,
+                .extension => {
+                    const len: usize = switch (tag) {
+                        0xc7 => try self.readByte(),
+                        0xc8 => try self.readBig(u16),
+                        0xc9 => try self.readBig(u32),
+                        // fixext 1, 2, 4, 8 and 16
+                        else => @as(usize, 1) << @intCast(tag - 0xd4),
+                    };
+                    // the type byte, then the data
+                    try self.skipBytes(1);
+                    try self.skipBytes(len);
+                },
                 .invalid => return error.UnexpectedToken,
             }
+        }
+
+        /// Steps over a key of a skipped map, and gives what the repeat check compares.
+        fn skipKey(self: *Self, depth: usize) !RecordedKey {
+            const start = self.index;
+            const tag = try self.peekByte();
+            switch (classify(tag)) {
+                .string => {
+                    const text = try self.readBorrowedString();
+                    try self.checkText(text);
+                    return .{ .text = text };
+                },
+                .binary => {
+                    self.index += 1;
+                    const len = try decodeRawLen(self, tag, .binary);
+                    try self.skipBytes(len);
+                    return .{ .bytes = self.input[self.index - len .. self.index] };
+                },
+                .integer => {
+                    self.index += 1;
+                    return .{ .integer = try self.decodeInteger(tag) };
+                },
+                .float => {
+                    self.index += 1;
+                    return .{ .float = @bitCast(try self.decodeFloat(tag)) };
+                },
+                else => {
+                    try self.skipOne(depth);
+                    return .{ .other = self.input[start..self.index] };
+                },
+            }
+        }
+
+        fn skipBytes(self: *Self, len: usize) !void {
+            if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
+            self.index += len;
         }
 
         fn push(self: *Self, container: Container) !void {
@@ -657,7 +720,8 @@ fn classify(tag: u8) HeaderClass {
         0xd9...0xdb, 0xa0...0xbf => .string,
         0xdc, 0xdd, 0x90...0x9f => .array,
         0xde, 0xdf, 0x80...0x8f => .map,
-        0xc7...0xc9, 0xd4...0xd8, 0xc1 => .extension,
+        0xc7...0xc9, 0xd4...0xd8 => .extension,
+        0xc1 => .invalid,
     };
 }
 
@@ -754,15 +818,13 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    var deserializer = try sliceDeserializer(allocator, input, .{
-        .max_input_bytes = effectiveMaxInputBytes(read_cfg),
-        .borrow_strings = true,
-    });
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
+    deserializer.can_borrow_strings = true;
     defer deserializer.deinit(allocator);
     return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
-fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
+pub fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_int => {
             if (value >= 0) {
@@ -831,7 +893,7 @@ fn writeSigned(writer: *std.Io.Writer, value: i64) !void {
     try writeBigEndian(writer, @as(u64, @bitCast(value)));
 }
 
-fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
+pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_float => {
             try writer.writeByte(0xcb);
@@ -852,6 +914,13 @@ fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     }
 }
 
+/// Writes `value` as a string, refused unless it is UTF-8 or `trusted`.
+pub fn writeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !void {
+    if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;
+    try writeStrHeader(writer, value.len);
+    try writer.writeAll(value);
+}
+
 fn writeStrHeader(writer: *std.Io.Writer, len: usize) !void {
     switch (len) {
         0...31 => try writer.writeByte(0xa0 | @as(u8, @intCast(len))),
@@ -870,7 +939,7 @@ fn writeStrHeader(writer: *std.Io.Writer, len: usize) !void {
     }
 }
 
-fn writeBinHeader(writer: *std.Io.Writer, len: usize) !void {
+pub fn writeBinHeader(writer: *std.Io.Writer, len: usize) !void {
     switch (len) {
         0...0xff => {
             try writer.writeByte(0xc4);
@@ -887,7 +956,7 @@ fn writeBinHeader(writer: *std.Io.Writer, len: usize) !void {
     }
 }
 
-fn writeArrayHeader(writer: *std.Io.Writer, len: usize) !void {
+pub fn writeArrayHeader(writer: *std.Io.Writer, len: usize) !void {
     switch (len) {
         0...15 => try writer.writeByte(0x90 | @as(u8, @intCast(len))),
         16...0xffff => {
@@ -901,7 +970,7 @@ fn writeArrayHeader(writer: *std.Io.Writer, len: usize) !void {
     }
 }
 
-fn writeMapHeader(writer: *std.Io.Writer, len: usize) !void {
+pub fn writeMapHeader(writer: *std.Io.Writer, len: usize) !void {
     switch (len) {
         0...15 => try writer.writeByte(0x80 | @as(u8, @intCast(len))),
         16...0xffff => {
@@ -1013,6 +1082,11 @@ fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
 
 fn effectiveBorrowStrings(cfg: anytype) bool {
     if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
+    return false;
+}
+
+fn effectiveTrustedText(cfg: anytype) bool {
+    if (comptime meta.hasField(@TypeOf(cfg), "trusted_text")) return cfg.trusted_text;
     return false;
 }
 

@@ -107,17 +107,6 @@ in YAML.
 
 **Acceptance.** Tests of a BOM-prefixed JSON text (refused or skipped, as designed) and YAML text (accepted).
 
-## (h) MessagePack ignores `enum_repr`
-
-**Problem.** `MsgpackDeserializer.readEnumTag` (`src/msgpack.zig:355`) takes a number or a name whatever the enum's
-`enum_repr`. An enum declared `.integer` therefore reads a string in MessagePack but not in CBOR or JSON.
-
-**Proposed design.** Honour `enum_repr` in `readEnumTag`, as `typed.decodeEnumValue` does.
-
-**Open questions.** None.
-
-**Acceptance.** A MessagePack read of a string into an `.integer` enum is `error.UnexpectedType`. A mutant covers it.
-
 ## (i) Default-path cost
 
 **Problem.** Measured against the branch's base (`03beb0e`) with no new option set, three alternating runs per suite
@@ -170,18 +159,3 @@ the base.
 
 The two-stage string scan (A4 in `plans/json-scan.md`) brings the JSON parse below the base on a Zen 5 native build.
 Every refusal stays: the tests kill a mutant of each guard on the changed path.
-
-## (j) BSON element types a typed read does not know
-
-**Problem.** The typed BSON reader maps nine element types (`readTag`, `src/bson.zig:510-523`) and refuses any other
-with `error.UnsupportedBsonType`, even for a member it would skip. The walk of a skipped sub-document (`skipElement`)
-sizes every type the BSON specification defines. So an unknown top-level member of type ObjectId or datetime is refused,
-while the same member inside a skipped sub-document is read past.
-
-**Proposed design.** Let `nextObjectField` and `nextObjectFieldIndex` keep the raw type byte, and skip an unknown member
-of any defined type with `skipElement`. Keep the refusal for a declared field whose type the reader cannot map.
-
-**Open questions.** Whether `zerde.value` should map more BSON types (ObjectId as bytes, datetime as an integer).
-
-**Acceptance.** A struct with an unknown ObjectId, datetime, regex and decimal128 member reads. A declared field of one
-of those types is refused. Mutants cover both.
