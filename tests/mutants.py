@@ -9,11 +9,11 @@ crash counts: the guard is structural). A mutant that survives is a guard withou
     python3 tests/mutants.py --check    # every pattern is still in the source (run it after editing src/)
 
 The source is copied aside and restored after each mutant, and again on exit. Run it on a clean tree;
-`flock` is used when a lock path is given in MUTANT_LOCK. Run one at a time: a mutant can take MEMORY_LIMIT.
+`flock` is used when a lock path is given in MUTANT_LOCK. Run one at a time: each process of a run
+may take MEMORY_LIMIT, and two compile or test at once.
 """
 import os
 import re
-import resource
 import shutil
 import signal
 import subprocess
@@ -1358,6 +1358,8 @@ MEMORY_LIMIT = 4 * 1024**3
 
 
 def limit_memory():
+    import resource  # Unix only, and `--check` runs anywhere
+
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
 
 
