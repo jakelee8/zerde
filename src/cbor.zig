@@ -300,6 +300,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         cfg: Config,
         /// Set by a gather write: byte strings and `Raw` items it names are left out of the output.
         gather: ?*GatherState = null,
+        /// The containers open now, which an item copied as it is nests inside.
+        depth: usize = 0,
 
         const Self = @This();
 
@@ -382,8 +384,20 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         /// How many entries an extras map holds, for the head of the map it joins.
         pub fn extrasCount(self: *Self, bytes: []const u8) !usize {
-            if (bytes.len != 0) try verifyItem(bytes, deterministic, self.normalizesZero());
-            return @intCast((try extrasHead(bytes)).remaining);
+            // The extras map's entries join the struct's map, which is not open yet, so it is that map and no more.
+            if (bytes.len != 0) try verifyItem(bytes, deterministic, self.normalizesZero(), self.depth);
+            var cursor = try extrasHead(bytes);
+            const count: usize = @intCast(cursor.remaining);
+            // A key is definite text with the shortest head, as a read leaves it: the form in which a declared name is compared
+            // with it byte for byte, and the only kind of key that a read takes back.
+            while (cursor.remaining > 0) : (cursor.remaining -= 1) {
+                var at = cursor.pos;
+                const key = try parseHeader(bytes, &at);
+                if (key.major != 3) return error.UnexpectedType;
+                if (key.indefinite or !isShortestHead(key)) return error.NonDeterministicEncoding;
+                cursor.pos = (try extrasEntry(bytes, cursor.pos)).end;
+            }
+            return count;
         }
 
         /// Starts walking an extras map: a definite map as a read leaves it, its keys definite text
@@ -394,7 +408,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         /// Writes the entries whose key sorts before `encoded`, the encoded key of the next declared
-        /// member, so the whole map stays in key order. An entry with that very key repeats a member.
+        /// member, so the whole map stays in key order. An entry with that very key repeats a member, and one that sorts before
+        /// the entry written ahead of it could pass the member it repeats, so it is refused (`error.NonDeterministicEncoding`).
         pub fn emitExtrasBefore(self: *Self, cursor: *ExtrasCursor, comptime encoded: []const u8) !void {
             while (cursor.remaining > 0) {
                 const entry = try extrasEntry(cursor.bytes, cursor.pos);
@@ -404,6 +419,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
                     .eq => return error.DuplicateField,
                     .gt => return,
                 }
+                if (std.mem.order(u8, key, cursor.last) == .lt) return error.NonDeterministicEncoding;
+                cursor.last = key;
                 try self.writer.writeAll(cursor.bytes[cursor.pos..entry.end]);
                 cursor.pos = entry.end;
                 cursor.remaining -= 1;
@@ -426,7 +443,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         /// A streaming writer for a wire type's encode hook; see `Encoder`.
         pub fn encoder(self: *Self) Encoder {
-            return .{ .writer = self.writer, .deterministic = deterministic, .trusted_text = readOption(self.cfg, "trusted_text", false), .normalize_zero = self.normalizesZero() };
+            return .{ .writer = self.writer, .deterministic = deterministic, .trusted_text = readOption(self.cfg, "trusted_text", false), .normalize_zero = self.normalizesZero(), .outer = self.depth };
         }
 
         pub const raw_format: typed.RawFormat = .cbor;
@@ -435,7 +452,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         /// write must already be deterministic (see `canonicalize`), so the output is what the write
         /// promises whatever mode the item was read in.
         pub fn emitRaw(self: *Self, value: []const u8) !void {
-            try verifyItem(value, deterministic, self.normalizesZero());
+            try verifyItem(value, deterministic, self.normalizesZero(), self.depth);
             if (self.gather) |state| if (value.len >= state.min_len) return state.add(self.writer.end, value);
             try self.writer.writeAll(value);
         }
@@ -443,7 +460,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         /// `emitRaw` in pieces, for a resumable write: the item is checked once, before the first byte.
         pub fn emitRawPart(self: *Self, value: []const u8, state: *typed.TextState) !void {
             if (!state.started) {
-                try verifyItem(value, deterministic, self.normalizesZero());
+                try verifyItem(value, deterministic, self.normalizesZero(), self.depth);
                 state.started = true;
             }
             try typed.copyPart(self.writer, value, &state.at);
@@ -461,11 +478,13 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         /// default encoding byte-identical to earlier releases.
         pub fn beginStructSized(self: *Self, comptime T: type, field_count: usize) !void {
             _ = T;
+            if (self.depth >= max_nesting) return error.CborNestingTooDeep;
             if (deterministic) {
                 try writeMajorValue(self.writer, 5, field_count);
             } else {
                 try self.writer.writeByte(0xbf);
             }
+            self.depth += 1;
         }
 
         pub fn structPassCount(comptime T: type) usize {
@@ -514,11 +533,14 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         pub fn endStruct(self: *Self, comptime T: type) !void {
             _ = T;
             if (!deterministic) try self.writer.writeByte(0xff);
+            self.depth -= 1;
         }
 
         pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
             _ = Child;
+            if (self.depth >= max_nesting) return error.CborNestingTooDeep;
             try writeMajorValue(self.writer, 4, len);
+            self.depth += 1;
         }
 
         pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
@@ -534,9 +556,9 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
-            _ = self;
             _ = Child;
             _ = len;
+            self.depth -= 1;
         }
     };
 }
@@ -1255,7 +1277,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             order.start = start;
             order.end = self.index;
             // The preferred form of a zero is the half float (`isPreferredFloat`).
-            if (key.len == 3 and key[0] == 0xf9 and std.mem.readInt(u16, key[1..3], .big) & 0x7fff == 0) try noteZeroKey(order, key);
+            if (key.len == 3 and key[0] == 0xf9 and std.mem.readInt(u16, key[1..3], .big) & 0x7fff == 0) try noteZeroKey(&order.zeros, key);
         }
 
         fn orderFrameKey(self: *Self, start: usize) !void {
@@ -1656,6 +1678,8 @@ pub const ExtrasCursor = struct {
     bytes: []const u8,
     pos: usize,
     remaining: u64,
+    /// The key of the entry last written among the declared members (`emitExtrasBefore`).
+    last: []const u8 = &.{},
 };
 
 fn extrasHead(bytes: []const u8) !ExtrasCursor {
@@ -1711,29 +1735,29 @@ fn skipTrusted(input: []const u8, index: *usize, depth: usize) !void {
     }
 }
 
-/// Checks, without allocating, that `input` is exactly one item the writer may put out as it is:
-/// well-formed with text that is UTF-8 and nesting within 128. With `deterministic` it is also an
+/// Checks, without allocating, that `input` is exactly one item the writer may put out as it is inside `depth` open
+/// containers: well-formed with text that is UTF-8 and nesting within 128 with those around it. With `deterministic` it is also an
 /// item a strict read accepts (RFC 8949 §4.2.1 and §4.2.2; no tag), which includes map keys that
 /// ascend strictly, so none repeats. Without it a repeated key is not looked for: that needs an
 /// allocation, which `validate` has.
-fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool) !void {
-    try verifyAs(input, deterministic, refuse_zero, .write);
+fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: usize) !void {
+    try verifyAs(input, depth, deterministic, refuse_zero, .write);
 }
 
 /// `verifyItem` as a strict read checks an item: a repeated key is `error.DuplicateField`, and with `check_text` false (a read
 /// under `trusted_text`) text is not checked as UTF-8. A resumable read of a `Raw` uses it on the item once it is whole.
 pub fn verifyStrict(input: []const u8, check_text: bool) !void {
-    try verifyAs(input, true, false, if (check_text) .read else .read_trusted);
+    try verifyAs(input, 0, true, false, if (check_text) .read else .read_trusted);
 }
 
 /// Whose rules `checkItem` applies: a write's (a repeated key is `NonDeterministicEncoding`, text is checked) or a strict
 /// read's (a repeated key is `DuplicateField`, text is checked unless `trusted_text`).
 const Check = enum { write, read, read_trusted };
 
-fn verifyAs(input: []const u8, deterministic: bool, refuse_zero: bool, check: Check) !void {
+fn verifyAs(input: []const u8, depth: usize, deterministic: bool, refuse_zero: bool, check: Check) !void {
     var index: usize = 0;
     var zero = false;
-    try checkItem(input, &index, 0, deterministic, refuse_zero, &zero, check);
+    try checkItem(input, &index, depth, deterministic, refuse_zero, &zero, check);
     if (index != input.len) return error.TrailingCharacters;
 }
 
@@ -1783,7 +1807,7 @@ fn checkItem(input: []const u8, index: *usize, depth: usize, deterministic: bool
                             if (order.end != 0) try requireAscending(input[order.start..order.end], key, check != .write);
                             order.start = key_start;
                             order.end = index.*;
-                            if (key_zero) try noteZeroKey(&order, key);
+                            if (key_zero) try noteZeroKey(&order.zeros, key);
                         }
                         try checkItem(input, index, depth + 1, deterministic, refuse_zero, zero, check);
                     }
@@ -1793,12 +1817,20 @@ fn checkItem(input: []const u8, index: *usize, depth: usize, deterministic: bool
     }
 }
 
-/// A key that holds a float zero: a float zero itself marks its sign in `order`, and both signs are one key
+/// A key that holds a float zero: a float zero itself marks its sign in `zeros`, and both signs are one key
 /// twice; any other key (an array or map) is refused.
-fn noteZeroKey(order: *KeyOrder, key: []const u8) !void {
+fn noteZeroKey(zeros: *u2, key: []const u8) !void {
     if (key.len != 3 or key[0] != 0xf9) return error.NonDeterministicEncoding;
-    order.zeros |= if (std.mem.readInt(u16, key[1..3], .big) == 0) 1 else 2;
-    if (order.zeros == 3) return error.DuplicateField;
+    zeros.* |= if (std.mem.readInt(u16, key[1..3], .big) == 0) 1 else 2;
+    if (zeros.* == 3) return error.DuplicateField;
+}
+
+/// The float-zero rule of a deterministic map for one key that a writer has encoded; `zeros` is the map's.
+fn checkKeyZero(zeros: *u2, key: []const u8) !void {
+    var index: usize = 0;
+    var zero = false;
+    try checkItem(key, &index, 0, true, false, &zero, .read_trusted);
+    if (zero) try noteZeroKey(zeros, key);
 }
 
 fn checkString(input: []const u8, index: *usize, header: Header, check_text: bool) !void {
@@ -1810,7 +1842,7 @@ fn checkString(input: []const u8, index: *usize, header: Header, check_text: boo
 
 /// Checks that `bytes` is exactly one well-formed CBOR item, and has no map with a repeated key.
 pub fn validate(allocator: Allocator, bytes: []const u8) !void {
-    try validateItem(allocator, bytes, false);
+    try validateItem(allocator, bytes, false, 0);
 }
 
 /// The most a lenient read keeps of a fixed buffer while it checks one item of `n` bytes: the records of its map keys, at most `n / 2` of
@@ -1836,11 +1868,11 @@ pub fn pullReaderScratch(comptime cfg: anytype, comptime n: u64) u64 {
     return object + itemScratch(n, @min(limit(cfg, "max_depth", max_nesting), n / 4 + 1)) + n;
 }
 
-/// `validate`, refusing -0.0 (`error.NegativeZero`) when `refuse_zero`.
-fn validateItem(allocator: Allocator, bytes: []const u8, refuse_zero: bool) !void {
+/// `validate`, refusing -0.0 (`error.NegativeZero`) when `refuse_zero`, for an item inside `depth` open containers.
+fn validateItem(allocator: Allocator, bytes: []const u8, refuse_zero: bool, depth: usize) !void {
     var d = CborDeserializer(ReadConfig).initBorrowed(allocator, bytes, .{ .refuse_negative_zero = refuse_zero });
     defer d.deinit(allocator);
-    try d.skipItem(0);
+    try d.skipItem(depth);
     if (d.index != bytes.len) return error.TrailingCharacters;
 }
 
@@ -1848,27 +1880,31 @@ fn validateItem(allocator: Allocator, bytes: []const u8, refuse_zero: bool) !voi
 /// `bytes`: shortest heads, definite lengths, the shortest exact float, maps in the order of their
 /// encoded keys, text and byte strings joined. It is what a strict read accepts, so a `cbor.Raw` or
 /// an extras field read leniently can be written in a deterministic write after it. A tag is
-/// `error.UnexpectedTag`, as a strict read refuses it, and a repeated key `error.DuplicateField`.
-/// The caller owns the result.
+/// `error.UnexpectedTag`, as a strict read refuses it, a repeated key (0.0 and -0.0 are one)
+/// `error.DuplicateField`, and a map key that is an array or map holding a float zero
+/// `error.NonDeterministicEncoding`. The caller owns the result.
 pub fn canonicalize(allocator: Allocator, bytes: []const u8) ![]u8 {
-    return canonicalizeItem(allocator, bytes, false);
+    return canonicalizeItem(allocator, bytes, false, 0);
 }
 
 /// `canonicalize` with the write options in `cfg` (a `WriteConfig`): with `normalize_negative_zero` a float zero is written as +0,
 /// -0.0 included (RFC 8949 §4.2.2 keeps it as `0xf98000`), so the form is that of an item written with the option.
 pub fn canonicalizeWith(allocator: Allocator, bytes: []const u8, comptime cfg: anytype) ![]u8 {
-    return canonicalizeItem(allocator, bytes, readOption(cfg, "normalize_negative_zero", false));
+    return canonicalizeItem(allocator, bytes, readOption(cfg, "normalize_negative_zero", false), 0);
 }
 
-fn canonicalizeItem(allocator: Allocator, bytes: []const u8, unsigned_zero: bool) ![]u8 {
+/// `depth` is how many containers a write has open around the item, which the item's own nesting adds to.
+fn canonicalizeItem(allocator: Allocator, bytes: []const u8, unsigned_zero: bool, depth: usize) ![]u8 {
     var d = CborDeserializer(ReadConfig).initBorrowed(allocator, bytes, .{});
     defer d.deinit(allocator);
-    try d.skipItem(0);
+    try d.skipItem(depth);
     if (d.index != bytes.len) return error.TrailingCharacters;
     d.index = 0;
     d.canon_det = true;
     d.canon_zero = unsigned_zero;
     try d.canonicalItem();
+    // The float-zero key rule is the strict read's alone: the lenient pass above takes a zero inside an array or map key.
+    try verifyStrict(d.key_bytes.items, false);
     return allocator.dupe(u8, d.key_bytes.items);
 }
 
@@ -1902,8 +1938,12 @@ pub fn canonicalizeInto(dst: []u8, scratch: []u8, bytes: []const u8) ![]u8 {
 pub fn canonicalizeIntoWith(dst: []u8, scratch: []u8, bytes: []const u8, comptime cfg: anytype) ![]u8 {
     if (bytes.len > std.math.maxInt(u32)) return error.InputTooLarge;
     const skip = std.mem.alignPointerOffset(scratch.ptr, @alignOf(MapEntry)) orelse scratch.len;
-    const aligned = scratch[@min(skip, scratch.len)..];
-    const entries: []MapEntry = @as([*]MapEntry, @ptrCast(@alignCast(aligned.ptr)))[0 .. aligned.len / @sizeOf(MapEntry)];
+    var entries: []MapEntry = &.{};
+    // With no room past the alignment, the end of `scratch` may not be aligned either.
+    if (skip < scratch.len) {
+        const aligned = scratch[skip..];
+        entries = @as([*]MapEntry, @ptrCast(@alignCast(aligned.ptr)))[0 .. aligned.len / @sizeOf(MapEntry)];
+    }
     var writer: CanonicalWriter = .{ .input = bytes, .dst = dst, .entries = entries, .unsigned_zero = readOption(cfg, "normalize_negative_zero", false) };
     var index: usize = 0;
     try writer.item(&index, 0);
@@ -2304,13 +2344,17 @@ pub fn PullReader(comptime Config: type) type {
         }
 
         /// Consumes the next item whole: a scalar, or a container with everything in it. Call it
-        /// where a value is expected, as `next` would return one.
+        /// where a value is expected, as `next` would return one. At the end of a container, where
+        /// there is no value to skip, it is `error.UnexpectedType`, as `raw` is.
         pub fn skip(self: *Self) !void {
             var depth: usize = 0;
             while (try self.next()) |event| {
                 switch (event) {
                     .array_begin, .map_begin => depth += 1,
-                    .array_end, .map_end => depth -= 1,
+                    .array_end, .map_end => {
+                        if (depth == 0) return error.UnexpectedType;
+                        depth -= 1;
+                    },
                     else => {},
                 }
                 if (depth == 0) return;
@@ -2392,9 +2436,10 @@ pub fn PullReader(comptime Config: type) type {
 /// A writer for a value whose shape is only known while writing: the caller says what comes next,
 /// and containers are closed with `endArray` and `endMap`. Arrays and maps are buffered until they
 /// close, so their lengths are definite. With `deterministic` a map is sorted by the encoded bytes of
-/// its keys (RFC 8949 §4.2.1; a repeated key is `error.DuplicateField`) and a float is written in its
-/// shortest exact width; without it entries keep the order they were written in and a float is a
-/// double. A map's items are keys and values alternately, and a key can be any item.
+/// its keys (RFC 8949 §4.2.1; a repeated key, 0.0 beside -0.0 included, is `error.DuplicateField`, and
+/// a key that is an array or map holding a float zero is `error.NonDeterministicEncoding`) and a float is written in its
+/// shortest exact width; without it entries keep the order they were written in, a repeated key is still
+/// `error.DuplicateField`, and a float is a double. A map's items are keys and values alternately, and a key can be any item.
 /// `cfg` may set `deterministic`, `trusted_text` and `max_container_bytes`: the most output one open container may hold
 /// (default unbounded). A container is held whole because a map is sorted when it closes and a length precedes its items,
 /// so this is the bound of the one place the writer buffers: a write that would pass it is `error.ContainerTooLarge`,
@@ -2411,12 +2456,14 @@ pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: a
 ///
 /// - a container's length is stated up front (twice as many items for a map, keys and values
 ///   alternately) and met exactly: one more item, or an end before the last, is `error.LengthMismatch`;
-/// - nesting is at most 128 (`error.CborNestingTooDeep`) and `finish` says the one item is complete;
+/// - nesting is at most 128, the containers around the hook's item included (`error.CborNestingTooDeep`), and `finish` says
+///   the one item is complete;
 /// - text is UTF-8 (`error.InvalidUtf8`) and `writeRaw` takes one well-formed item, in the
 ///   deterministic form when the write is deterministic (see `canonicalize` for making one);
 /// - with `deterministic`, a map's keys come in ascending order of their encoded bytes, each after
-///   the one before (`error.NonDeterministicEncoding`; a repeated key is `error.DuplicateField`).
-///   Such a key is a scalar or a `writeRaw` item, at most `key_capacity` bytes encoded, because the
+///   the one before (`error.NonDeterministicEncoding`; a repeated key, 0.0 beside -0.0 included, is
+///   `error.DuplicateField`, and a `writeRaw` key that is an array or map holding a float zero is
+///   `error.NonDeterministicEncoding`). Such a key is a scalar or a `writeRaw` item, at most `key_capacity` bytes encoded, because the
 ///   writer keeps the key before it to compare (`error.KeyTooLong`). Without `deterministic` keys
 ///   are written as given.
 ///
@@ -2429,6 +2476,8 @@ pub const Encoder = struct {
     normalize_zero: bool = false,
     frames: [max_nesting]Frame = undefined,
     depth: usize = 0,
+    /// The containers the write has open around the hook's item, which count against the nesting bound.
+    outer: usize = 0,
     root_done: bool = false,
     /// The encoded keys last written by the maps that are open, one after another: a map keeps the
     /// key before the one being written at `Frame.keys`, and the next map's start is after it.
@@ -2445,6 +2494,8 @@ pub const Encoder = struct {
         /// Where this map's previous key starts in `key_buf` and how long it is.
         keys: usize = 0,
         prev_len: usize = 0,
+        /// The signs of float zero that have been keys (`noteZeroKey`).
+        zeros: u2 = 0,
     };
 
     pub fn writeNull(self: *Encoder) !void {
@@ -2475,7 +2526,7 @@ pub const Encoder = struct {
     /// An item that is already CBOR: one well-formed item, and in a deterministic write one that
     /// is deterministic (`error.NonDeterministicEncoding`, `error.UnexpectedTag`).
     pub fn writeRaw(self: *Encoder, bytes: []const u8) !void {
-        try verifyItem(bytes, self.deterministic, self.normalize_zero);
+        try verifyItem(bytes, self.deterministic, self.normalize_zero, self.outer + self.depth);
         try self.put(writeBytesOf, .{bytes});
     }
 
@@ -2547,6 +2598,7 @@ pub const Encoder = struct {
         const start = frame.keys + frame.prev_len;
         const key = self.key_buf[start..][0..len];
         if (frame.prev_len != 0) try requireAscending(self.key_buf[frame.keys..][0..frame.prev_len], key, true);
+        try checkKeyZero(&frame.zeros, key);
         try self.writer.writeAll(key);
         std.mem.copyForwards(u8, self.key_buf[frame.keys..][0..len], key);
         frame.prev_len = len;
@@ -2556,7 +2608,7 @@ pub const Encoder = struct {
     fn open(self: *Encoder, kind: ContainerKind, major: u8, len: usize, items: u64) !void {
         try self.beginItem();
         if (self.keyPosition()) return error.UnexpectedType;
-        if (self.depth >= self.frames.len) return error.CborNestingTooDeep;
+        if (self.outer + self.depth >= max_nesting) return error.CborNestingTooDeep;
         try writeMajorValue(self.writer, major, len);
         self.frames[self.depth] = .{ .kind = kind, .remaining = items, .keys = self.key_top };
         self.depth += 1;
@@ -2638,21 +2690,22 @@ pub const ValueWriter = struct {
     pub fn writeNull(self: *ValueWriter) !void {
         try self.beforeItem();
         try self.room(1);
-        try self.sink().writeByte(0xf6);
+        try self.put(&.{0xf6});
         try self.afterItem();
     }
 
     pub fn writeBool(self: *ValueWriter, value: bool) !void {
         try self.beforeItem();
         try self.room(1);
-        try self.sink().writeByte(if (value) 0xf5 else 0xf4);
+        try self.put(&.{if (value) 0xf5 else 0xf4});
         try self.afterItem();
     }
 
     pub fn writeInt(self: *ValueWriter, value: i128) !void {
         try self.beforeItem();
         try self.room(9);
-        try encodeInt(self.sink(), value);
+        const out = self.sink();
+        encodeInt(out, value) catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
@@ -2660,14 +2713,17 @@ pub const ValueWriter = struct {
         try self.beforeItem();
         try self.room(9);
         const written = if (self.normalize_zero) unsignedZero(value) else value;
-        if (self.deterministic) try writePreferredFloat(self.sink(), written) else try encodeFloat(self.sink(), written);
+        const out = self.sink();
+        const write = if (self.deterministic) writePreferredFloat(out, written) else encodeFloat(out, written);
+        write catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
     pub fn writeText(self: *ValueWriter, value: []const u8) !void {
         try self.beforeItem();
         try self.room(9 + value.len);
-        try encodeText(self.sink(), value, self.trusted_text);
+        const out = self.sink();
+        encodeText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
@@ -2675,8 +2731,7 @@ pub const ValueWriter = struct {
         try self.beforeItem();
         try self.room(9 + value.len);
         const out = self.sink();
-        try writeMajorValue(out, 2, value.len);
-        try out.writeAll(value);
+        writeByteString(out, value) catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
@@ -2688,12 +2743,12 @@ pub const ValueWriter = struct {
         // The canonical form is never longer than the item, so its length bounds both.
         try self.room(bytes.len);
         if (self.deterministic) {
-            const canonical = try canonicalizeItem(self.allocator, bytes, self.normalize_zero);
+            const canonical = try canonicalizeItem(self.allocator, bytes, self.normalize_zero, self.depth);
             defer self.allocator.free(canonical);
-            try self.sink().writeAll(canonical);
+            try self.put(canonical);
         } else {
-            try validateItem(self.allocator, bytes, self.normalize_zero);
-            try self.sink().writeAll(bytes);
+            try validateItem(self.allocator, bytes, self.normalize_zero, self.depth);
+            try self.put(bytes);
         }
         try self.afterItem();
     }
@@ -2706,8 +2761,8 @@ pub const ValueWriter = struct {
         const frame = try self.closing(.array);
         try self.parentRoom(9 + frame.buf.written().len);
         const out = self.parentSink();
-        try writeMajorValue(out, 4, frame.count);
-        try out.writeAll(frame.buf.written());
+        writeMajorValue(out, 4, frame.count) catch |err| return self.failed(out, err);
+        out.writeAll(frame.buf.written()) catch |err| return self.failed(out, err);
         self.release(frame);
         try self.afterItem();
     }
@@ -2722,9 +2777,10 @@ pub const ValueWriter = struct {
         try self.parentRoom(9 + frame.buf.written().len);
         const out = self.parentSink();
         const body = frame.buf.written();
-        try writeMajorValue(out, 5, frame.count);
+        if (!self.deterministic) try self.checkDistinctKeys(body, frame.entries.items);
+        writeMajorValue(out, 5, frame.count) catch |err| return self.failed(out, err);
         if (!self.deterministic) {
-            try out.writeAll(body);
+            out.writeAll(body) catch |err| return self.failed(out, err);
         } else {
             const Order = struct {
                 body: []const u8,
@@ -2737,10 +2793,18 @@ pub const ValueWriter = struct {
             for (entries[@min(1, entries.len)..], 0..) |entry, previous| {
                 if (std.mem.eql(u8, body[entries[previous].key_start..entries[previous].key_end], body[entry.key_start..entry.key_end])) return error.DuplicateField;
             }
-            for (entries) |entry| try out.writeAll(body[entry.key_start..entry.end]);
+            var zeros: u2 = 0;
+            for (entries) |entry| try checkKeyZero(&zeros, body[entry.key_start..entry.key_end]);
+            for (entries) |entry| out.writeAll(body[entry.key_start..entry.end]) catch |err| return self.failed(out, err);
         }
         self.release(frame);
         try self.afterItem();
+    }
+
+    /// The error of a write to `out` that failed with `err`. A buffer of the writer only allocates, so it fails to write only
+    /// when it cannot allocate.
+    fn failed(self: *const ValueWriter, out: *std.Io.Writer, err: anytype) (@TypeOf(err) || error{OutOfMemory}) {
+        return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;
     }
 
     /// Writes one event of a pull read, so a reader can be copied into a writer.
@@ -2757,6 +2821,24 @@ pub const ValueWriter = struct {
             .map_begin => try self.beginMap(),
             .map_end => try self.endMap(),
         }
+    }
+
+    /// Refuses a map that has a key twice, as a lenient read compares keys (`recordKeyItem`): the entries are written in the
+    /// order they came, so their keys may be two spellings of one item.
+    fn checkDistinctKeys(self: *ValueWriter, body: []const u8, entries: []const Entry) !void {
+        var d = CborDeserializer(ReadConfig).initBorrowed(self.allocator, body, .{ .trusted_text = self.trusted_text });
+        defer d.deinit(self.allocator);
+        for (entries) |entry| {
+            d.index = entry.key_start;
+            try d.recordKeyItem(self.depth);
+        }
+        try d.endKeys(0, 0);
+    }
+
+    /// Writes `bytes` where the innermost open container's text goes.
+    fn put(self: *ValueWriter, bytes: []const u8) !void {
+        const out = self.sink();
+        out.writeAll(bytes) catch |err| return self.failed(out, err);
     }
 
     fn sink(self: *ValueWriter) *std.Io.Writer {
@@ -2976,26 +3058,16 @@ fn readSizedUnsigned(input: []const u8, cursor: *usize, byte_count: usize) !u64 
     return value;
 }
 
-fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
+pub fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
-        .comptime_int => {
+        .comptime_int, .int => {
             if (value >= 0) {
                 const unsigned = std.math.cast(u64, value) orelse return error.CborIntegerOutOfRange;
                 try writeMajorValue(writer, 0, unsigned);
             } else {
-                const adjusted = std.math.cast(u64, -value - 1) orelse return error.CborIntegerOutOfRange;
-                try writeMajorValue(writer, 1, adjusted);
-            }
-        },
-        .int => |info| {
-            if (info.signedness == .unsigned) {
-                const unsigned = std.math.cast(u64, value) orelse return error.CborIntegerOutOfRange;
-                try writeMajorValue(writer, 0, unsigned);
-            } else if (value >= 0) {
-                const unsigned = std.math.cast(u64, value) orelse return error.CborIntegerOutOfRange;
-                try writeMajorValue(writer, 0, unsigned);
-            } else {
-                const adjusted = std.math.cast(u64, -@as(i128, @intCast(value)) - 1) orelse return error.CborIntegerOutOfRange;
+                // -1 - value, the argument of major type 1: `~value` for a sized integer, whose negation can overflow.
+                const magnitude = if (@TypeOf(value) == comptime_int) -value - 1 else ~value;
+                const adjusted = std.math.cast(u64, magnitude) orelse return error.CborIntegerOutOfRange;
                 try writeMajorValue(writer, 1, adjusted);
             }
         },
@@ -3003,7 +3075,7 @@ fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
     }
 }
 
-fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
+pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_float => try writeFloat(writer, @as(f64, value)),
         .float => |info| switch (info.bits) {
@@ -3044,7 +3116,7 @@ fn writePreferredFloat(writer: *std.Io.Writer, value: anytype) !void {
 
 /// A text string is UTF-8 (RFC 8949 §3.1): bytes that are not would write output no reader accepts,
 /// unless the caller has said the text is known to be valid.
-fn encodeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !void {
+pub fn encodeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !void {
     if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;
     try writeMajorValue(writer, 3, value.len);
     try writer.writeAll(value);
@@ -3057,7 +3129,7 @@ fn writeName(writer: *std.Io.Writer, comptime name: []const u8) !void {
     try writer.writeAll(comptime encodeKey(.{ .text = name }));
 }
 
-fn writeMajorValue(writer: *std.Io.Writer, major: u8, value: anytype) !void {
+pub fn writeMajorValue(writer: *std.Io.Writer, major: u8, value: anytype) !void {
     const len = std.math.cast(u64, value) orelse return error.LengthMismatch;
     const head = major << 5;
     switch (len) {

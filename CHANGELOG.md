@@ -51,6 +51,16 @@
 - A slice whose element has size 0 on the wire (`[]const struct {}`, `[]const [0]u8`) is a compile error in `wire.Wire(T)` and everything built on it. The read gave a span that lost the count.
 - `zerde.wasm.bytesFromDescriptor` returns `error{NullPointer}![]const u8`, and it and the parse helpers that take a `Slice` refuse a pointer of 0 with a length other than 0 (`error.NullPointer`).
 - The `zerde.wasm` serialize helpers return `error.OutOfMemory` when their buffer cannot grow. It was `error.WriteFailed` with some formats.
+- A typed CBOR write refuses to open a 129th container (`error.CborNestingTooDeep`). It wrote an item that every read refused.
+- The encoder of an encode hook counts the containers around the hook's item in its bound of 128, for its own containers and its `writeRaw` text (`error.JsonNestingTooDeep`, `error.CborNestingTooDeep`).
+- A write refuses a `Raw` or extras item that nests past 128 containers with those around it, in the typed writes, the value writers and the hook encoders.
+- `PullReader.skip` at the end of a container, where there is no value, is `error.UnexpectedType`, in JSON and CBOR.
+- A `json.valueWriter` with `sort_keys = false` refuses a repeated key (`error.DuplicateField`).
+- A deterministic `cbor.valueWriter` or encoder refuses a map with the keys 0.0 and -0.0 (`error.DuplicateField`), and an array or map key that holds a float zero (`error.NonDeterministicEncoding`). `cbor.canonicalize` refuses such a key too.
+- `json.canonicalize`, `json.serializeCanonical` and a JSON read of extras report that memory ran out as `error.OutOfMemory`. It was `error.WriteFailed`. So do the JSON and CBOR value writers when a map or array they hold in memory cannot grow.
+- A `cbor.valueWriter` without `deterministic` refuses a repeated key (`error.DuplicateField`).
+- A JSON write refuses a `Raw` or extras item that closes an array with `}` or an object with `]` (`error.UnexpectedToken`).
+- A CBOR write refuses extras with a key that is not definite text with the shortest head (`error.UnexpectedType`, `error.NonDeterministicEncoding`), and, where it merges them among the declared members, extras whose keys do not ascend.
 
 ### Added
 
@@ -185,6 +195,11 @@
 - A wire decode left bytes the arena held before in the padding and unused union bytes of the items its spans name.
 - `wire.fromWire` with no limits recursed until the stack overflowed on a span that names its own container.
 - A `zerde.wasm` parse of a descriptor with a null pointer cast it, with a length of 0 and with any other.
+- `PullReader.skip` at the end of a container panicked in Debug and lost its place in ReleaseFast.
+- A `json.Raw` of 129 nested containers was written, and then no read took it.
+- `cbor.canonicalizeInto` panicked on a scratch region too small to align.
+- A CBOR write of `std.math.minInt(i128)` panicked. It is `error.CborIntegerOutOfRange`.
+- A plain JSON write took a `Raw` such as `[1}`, and a CBOR write extras that wrote a declared member twice, which no read took.
 
 ## 0.1.0
 
