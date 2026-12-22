@@ -8868,6 +8868,9 @@ test "TOML and YAML read a declared key and an enum name without allocating" {
     const toml = try zerde.parseSliceAliased(zerde.toml, NamedFields, allocator, "a = 1\nc = \"gre\\u0065n\"\n");
     try std.testing.expectEqual(NameColor.green, toml.c);
     try std.testing.expectError(error.InvalidEnumTag, zerde.parseSliceAliased(zerde.toml, NamedFields, allocator, "a = 1\nc = \"blue\"\n"));
+    // Longer than every name, and one of them up to there.
+    try std.testing.expectError(error.InvalidEnumTag, zerde.parseSliceAliased(zerde.toml, NamedFields, allocator, "a = 1\nc = \"greener\"\n"));
+    try std.testing.expectError(error.InvalidEnumTag, zerde.parseSliceAliased(zerde.yaml, NamedFields, allocator, "a: 1\nc: greener\n"));
 }
 
 test "ZON reads an enum's name from a string literal without allocating" {
@@ -11554,6 +11557,8 @@ test "a wire read of a writable string field keeps the span, so the regions of t
     var scratch: [sizes.scratch]u8 = undefined;
     const decoded = try wire.decodeInto(zerde.cbor, T, region.bytes[at..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, read);
     try std.testing.expectEqualStrings("hello", try region.memory().bytesOf(decoded.value.s));
+    // The span names the input's own bytes: a copy would take output that no size counts.
+    try std.testing.expectEqual(@as(u32, input.len - 5), decoded.value.s.offset);
 }
 
 test "a hooked wire type takes a string default in a borrowing read" {

@@ -31,6 +31,7 @@ const Container = union(enum) {
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) ZonSerializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return ZonSerializer(@TypeOf(cfg)).init(writer, cfg);
 }
 

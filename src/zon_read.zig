@@ -13,6 +13,7 @@ const Zoir = std.zig.Zoir;
 const ZonGen = std.zig.ZonGen;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
+const meta = @import("meta.zig");
 const number_text = @import("number_text.zig");
 const bulk = @import("bulk.zig");
 
@@ -43,6 +44,7 @@ const Frame = union(enum) {
 };
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !ZonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const raw_input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     defer allocator.free(raw_input);
 
@@ -51,6 +53,7 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !ZonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     if (input.len > effectiveMaxInputBytes(cfg)) return error.InputTooLarge;
     return ZonDeserializer(@TypeOf(cfg)).init(allocator, try allocator.dupeSentinel(u8, input, 0), cfg);
 }

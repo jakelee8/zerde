@@ -38,6 +38,8 @@
 - MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
 - ZON refuses more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens of Zig that are not ZON (`error.ParseZon`), text and unknown field names that are not UTF-8, read or written (`error.InvalidUtf8`; a `[N]u8` and a `ByteString` keep any byte), and, in a dynamic value, a number too large for an `f64` (`error.FloatOutOfRange`).
+- An option that did nothing is a compile error: a name that is no option of `serde`, of a field or of the format, `serde.fields` of a name that is no field, `optional` on a field that is not optional, `min` or `max` on anything but an integer, a length bound on an integer, and `elem` on a value without elements.
+- A read of a type that failed at run time or deep inside the library is a compile error that names the type: a tuple, a function, a slice with a sentinel or an alignment of its own, a struct with a `comptime` field, and a `std.ArrayList` (read a slice; its capacity would come from the input).
 
 ### Added
 

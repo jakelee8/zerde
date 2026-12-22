@@ -145,6 +145,7 @@ pub fn free(allocator: Allocator, value: anytype) void {
 
 /// Entry point used by `root.zig` once a format module has been selected.
 pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg);
     var serializer = Format.serializer(writer, format_cfg);
     defer if (@hasDecl(@TypeOf(serializer), "deinit")) serializer.deinit();
     try serializeValue(&serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
@@ -152,6 +153,7 @@ pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, 
 
 /// `serialize` with a serializer the caller made and keeps, for a format that has state to set up first (a gather write).
 pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg);
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
@@ -167,6 +169,7 @@ pub fn serializeResumable(
     comptime format_cfg: anytype,
     state: *ResumeState,
 ) !void {
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg);
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 
@@ -244,6 +247,7 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
 
 /// Entry point used by `root.zig` once a format-specific deserializer has been created.
 pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
+    comptime meta.checkConfig(T, cfg);
     var result: T = undefined;
     try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
     return result;
@@ -279,6 +283,7 @@ pub fn deserializeWithDiagnostics(
     comptime cfg: anytype,
     diagnostics: ?*diagnostic_mod.Diagnostic,
 ) anyerror!T {
+    comptime meta.checkConfig(T, cfg);
     var result: T = undefined;
     const at = startOf(deserializer, true);
     deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, diagnostics, true, NoRead{}) catch |err| {
@@ -1073,6 +1078,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
+    comptime meta.checkConfig(T, cfg);
     var result: @TypeOf(sink).Of(T) = undefined;
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
     return result;
@@ -1092,6 +1098,7 @@ pub fn deserializeResumable(
     comptime cfg: anytype,
     rc: anytype,
 ) anyerror!void {
+    comptime meta.checkConfig(T, cfg);
     try deserializeValue(sink, T, dest, allocator, deserializer, cfg, null, false, rc);
 }
 
@@ -1203,7 +1210,7 @@ pub fn deserializeValue(
                 try deserializeStruct(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             }
         },
-        else => return error.UnsupportedType,
+        else => @compileError("zerde cannot deserialize " ++ @typeName(T)),
     }
 }
 
@@ -1708,6 +1715,8 @@ fn deserializePointer(
     const borrowed_strings = borrowsStrings(deserializer);
     const Out = @TypeOf(s).Of;
 
+    // What a read allocates has the alignment of the element and no sentinel.
+    if (comptime info.sentinel() != null or (info.attrs.@"align" orelse 1) > @alignOf(info.child)) @compileError("zerde cannot deserialize " ++ @typeName(T));
     switch (info.size) {
         .slice => {
             if (info.child == u8) {
@@ -1795,7 +1804,7 @@ fn deserializePointer(
             try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             dest.* = ptr;
         },
-        else => return error.UnsupportedType,
+        else => @compileError("zerde cannot deserialize " ++ @typeName(T)),
     }
 }
 
@@ -1903,6 +1912,18 @@ fn readNamedField(
     }
 }
 
+/// The compile errors of a struct that no read can build.
+fn assertReadable(comptime T: type, comptime info: std.builtin.Type.Struct) void {
+    if (info.is_tuple) @compileError("zerde cannot deserialize " ++ @typeName(T));
+    // A read of the list's own members would take its capacity from the input.
+    if (@hasField(T, "items") and @hasField(T, "capacity") and @hasDecl(T, "toOwnedSlice")) {
+        @compileError("read a list into a slice, not into: " ++ @typeName(T));
+    }
+    for (info.field_names, info.field_attrs) |name, attrs| {
+        if (attrs.@"comptime") @compileError("comptime struct fields are not supported: " ++ @typeName(T) ++ "." ++ name);
+    }
+}
+
 fn deserializeStruct(
     s: anytype,
     comptime T: type,
@@ -1915,7 +1936,7 @@ fn deserializeStruct(
     comptime track_diagnostics: bool,
     rc: anytype,
 ) anyerror!void {
-    if (info.is_tuple) return error.UnsupportedType;
+    comptime assertReadable(T, info);
 
     const DeserializerType = @TypeOf(deserializer.*);
     const borrowed_strings = borrowsStrings(deserializer);
@@ -1926,11 +1947,7 @@ fn deserializeStruct(
         var ordered_seen: [info.field_names.len]bool = @splat(false);
         errdefer freePartialStruct(s, T, allocator, dest, &ordered_seen, borrowed_strings);
 
-        inline for (info.field_names, info.field_types, info.field_attrs, 0..) |field_name, field_type, field_attrs, i| {
-            if (field_attrs.@"comptime") {
-                @compileError("comptime struct fields are not supported: " ++ @typeName(T) ++ "." ++ field_name);
-            }
-
+        inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
             try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
             ordered_seen[i] = true;
         }
@@ -2341,6 +2358,16 @@ pub fn checkLength(comptime bounds: meta.Bounds, len: usize) error{LengthOutOfBo
     if (len < bounds.min_len or len > bounds.max_len) return error.LengthOutOfBounds;
 }
 
+/// The compile error of a range on a value that is no integer.
+fn assertNoRange(comptime T: type, comptime bounds: meta.Bounds) void {
+    if (bounds.min != null or bounds.max != null) @compileError("`min` and `max` bound an integer, and `elem` the elements of a list: " ++ @typeName(T));
+}
+
+/// The compile error of element bounds on a value without elements.
+fn assertElem(comptime T: type, comptime bounds: meta.Bounds) void {
+    if (bounds.elem != null) @compileError("`elem` bounds the elements of a list: " ++ @typeName(T));
+}
+
 /// Reads a value that has bounds: a text, byte, raw or array length, or an integer range. The
 /// length is checked before the memory it would take is allocated where the format states it first.
 fn deserializeBounded(
@@ -2360,17 +2387,23 @@ fn deserializeBounded(
         .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc),
         .int => {
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
+            if (comptime bounds.min_len != 0 or hasMax(bounds)) @compileError("`min_len` and `max_len` bound a length: " ++ @typeName(T));
+            comptime assertElem(T, bounds);
             try deserializeValue(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             if (bounds.min) |min| if (dest.* < min) return error.ValueOutOfRange;
             if (bounds.max) |max| if (dest.* > max) return error.ValueOutOfRange;
         },
         .pointer => |info| {
             if (info.size != .slice) @compileError("length bounds apply to a slice: " ++ @typeName(T));
+            comptime assertNoRange(T, bounds);
+            if (info.child == u8) comptime assertElem(T, bounds);
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
             try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
         },
         .@"struct" => {
             if (comptime bounds.validate != null and !isRaw(T)) @compileError("validate applies to a Raw field: " ++ @typeName(T));
+            comptime assertNoRange(T, bounds);
+            if (comptime !isSortedMap(T)) comptime assertElem(T, bounds);
             if (T == ByteString) {
                 try readByteString(s, T, dest, allocator, deserializer, bounds, rc);
             } else if (comptime isRaw(T)) {

@@ -183,6 +183,8 @@ Supported typed-layer options today:
 - per-field `key`: an integer map key, for formats that allow one (CBOR)
 - per-field `optional`: `.lenient` (the default), `.nullable` or `.absent`; see [Optional fields](#optional-fields)
 
+An option that no code would look at is a compile error: a misspelled name (`deny_unknown_field`), `serde.fields` of a field that the type does not have, `optional` on a field that is not optional, and a bound that does not fit the field's type (`max` on a text). This holds for the `serde` of every type that the call reaches, for the call's own config and for the format's options, so a limit is never dropped in silence.
+
 Pass format-level options as the last argument:
 
 - CBOR `WriteConfig.deterministic` writes the core deterministic encoding of RFC 8949 §4.2.1: definite-length maps, fields in the bytewise order of their encoded keys, and the shortest exact float width. The field order is `field_order` `.encoded_key`, which gives the §4.2.1 order for any mix of text and integer keys. Equal values produce equal bytes, so the output can be hashed or signed. A deterministic write with another `field_order` is a compile error. The default write uses indefinite-length maps in declaration order. `serialize` is this default write, not the deterministic one; pass `.{ .deterministic = true }` to `serializeWith` for bytes that can be hashed or signed.
