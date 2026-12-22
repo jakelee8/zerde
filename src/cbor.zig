@@ -2438,8 +2438,8 @@ pub fn PullReader(comptime Config: type) type {
 /// close, so their lengths are definite. With `deterministic` a map is sorted by the encoded bytes of
 /// its keys (RFC 8949 §4.2.1; a repeated key, 0.0 beside -0.0 included, is `error.DuplicateField`, and
 /// a key that is an array or map holding a float zero is `error.NonDeterministicEncoding`) and a float is written in its
-/// shortest exact width; without it entries keep the order they were written in and a float is a
-/// double. A map's items are keys and values alternately, and a key can be any item.
+/// shortest exact width; without it entries keep the order they were written in, a repeated key is still
+/// `error.DuplicateField`, and a float is a double. A map's items are keys and values alternately, and a key can be any item.
 /// `cfg` may set `deterministic`, `trusted_text` and `max_container_bytes`: the most output one open container may hold
 /// (default unbounded). A container is held whole because a map is sorted when it closes and a length precedes its items,
 /// so this is the bound of the one place the writer buffers: a write that would pass it is `error.ContainerTooLarge`,
