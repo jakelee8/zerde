@@ -43,8 +43,9 @@ fn cborRoundTrip(comptime T: type, value: T, comptime serde_cfg: anytype) !void 
     try std.testing.expectEqualDeep(value, decoded);
 }
 
+/// `format_cfg` is the config of the read; the write takes its `bytes`.
 fn jsonRoundTrip(comptime T: type, value: T, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
-    var out = try writeJson(value, serde_cfg, format_cfg);
+    var out = try writeJson(value, serde_cfg, .{ .bytes = comptime zerde.json.bytesEncoding(@TypeOf(format_cfg), format_cfg) });
     defer out.deinit();
     const decoded = try zerde.parseSliceWith(zerde.json, T, allocator, out.written(), serde_cfg, format_cfg);
     defer zerde.free(allocator, decoded);

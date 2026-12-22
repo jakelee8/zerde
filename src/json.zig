@@ -88,6 +88,7 @@ const ReadContainer = struct {
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) JsonSerializer(@TypeOf(cfg), configMode(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return JsonSerializer(@TypeOf(cfg), configMode(cfg)).init(writer, cfg);
 }
 
@@ -113,6 +114,7 @@ fn checkLimits(comptime cfg: anytype) void {
 
 /// Reader-backed deserializer. The reader payload is copied and owned by the backend.
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     return JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
@@ -120,6 +122,7 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
 
 /// Slice-backed deserializer. The raw bytes are borrowed from the caller.
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     return JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
@@ -964,6 +967,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
 /// that is only known while reading; see `cbor.PullReader`. Object keys arrive as text events. A
 /// text event is valid until the next call. The input must outlive the reader.
 pub fn pullReader(allocator: Allocator, input: []const u8, comptime cfg: anytype) !PullReader(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     return PullReader(@TypeOf(cfg)).init(allocator, input, cfg);
 }
@@ -1352,6 +1356,7 @@ pub const Encoder = struct {
 /// writer buffers: a write that would pass it is `error.ContainerTooLarge`, before anything is allocated for it. Output
 /// outside every map goes straight to `writer` and is not counted.
 pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{"max_container_bytes"});
     var result = ValueWriter.init(allocator, writer, readLimitFlag(cfg, "sort_keys", true), bytesEncoding(@TypeOf(cfg), cfg));
     result.trusted_text = readLimitFlag(cfg, "trusted_text", false);
     result.canonical = readLimitFlag(cfg, "canonical", false);
@@ -1698,6 +1703,7 @@ pub fn serializeCanonical(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !void {
+    comptime meta.checkOptions(WriteConfig, format_cfg, &.{});
     const cfg: WriteConfig = comptime .{
         .bytes = bytesEncoding(@TypeOf(format_cfg), format_cfg),
         .trusted_text = readLimitFlag(format_cfg, "trusted_text", false),
@@ -2304,6 +2310,7 @@ pub fn itemScratch(comptime n: u64) u64 {
 /// The most a validator takes of a fixed buffer when it reads one item of `n` bytes with `pullReader(allocator, bytes, cfg)`: the reader's
 /// own object, which is large (the container stack), and `itemScratch`.
 pub fn pullReaderScratch(comptime cfg: anytype, comptime n: u64) u64 {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     const object = @sizeOf(JsonDeserializer(@TypeOf(cfg))) + @alignOf(JsonDeserializer(@TypeOf(cfg))) - 1;
     return object + itemScratch(n);

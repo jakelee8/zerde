@@ -810,6 +810,7 @@ fn optionalOf(comptime cfg: anytype, comptime name: []const u8) ?u64 {
 }
 
 fn limitsOf(comptime Format: type, comptime format_cfg: anytype) Limits {
+    comptime meta.checkOptions(Format.ReadConfig, format_cfg, &.{});
     const has_mode = meta.hasField(@TypeOf(format_cfg), "mode");
     if (has_mode and Format != cbor) @compileError("`mode` is a CBOR read setting; the format here is " ++ @typeName(Format));
     return .{

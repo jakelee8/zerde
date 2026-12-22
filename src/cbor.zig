@@ -256,16 +256,19 @@ const KeyRecord = struct {
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) CborSerializer(@TypeOf(cfg), effectiveDeterministic(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return CborSerializer(@TypeOf(cfg), effectiveDeterministic(cfg)).init(writer, cfg);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !CborDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     return CborDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !CborDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     return CborDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
@@ -1862,6 +1865,7 @@ pub fn validateScratch(comptime n: u64) u64 {
 /// own object, which is large (the container stack), and for a lenient read the key records of `itemScratch` and the one text that
 /// the reader holds at a time, joined from its chunks, which is at most the item.
 pub fn pullReaderScratch(comptime cfg: anytype, comptime n: u64) u64 {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     const object = @sizeOf(CborDeserializer(@TypeOf(cfg))) + @alignOf(CborDeserializer(@TypeOf(cfg))) - 1;
     if (readOption(cfg, "mode", Mode.lenient) == .strict) return object;
@@ -1890,6 +1894,7 @@ pub fn canonicalize(allocator: Allocator, bytes: []const u8) ![]u8 {
 /// `canonicalize` with the write options in `cfg` (a `WriteConfig`): with `normalize_negative_zero` a float zero is written as +0,
 /// -0.0 included (RFC 8949 §4.2.2 keeps it as `0xf98000`), so the form is that of an item written with the option.
 pub fn canonicalizeWith(allocator: Allocator, bytes: []const u8, comptime cfg: anytype) ![]u8 {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return canonicalizeItem(allocator, bytes, readOption(cfg, "normalize_negative_zero", false), 0);
 }
 
@@ -1936,6 +1941,7 @@ pub fn canonicalizeInto(dst: []u8, scratch: []u8, bytes: []const u8) ![]u8 {
 /// `canonicalizeInto` with the write options in `cfg` (a `WriteConfig`): with `normalize_negative_zero` a float zero is written as +0,
 /// -0.0 included, and the keys are ordered as written.
 pub fn canonicalizeIntoWith(dst: []u8, scratch: []u8, bytes: []const u8, comptime cfg: anytype) ![]u8 {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     if (bytes.len > std.math.maxInt(u32)) return error.InputTooLarge;
     const skip = std.mem.alignPointerOffset(scratch.ptr, @alignOf(MapEntry)) orelse scratch.len;
     var entries: []MapEntry = &.{};
@@ -2222,6 +2228,7 @@ fn moreItems(input: []const u8, index: *usize) !bool {
 /// scalars (`error.UnexpectedType` for an array or map key). Text and byte strings borrow the input
 /// unless they were in chunks, and are valid until the next call. The input must outlive the reader.
 pub fn pullReader(allocator: Allocator, input: []const u8, comptime cfg: anytype) !PullReader(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     return PullReader(@TypeOf(cfg)).init(allocator, input, cfg);
 }
@@ -2445,6 +2452,7 @@ pub fn PullReader(comptime Config: type) type {
 /// so this is the bound of the one place the writer buffers: a write that would pass it is `error.ContainerTooLarge`,
 /// before anything is allocated for it. Output at the top level goes straight to `writer` and is not counted.
 pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{"max_container_bytes"});
     var result = ValueWriter.init(allocator, writer, effectiveDeterministic(cfg), readOption(cfg, "trusted_text", false));
     result.max_container_bytes = readOption(cfg, "max_container_bytes", std.math.maxInt(usize));
     result.normalize_zero = readOption(cfg, "normalize_negative_zero", false);

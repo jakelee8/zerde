@@ -115,6 +115,7 @@ pub fn Reader(comptime Config: type) type {
 
         pub fn init(comptime cfg: Config) Self {
             comptime {
+                meta.checkOptions(cbor.ReadConfig, cfg, &.{});
                 if (!meta.hasField(Config, "mode") or cfg.mode != cbor.Mode.strict) @compileError("a resumable read reads strict CBOR: set mode = .strict");
             }
             return .{
