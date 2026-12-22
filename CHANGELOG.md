@@ -27,7 +27,7 @@
 - A field `rename` that is not valid UTF-8 is a compile error.
 - A `Raw` field's `validate` under a wire read (`wire.decode`, `wire.decodeInto`, `wire.Resumable`, `wire.StreamResumable`) needs the new field option `validate_bytes`, the most bytes the validator allocates for one item, and is a compile error without it; use `0` for a validator that allocates nothing. A typed read is unchanged unless it states `validate_bytes`.
 - A struct with a `check` that holds a text or byte string is a compile error under `wire.StreamResumable` itself, and under `streamRegionSizes`: the string stays in the stream and the check read output bytes at its stream offset (or got `error.OffsetOutOfRange`) instead of the text. A `Raw` and a sorted map's key are copied into the output and keep working.
-- `wire.encode` takes the read config of a decode of the same type as a new last comptime parameter, `read_cfg`, and holds its rebuild to that read's limits (`error.LengthOutOfBounds`, `error.TooManyItems`, the format's nesting error). Every list that is not a list of scalars needs a bound for it (a field's `max_len`, or `max_items` in `read_cfg`): a compile error otherwise. `wire.fromWire` takes a new second parameter, `limited`: `null` for what it did, or `wire.Limited(Format, serde_cfg, read_cfg)`.
+- `wire.encode` takes the read config of a decode of the same type as a new last comptime parameter, `read_cfg`, and holds its rebuild to that read's limits (`error.LengthOutOfBounds`, `error.TooManyItems`, the format's nesting error). Every list that is not a list of scalars needs a bound for it (a field's `max_len`, or `max_items` in `read_cfg`): a compile error otherwise. `wire.fromWire` takes a new second parameter, `limited`: `null` for no read limits, or `wire.Limited(Format, serde_cfg, read_cfg)`.
 - `json.JsonSerializer` takes a second comptime parameter after `Config`: `mode` (`.plain`, `.canonical`, `.canonical_buffered`), as `cbor.CborSerializer` has `deterministic`. `json.serializer` builds the type from the write config.
 - `meta.FieldOrder` has a new value, `.utf16`, so a `switch` over every value of it no longer compiles until it handles it.
 - `reflect.Kind` has a new value, `.@"packed"`, so a `switch` over every value of it no longer compiles until it handles it.
@@ -37,6 +37,10 @@
 - A value read from a default is allocated like one read from the input, so a read of a struct with a string, slice or pointer default needs `zerde.free` (or an arena) also when the input does not name the field. `zerdeFree` is called for a default too.
 - MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
+- `wire.fromWire` with `limited = null` refuses more than 128 open containers with `error.WireNestingTooDeep`, a new member of `wire.LimitError`.
+- A declared default that holds a text or byte string that is not empty (other than a sorted map's key) is a compile error under `wire.StreamResumable` and `streamRegionSizes`: a span there is a stream position, and a default is not in the stream.
+- A sink of the typed walk (`zerde.typed`) declares `fresh(items)`, which gets the new destinations of a read, and its `none`, `unionVoid` and `fromDefault` take the destination to write to and return nothing.
+- The `zerde.wasm` serialize helpers return `error.OutOfMemory` when their buffer cannot grow. It was `error.WriteFailed` with some formats.
 
 ### Added
 
@@ -157,6 +161,10 @@
 - A few bytes that state a long list made a CBOR, MessagePack, binary or resumable read allocate for the whole of it at once (5 bytes asked for 34 GB). The memory now follows the input: a list of at most 64 KiB, or of items about as large as their bytes, is one exact allocation, and any other grows as its items arrive.
 - `resumable.Decoder` and `resumable.Writer` measured a union's Zig variant names, not its names on the wire. With `rename` or `rename_all` a longer name overflowed the decoder's key buffer, and a write with a window of `min_window` bytes made no progress.
 - A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
+- A wire decode pointed the span of a default text or list at static memory, outside the input and the arena (`error.OffsetOutOfRange` natively, a span into the module's data on wasm32). The default is copied into the output, and the region sizes count it.
+- A wire decode left bytes the arena held before in the padding and unused union bytes of the wire value.
+- `wire.fromWire` with no limits recursed until the stack overflowed on a span that names its own container.
+- A `zerde.wasm` parse of a descriptor with a null pointer and length 0 cast a null pointer.
 
 ## 0.1.0
 

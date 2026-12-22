@@ -25,8 +25,9 @@
 //!
 //! Where the bytes are. A plain text or byte string is not copied: its span points into the input
 //! (an aliased read), which must stay in place for as long as the wire value is read. A JSON string
-//! with an escape, a chunked CBOR string and every array are written into the arena, so a span
-//! points into the input or the arena, and both must lie in memory that `base` reaches.
+//! with an escape, a chunked CBOR string, every array and the copy of a declared default are written
+//! into the arena, so a span points into the input or the arena, and both must lie in memory that
+//! `base` reaches. The padding and unused union bytes of a decoded value are zero.
 //!
 //! The arena is a caller-provided fixed buffer (`std.heap.FixedBufferAllocator`): a decode takes
 //! one, restores it on an error, and never frees what it allocated, so it must not be a general
@@ -251,59 +252,54 @@ fn isScalarList(comptime Elem: type) bool {
 }
 
 /// Copies a typed value into its wire layout. Arrays are written into `allocator`, contiguously,
-/// and spans point at them; text and byte strings are spans of the memory `value` already has.
+/// and spans point at them; text, byte strings and lists of scalars are spans of the memory `value` already has.
 pub fn toWire(comptime T: type, allocator: Allocator, base: usize, value: T) (Allocator.Error || Error)!Wire(T) {
+    var out: Wire(T) = undefined;
+    try toWireInto(T, false, allocator, base, value, &out);
+    return out;
+}
+
+/// `toWire` into `dest`, whose padding and unused union bytes are zeroed. With `copy`, what `toWire` points at in `value` is
+/// copied into `allocator` first, so that no span points outside it.
+fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base: usize, value: T, dest: *Wire(T)) (Allocator.Error || Error)!void {
     @setEvalBranchQuota(1_000_000);
-    return switch (comptime reflect.kindOf(T)) {
-        .bool => @intFromBool(value),
-        .int, .float, .byte_array => value,
-        .text => try spanOf(base, value),
-        .byte_string, .raw => try spanOf(base, value.bytes),
-        .list => blk: {
+    @memset(std.mem.asBytes(dest), 0);
+    switch (comptime reflect.kindOf(T)) {
+        .bool => dest.* = @intFromBool(value),
+        .int, .float, .byte_array => dest.* = value,
+        .text => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value) else value),
+        .byte_string, .raw => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value.bytes) else value.bytes),
+        .list => {
             const Elem = @typeInfo(T).pointer.child;
             // The typed array of a scalar already has the wire layout: point at it.
-            if (comptime isScalarList(Elem)) break :blk try listSpan(base, value);
+            if (comptime isScalarList(Elem)) {
+                dest.* = try listSpan(base, if (copy) try allocator.dupe(Elem, value) else value);
+                return;
+            }
             const items = try allocator.alloc(Wire(Elem), value.len);
-            for (value, items) |item, *slot| slot.* = try toWire(Elem, allocator, base, item);
-            break :blk try listSpan(base, items);
+            for (value, items) |item, *slot| try toWireInto(Elem, copy, allocator, base, item, slot);
+            dest.* = try listSpan(base, items);
         },
-        .array => blk: {
-            var out: Wire(T) = undefined;
-            for (value, &out) |item, *slot| slot.* = try toWire(@typeInfo(T).array.child, allocator, base, item);
-            break :blk out;
+        .array => for (value, dest) |item, *slot| try toWireInto(@typeInfo(T).array.child, copy, allocator, base, item, slot),
+        .optional => if (value) |present| {
+            dest.present = 1;
+            try toWireInto(@typeInfo(T).optional.child, copy, allocator, base, present, &dest.value);
         },
-        .optional => blk: {
-            const Child = @typeInfo(T).optional.child;
-            var out: Wire(T) = std.mem.zeroes(Wire(T));
-            if (value) |present| {
-                out.present = 1;
-                out.value = try toWire(Child, allocator, base, present);
-            }
-            break :blk out;
+        .@"enum" => dest.* = @intCast(@backingInt(value)),
+        .@"packed" => dest.* = @intCast(meta.packedToInt(T, value)),
+        .@"struct" => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
+            try toWireInto(FieldType, copy, allocator, base, @field(value, name), &@field(dest, name));
         },
-        .@"enum" => @intCast(@backingInt(value)),
-        .@"packed" => @intCast(meta.packedToInt(T, value)),
-        .@"struct" => blk: {
-            var out: Wire(T) = undefined;
-            inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
-                @field(out, name) = try toWire(FieldType, allocator, base, @field(value, name));
-            }
-            break :blk out;
-        },
-        .@"union" => blk: {
-            var out: Wire(T) = std.mem.zeroes(Wire(T));
-            switch (value) {
-                inline else => |payload, tag| {
-                    out.tag = variantIndex(T, @tagName(tag));
-                    if (@TypeOf(payload) != void) {
-                        @field(out.payload, @tagName(tag)) = try toWire(@TypeOf(payload), allocator, base, payload);
-                    }
-                },
-            }
-            break :blk out;
+        .@"union" => switch (value) {
+            inline else => |payload, tag| {
+                dest.tag = variantIndex(T, @tagName(tag));
+                if (@TypeOf(payload) != void) {
+                    try toWireInto(@TypeOf(payload), copy, allocator, base, payload, &@field(dest.payload, @tagName(tag)));
+                }
+            },
         },
         .hook, .none, .pointer => unreachable,
-    };
+    }
 }
 
 /// The limits a rebuild holds to for `encode`: the ones a read of the same type under `read_cfg` applies to what it builds, so the arena
@@ -320,7 +316,10 @@ pub fn Limited(comptime Format: type, comptime serde_cfg: anytype, comptime read
     };
 }
 
-/// What a rebuild has counted so far, for `Limited`.
+/// The most containers a read or a rebuild holds open.
+const max_open_containers = 128;
+
+/// What a rebuild has counted so far.
 const Counts = struct { depth: u64 = 0, items: u64 = 0 };
 
 /// Whether `T` is the entry of a sorted map, which is not a container of its own: the map is one.
@@ -330,13 +329,17 @@ fn isSortedEntry(comptime T: type) bool {
 
 /// Opens a container of the wire form: one level more than the limit is refused.
 fn enter(comptime limited: ?type, counts: *Counts) !void {
-    const L = limited orelse return;
     counts.depth += 1;
+    const L = limited orelse {
+        // A span may name its own container, so a rebuild with no read's limits still bounds its recursion.
+        if (counts.depth > max_open_containers) return error.WireNestingTooDeep;
+        return;
+    };
     if (counts.depth > L.limits.max_depth) return if (comptime L.format == cbor) error.CborNestingTooDeep else error.JsonNestingTooDeep;
 }
 
-fn leave(comptime limited: ?type, counts: *Counts) void {
-    if (limited != null) counts.depth -= 1;
+fn leave(counts: *Counts) void {
+    counts.depth -= 1;
 }
 
 /// The typed value of a wire value, the inverse of `toWire`. Arrays are allocated in `allocator`;
@@ -344,13 +347,15 @@ fn leave(comptime limited: ?type, counts: *Counts) void {
 /// name. Every span is checked against `memory` (`error.OffsetOutOfRange`), and an enum value, a
 /// union tag or a presence byte that means nothing is `error.InvalidTag`. `limited` is null, or
 /// `Limited(Format, serde_cfg, read_cfg)` to hold the rebuild to a read's limits, as `encode` does.
+/// With null, more than 128 open containers are `error.WireNestingTooDeep`; spans may alias, so only `allocator` bounds how
+/// much the rebuild of a wire value from outside takes.
 pub fn fromWire(comptime T: type, comptime limited: ?type, allocator: Allocator, memory: Memory, wire: Wire(T)) (Allocator.Error || Error || LimitError)!T {
     var counts: Counts = .{};
     return rebuild(T, limited, .{}, &counts, allocator, memory, wire);
 }
 
 /// The errors of a rebuild that holds to limits.
-pub const LimitError = error{ LengthOutOfBounds, TooManyItems, CborNestingTooDeep, JsonNestingTooDeep };
+pub const LimitError = error{ LengthOutOfBounds, TooManyItems, CborNestingTooDeep, JsonNestingTooDeep, WireNestingTooDeep };
 
 /// The list of `Elem` that `wire` names, rebuilt in `allocator` unless it is scalar; `bounds` and `counts` are `fromWire`'s.
 fn rebuildList(comptime Elem: type, comptime limited: ?type, comptime bounds: meta.Bounds, counts: *Counts, allocator: Allocator, memory: Memory, wire: Span) (Allocator.Error || Error || LimitError)![]const Elem {
@@ -382,12 +387,12 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
         .byte_string, .raw => .{ .bytes = try memory.bytesOf(wire) },
         .list => blk: {
             try enter(limited, counts);
-            defer leave(limited, counts);
+            defer leave(counts);
             break :blk try rebuildList(@typeInfo(T).pointer.child, limited, bounds, counts, allocator, memory, wire);
         },
         .array => blk: {
             try enter(limited, counts);
-            defer leave(limited, counts);
+            defer leave(counts);
             var out: T = undefined;
             for (wire, &out) |item, *slot| slot.* = try rebuild(@typeInfo(T).array.child, limited, .{}, counts, allocator, memory, item);
             break :blk out;
@@ -413,12 +418,12 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
             // A sorted map is one container, and its entries are not containers of their own.
             if (comptime typed.isSortedMap(T)) {
                 try enter(limited, counts);
-                defer leave(limited, counts);
+                defer leave(counts);
                 break :blk .{ .entries = try rebuildList(T.Entry, limited, bounds, counts, allocator, memory, wire.entries) };
             }
             const counted = comptime !isSortedEntry(T);
             if (counted) try enter(limited, counts);
-            defer if (counted) leave(limited, counts);
+            defer if (counted) leave(counts);
             var out: T = undefined;
             inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
                 // The bounds of a sorted map's elements are those of the field that holds the map: they reach the value.
@@ -436,7 +441,7 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
                     // An untagged union is not a container: it opens no level (`untagged.unionDepth`).
                     const counted = comptime untagged.unionDepth(T) == 1;
                     if (counted) try enter(limited, counts);
-                    defer if (counted) leave(limited, counts);
+                    defer if (counted) leave(counts);
                     const payload_bounds: meta.Bounds = comptime if (limited) |L| meta.effectiveBounds(T, name, L.serde) else .{};
                     break :blk @unionInit(T, name, try rebuild(PayloadType, limited, payload_bounds, counts, allocator, memory, @field(wire.payload, name)));
                 }
@@ -574,14 +579,14 @@ pub const WireSink = struct {
     /// Makes `dest` the present optional and gives its value to read into; with `init` false it is present already.
     pub fn someDest(_: WireSink, comptime T: type, dest: *Wire(T), init: bool) *Wire(@typeInfo(T).optional.child) {
         if (init) {
-            dest.* = std.mem.zeroes(Wire(T));
+            @memset(std.mem.asBytes(dest), 0);
             dest.present = 1;
         }
         return &dest.value;
     }
 
-    pub fn none(_: WireSink, comptime T: type) !Wire(T) {
-        return std.mem.zeroes(Wire(T));
+    pub fn none(_: WireSink, comptime T: type, dest: *Wire(T)) !void {
+        @memset(std.mem.asBytes(dest), 0);
     }
 
     pub fn enumOf(_: WireSink, comptime T: type, value: T) !Wire(T) {
@@ -591,20 +596,25 @@ pub const WireSink = struct {
     /// Makes `dest` the variant `name` and gives its payload to read into; with `init` false it is that variant already.
     pub fn unionDest(_: WireSink, comptime T: type, comptime name: []const u8, dest: *Wire(T), init: bool) *@FieldType(@FieldType(Wire(T), "payload"), name) {
         if (init) {
-            dest.* = std.mem.zeroes(Wire(T));
+            @memset(std.mem.asBytes(dest), 0);
             dest.tag = variantIndex(T, name);
         }
         return &@field(dest.payload, name);
     }
 
-    pub fn unionVoid(_: WireSink, comptime T: type, comptime name: []const u8) !Wire(T) {
-        var out: Wire(T) = std.mem.zeroes(Wire(T));
-        out.tag = variantIndex(T, name);
-        return out;
+    pub fn unionVoid(_: WireSink, comptime T: type, comptime name: []const u8, dest: *Wire(T)) !void {
+        @memset(std.mem.asBytes(dest), 0);
+        dest.tag = variantIndex(T, name);
     }
 
-    pub fn fromDefault(self: WireSink, comptime T: type, allocator: Allocator, value: T) !Wire(T) {
-        return toWire(T, allocator, self.base, value);
+    /// The default is in static memory, which no region of a wire read holds: what a span would point at is copied into the arena.
+    pub fn fromDefault(self: WireSink, comptime T: type, allocator: Allocator, value: T, dest: *Wire(T)) !void {
+        try toWireInto(T, true, allocator, self.base, value, dest);
+    }
+
+    /// Code that reads the wire bytes sees every one of them, so no padding keeps what the arena held before.
+    pub fn fresh(_: WireSink, items: anytype) void {
+        @memset(std.mem.sliceAsBytes(items), 0);
     }
 
     /// A struct's `check` takes the typed struct, so it is rebuilt from the wire struct for the call, in
@@ -782,7 +792,7 @@ fn limitsOf(comptime Format: type, comptime format_cfg: anytype) Limits {
         .max_items = optionalOf(format_cfg, "max_items"),
         .max_string_len = optionalOf(format_cfg, "max_string_len"),
         .max_input_bytes = optionalOf(format_cfg, "max_input_bytes"),
-        .max_depth = if (meta.hasField(@TypeOf(format_cfg), "max_depth")) @min(@field(format_cfg, "max_depth"), 128) else 128,
+        .max_depth = if (meta.hasField(@TypeOf(format_cfg), "max_depth")) @min(@field(format_cfg, "max_depth"), max_open_containers) else max_open_containers,
         .strict = has_mode and @field(format_cfg, "mode") == cbor.Mode.strict,
     };
 }
@@ -833,10 +843,13 @@ const Amount = struct {
 ///   CBOR string or a plain JSON one, and never a `Raw` item; each is written once at its exact size;
 /// - `scratch`: what the reader keeps to check a `Raw` item, reused from one to the next, so the
 ///   most of any one and not their sum;
+/// - `defaults`: the copies of the declared defaults of fields the input does not name, which no
+///   limit of the input's text bounds;
 /// - the largest list in the schema, for a bound of the lists that does not depend on the fields.
 const Cost = struct {
     lists: Amount = .{},
     text: Amount = .{},
+    defaults: Amount = .{},
     scratch: u64 = 0,
     /// The most any validator of a `Raw` allocates for one item (`Bounds.validate_bytes`): in `scratch`, or in `output` for a resumable read.
     validate: u64 = 0,
@@ -847,6 +860,7 @@ const Cost = struct {
         var out = a.most(b);
         out.lists = a.lists.plus(b.lists);
         out.text = a.text.plus(b.text);
+        out.defaults = a.defaults.plus(b.defaults);
         return out;
     }
 
@@ -854,6 +868,7 @@ const Cost = struct {
         var out = a;
         out.lists = a.lists.times(n);
         out.text = a.text.times(n);
+        out.defaults = a.defaults.times(n);
         return out;
     }
 
@@ -861,6 +876,7 @@ const Cost = struct {
         return .{
             .lists = a.lists.most(b.lists),
             .text = a.text.most(b.text),
+            .defaults = a.defaults.most(b.defaults),
             .scratch = @max(a.scratch, b.scratch),
             .validate = @max(a.validate, b.validate),
             .list_size = @max(a.list_size, b.list_size),
@@ -906,7 +922,8 @@ fn bound(comptime name: []const u8, comptime limit: ?u64, comptime what: []const
 /// items of the whole input, which bounds every list that has no `max_len`, and all lists together),
 /// `max_string_len`, `max_depth`, and `max_input_bytes`, which `decode` enforces. A struct with a `check` is checked on a typed
 /// copy of itself, rebuilt in the arena from the wire layout (`WireSink.check`) once the read has filled the arena for it, so the
-/// bound adds the largest such rebuild.
+/// bound adds the largest such rebuild. A field the input does not name takes a copy of its declared default, so the bound adds the
+/// exact size of each default (per item of `max_items` in a list without a `max_len`).
 ///
 /// A string that is borrowed from the input (a definite CBOR string, a JSON string without an escape)
 /// and a `Raw` item cost nothing: their span points into the input. Only what is rewritten costs.
@@ -1049,12 +1066,14 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
         text = @min(text, input);
     }
 
+    const defaults = defaultsOf(cost, limits);
+
     // A `check` rebuilds the struct it checks from the wire layout, after the read has filled the output for that subtree.
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits, 0);
     const check = comptime checkBytes(T, serde_cfg, limits, 0);
     // A validator's block is taken from the reader's memory, which is `scratch`; a resumable read has none, and takes it from the end of `output`.
     const scratch = cost.scratch + if (limits.copy) 0 else cost.validate;
-    const output = lists + text + check + (if (limits.copy) cost.validate else 0) + slack;
+    const output = lists + text + defaults + check + (if (limits.copy) cost.validate else 0) + slack;
     if (output + scratch > std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return .{ .output = @intCast(output), .scratch = @intCast(scratch) };
 }
@@ -1068,6 +1087,62 @@ fn listsOf(comptime cost: Cost, comptime limits: Limits, comptime strict: bool) 
         lists = @min(lists, per_item * budget);
     };
     return lists;
+}
+
+/// The bytes the defaults of `cost` take: per field, and, for the elements of a list without a `max_len`, per item of the budget.
+fn defaultsOf(comptime cost: Cost, comptime limits: Limits) u64 {
+    return if (cost.defaults.pool == 0) cost.defaults.fixed else cost.defaults.total(bound("max_items", limits.max_items, "the items of the input"));
+}
+
+/// The declared default of field `name` of `T`, or null when it declares none.
+fn defaultOf(comptime T: type, comptime name: []const u8) ?@FieldType(T, name) {
+    const info = @typeInfo(T).@"struct";
+    for (info.field_names, info.field_attrs) |field_name, attrs| {
+        if (std.mem.eql(u8, field_name, name)) return attrs.defaultValue(@FieldType(T, name));
+    }
+    unreachable;
+}
+
+/// What the default `value` takes where it is placed, each allocation with what its alignment can cost: by `toWireInto` with
+/// `copy`, which copies everything a span points at, or with `rebuilt` by `fromWire`, which allocates only the lists that are
+/// not lists of scalars.
+fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 {
+    @setEvalBranchQuota(1_000_000);
+    var total: u64 = 0;
+    switch (comptime reflect.kindOf(T)) {
+        .text => if (!rebuilt) {
+            total += value.len;
+        },
+        .byte_string, .raw => if (!rebuilt) {
+            total += value.bytes.len;
+        },
+        .list => if (value.len != 0) {
+            const Elem = @typeInfo(T).pointer.child;
+            if (comptime isScalarList(Elem)) {
+                if (!rebuilt) total += value.len * @sizeOf(Elem) + @alignOf(Elem) - 1;
+            } else {
+                const Item = if (rebuilt) Elem else Wire(Elem);
+                total += value.len * @sizeOf(Item) + @alignOf(Item) - 1;
+                for (value) |item| total += placedBytes(Elem, item, rebuilt);
+            }
+        },
+        .array => for (value) |item| {
+            total += placedBytes(@typeInfo(T).array.child, item, rebuilt);
+        },
+        .optional => if (value) |present| {
+            total += placedBytes(@typeInfo(T).optional.child, present, rebuilt);
+        },
+        .@"struct" => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
+            total += placedBytes(FieldType, @field(value, name), rebuilt);
+        },
+        .@"union" => switch (value) {
+            inline else => |payload| if (@TypeOf(payload) != void) {
+                total += placedBytes(@TypeOf(payload), payload, rebuilt);
+            },
+        },
+        else => {},
+    }
+    return total;
 }
 
 /// What `fromWire` allocates to rebuild one value of `T` from its wire layout (`WireSink.check` does it for a struct with a
@@ -1090,6 +1165,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
             }
             const items = bound("max_items", limits.max_items, "the items of the input");
             own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) + element.lists.fixed;
+            own.defaults.pool = element.defaults.fixed + element.defaults.pool;
             break :blk own.plus(.{ .lists = .{ .pool = element.lists.pool }, .list_size = element.list_size, .list_align = element.list_align });
         },
         .array => rebuildOwned(@typeInfo(T).array.child, .{}, cfg, limits, depth + 1).times(@typeInfo(T).array.len),
@@ -1104,6 +1180,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
                 // The `elem` bounds of the field that holds a sorted map reach the value of each entry, as they do in a read.
                 const field_bounds = if (comptime isSortedEntry(T) and std.mem.eql(u8, field.name, "value")) bounds else field.bounds;
                 total = total.plus(rebuildOwned(field.type, field_bounds, cfg, limits, depth + 1));
+                if (defaultOf(T, field.name)) |value| total.defaults.fixed += placedBytes(field.type, value, true);
             }
             break :blk total;
         },
@@ -1131,7 +1208,8 @@ fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, 
             if (comptime typed.isSortedMap(T)) break :blk checkBytes([]const T.Entry, cfg, limits, depth -| 1);
             var most: u64 = 0;
             if (comptime @hasDecl(T, "check")) {
-                most = listsOf(rebuildOwned(T, .{}, cfg, limits, depth), limits, true);
+                const cost = rebuildOwned(T, .{}, cfg, limits, depth);
+                most = listsOf(cost, limits, true) + defaultsOf(cost, limits);
             }
             for (reflect.fields(T, cfg)) |field| {
                 if (!field.extras) most = @max(most, checkBytes(field.type, cfg, limits, depth + 1));
@@ -1149,6 +1227,31 @@ fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, 
     };
 }
 
+/// Whether the default `value` holds a text or byte string that is not empty, other than a sorted map's key. Its span would be
+/// read as a stream position, and a default is not in the stream.
+fn holdsDefaultText(comptime T: type, comptime value: T) bool {
+    @setEvalBranchQuota(1_000_000);
+    switch (comptime reflect.kindOf(T)) {
+        .text => return value.len != 0,
+        .byte_string => return value.bytes.len != 0,
+        .list => if (comptime !isScalarList(@typeInfo(T).pointer.child)) {
+            for (value) |item| if (holdsDefaultText(@typeInfo(T).pointer.child, item)) return true;
+        },
+        .array => for (value) |item| {
+            if (holdsDefaultText(@typeInfo(T).array.child, item)) return true;
+        },
+        .optional => if (value) |present| return holdsDefaultText(@typeInfo(T).optional.child, present),
+        .@"struct" => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
+            if (!(@hasDecl(T, "zerde_sorted_entry") and std.mem.eql(u8, name, "key")) and holdsDefaultText(FieldType, @field(value, name))) return true;
+        },
+        .@"union" => switch (value) {
+            inline else => |payload| if (@TypeOf(payload) != void) return holdsDefaultText(@TypeOf(payload), payload),
+        },
+        else => {},
+    }
+    return false;
+}
+
 /// The compile error of `StreamResumable`: a struct that declares `check` and holds a text or byte string that stays in the stream. Its check
 /// rebuilds the struct from the output region, which has no such bytes (a span holds a stream offset), so it would read other bytes.
 /// Walks the types reachable from `T`; a `Raw` and a sorted map's key are in the output and are no fault.
@@ -1164,7 +1267,11 @@ fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: 
                 @compileError("a check cannot read text or bytes that stay in the stream (`StreamResumable`), and this one's struct holds some: " ++ @typeName(T));
             }
             for (reflect.fields(T, cfg)) |field| {
-                if (!field.extras) assertStreamChecks(field.type, cfg, limits, depth + 1);
+                if (field.extras) continue;
+                if (defaultOf(T, field.name)) |value| {
+                    if (holdsDefaultText(field.type, value)) @compileError("a default text has no place in the stream (`StreamResumable`): " ++ @typeName(T));
+                }
+                assertStreamChecks(field.type, cfg, limits, depth + 1);
             }
         },
         .@"union" => for (reflect.variants(T, cfg)) |variant| {
@@ -1255,6 +1362,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             const items = bound("max_items", limits.max_items, "the items of the input");
             own.lists.pool = listPerItem(items, @sizeOf(Wire(Elem)), @alignOf(Wire(Elem)), limits.strict) + element.lists.fixed;
             own.text.pool = element.text.fixed;
+            own.defaults.pool = element.defaults.fixed + element.defaults.pool;
             break :blk own.plus(.{
                 .lists = .{ .pool = element.lists.pool },
                 .text = .{ .pool = element.text.pool },
@@ -1282,6 +1390,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
                     break :kept adjusted;
                 };
                 total = total.plus(typedOwned(field.type, field.bounds, cfg, field_limits, depth + 1));
+                if (defaultOf(T, field.name)) |value| total.defaults.fixed += placedBytes(field.type, value, false);
             }
             break :blk total;
         },

@@ -342,10 +342,12 @@ fn levelItems(comptime Item: type, allocator: Allocator, level: *ReadLevel) Allo
 }
 
 /// Allocates the first items of a list or a sorted map of `count`.
-fn beginItems(comptime Sink: type, comptime Item: type, allocator: Allocator, level: *ReadLevel, count: usize) Allocator.Error!void {
+fn beginItems(s: anytype, comptime Item: type, allocator: Allocator, level: *ReadLevel, count: usize) Allocator.Error!void {
     // The bytes the stream still holds are not known, only what its limit allows.
-    level.cap = if (comptime @hasDecl(Sink, "fixed_regions")) count else sizing.firstItems(count, @sizeOf(Item), null, 1);
-    level.items = @ptrCast((try allocator.alloc(Item, level.cap)).ptr);
+    level.cap = if (comptime @hasDecl(@TypeOf(s), "fixed_regions")) count else sizing.firstItems(count, @sizeOf(Item), null, 1);
+    const items = try allocator.alloc(Item, level.cap);
+    s.fresh(items);
+    level.items = @ptrCast(items.ptr);
     level.count = count;
     level.phase = 1;
 }
@@ -478,7 +480,7 @@ pub fn list(
     if (level.phase == 0) {
         const len = try deserializer.beginArrayLen();
         try typed.checkLength(bounds, len);
-        try beginItems(@TypeOf(s), Item, allocator, level, len);
+        try beginItems(s, Item, allocator, level, len);
     }
     while (level.index < level.count) {
         const items = try levelItems(Item, allocator, level);
@@ -562,7 +564,7 @@ pub fn sortedMap(
     if (level.phase == 0) {
         const count = try deserializer.beginMapLen();
         try typed.checkLength(bounds, count);
-        try beginItems(@TypeOf(s), Item, allocator, level, count);
+        try beginItems(s, Item, allocator, level, count);
     }
     while (level.index < level.count) {
         const entries = try levelItems(Item, allocator, level);

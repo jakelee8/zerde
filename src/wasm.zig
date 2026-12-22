@@ -52,8 +52,10 @@ pub fn bytesFromParts(ptr: [*]const u8, len: usize) []const u8 {
     return ptr[0..len];
 }
 
-/// Reconstructs a byte slice from an exported pointer+length descriptor.
+/// Reconstructs a byte slice from an exported pointer+length descriptor. A length of 0 is the empty slice whatever the
+/// pointer, which may be 0 then.
 pub fn bytesFromDescriptor(value: Slice) []const u8 {
+    if (value.len == 0) return "";
     const ptr: [*]const u8 = @ptrFromInt(value.ptr);
     return ptr[0..value.len];
 }
@@ -92,7 +94,8 @@ pub fn serializeFormatOwnedWith(
 
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
-    try Format.serializeWith(&out.writer, value, serde_cfg, format_cfg);
+    // The writer fails only when it cannot allocate.
+    Format.serializeWith(&out.writer, value, serde_cfg, format_cfg) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
     return .{ .out = out };
 }
 
@@ -181,7 +184,7 @@ pub fn parseFormatWith(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !T {
-    return parseFormatPartsWith(Format, T, allocator, @ptrFromInt(value.ptr), value.len, serde_cfg, format_cfg);
+    return parseBytes(Format, T, allocator, bytesFromDescriptor(value), serde_cfg, format_cfg);
 }
 
 /// Parses a typed value from raw pointer+length parts with custom typed and format config.
@@ -194,11 +197,7 @@ pub fn parseFormatPartsWith(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !T {
-    if (!@hasDecl(Format, "parseSliceWith")) {
-        @compileError("format " ++ @typeName(Format) ++ " does not implement parseSliceWith()");
-    }
-
-    return Format.parseSliceWith(T, allocator, bytesFromParts(ptr, len), serde_cfg, format_cfg);
+    return parseBytes(Format, T, allocator, bytesFromParts(ptr, len), serde_cfg, format_cfg);
 }
 
 /// Parses a typed value from a wasm pointer+length descriptor and may alias borrowed strings.
@@ -220,7 +219,7 @@ pub fn parseFormatAliasedWith(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !T {
-    return parseFormatPartsAliasedWith(Format, T, allocator, @ptrFromInt(value.ptr), value.len, serde_cfg, format_cfg);
+    return parseBytesAliased(Format, T, allocator, bytesFromDescriptor(value), serde_cfg, format_cfg);
 }
 
 /// Parses from raw pointer+length parts and may alias borrowed strings with custom config.
@@ -233,11 +232,23 @@ pub fn parseFormatPartsAliasedWith(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !T {
-    if (@hasDecl(Format, "parseSliceAliasedWith")) {
-        return Format.parseSliceAliasedWith(T, allocator, bytesFromParts(ptr, len), serde_cfg, format_cfg);
+    return parseBytesAliased(Format, T, allocator, bytesFromParts(ptr, len), serde_cfg, format_cfg);
+}
+
+fn parseBytes(comptime Format: type, comptime T: type, allocator: Allocator, bytes: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !T {
+    if (!@hasDecl(Format, "parseSliceWith")) {
+        @compileError("format " ++ @typeName(Format) ++ " does not implement parseSliceWith()");
     }
 
-    return parseFormatPartsWith(Format, T, allocator, ptr, len, serde_cfg, format_cfg);
+    return Format.parseSliceWith(T, allocator, bytes, serde_cfg, format_cfg);
+}
+
+fn parseBytesAliased(comptime Format: type, comptime T: type, allocator: Allocator, bytes: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !T {
+    if (@hasDecl(Format, "parseSliceAliasedWith")) {
+        return Format.parseSliceAliasedWith(T, allocator, bytes, serde_cfg, format_cfg);
+    }
+
+    return parseBytes(Format, T, allocator, bytes, serde_cfg, format_cfg);
 }
 
 test "serializeOwned exposes pointer length descriptor" {

@@ -923,8 +923,9 @@ fn omitField(comptime T: type, comptime field_name: []const u8, comptime FieldTy
 /// The walk is destination-passing: a value is read into the `*Of(T)` the caller gives, so what a container has
 /// built so far is in the destination and not in a frame of the walk, which is what lets a resumable read
 /// (`ReadLevel`) stop in the middle of one. A sink has `Of(T)`, the type of the result for `T`, and `scalar`,
-/// `text`, `textOf`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `check` and
-/// `free`, as `TypedSink` shows.
+/// `text`, `textOf`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
+/// `free`, as `TypedSink` shows. `fresh` is called on the new destinations of a read (the root, the items of a list or a sorted
+/// map) before anything is read into them, so a layout that leaves this process can zero its padding there.
 pub const TypedSink = struct {
     pub fn Of(comptime T: type) type {
         return T;
@@ -965,8 +966,8 @@ pub const TypedSink = struct {
         return &dest.*.?;
     }
 
-    pub fn none(_: TypedSink, comptime T: type) !T {
-        return null;
+    pub fn none(_: TypedSink, comptime T: type, dest: *T) !void {
+        dest.* = null;
     }
 
     pub fn enumOf(_: TypedSink, comptime T: type, value: T) !T {
@@ -980,15 +981,18 @@ pub const TypedSink = struct {
         return &@field(dest.*, name);
     }
 
-    pub fn unionVoid(_: TypedSink, comptime T: type, comptime name: []const u8) !T {
-        return @unionInit(T, name, {});
+    pub fn unionVoid(_: TypedSink, comptime T: type, comptime name: []const u8, dest: *T) !void {
+        dest.* = @unionInit(T, name, {});
     }
 
     /// The value of a field the input did not name: a copy of its declared default, so that `free` can release it as it
     /// releases what was read. An aliased read copies it too.
-    pub fn fromDefault(_: TypedSink, comptime T: type, allocator: Allocator, value: T) !T {
-        return copyDefault(T, allocator, value);
+    pub fn fromDefault(_: TypedSink, comptime T: type, allocator: Allocator, value: T, dest: *T) !void {
+        dest.* = try copyDefault(T, allocator, value);
     }
+
+    /// Nothing reads a Zig value's padding, so a new destination is left as it is.
+    pub fn fresh(_: TypedSink, _: anytype) void {}
 
     /// A type's own `check` runs once the struct is built, for rules across fields. Its error is
     /// returned as it is; the fields already read are released.
@@ -1074,6 +1078,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
     var result: @TypeOf(sink).Of(T) = undefined;
+    sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
     return result;
 }
@@ -1232,7 +1237,7 @@ fn deserializeOptional(
     const first = level.phase == 0;
     if (first) {
         if (try readNullIfPresent(deserializer)) {
-            dest.* = try s.none(T);
+            try s.none(T, dest);
             level.* = .{};
             return;
         }
@@ -1347,7 +1352,7 @@ fn deserializeUntagged(
         inline for (info.field_names, info.field_types, 0..) |name, FieldType, i| {
             if (FieldType == void and index == i) {
                 try deserializer.readNull();
-                dest.* = try s.unionVoid(T, name);
+                try s.unionVoid(T, name, dest);
                 level.* = .{};
                 return;
             }
@@ -1497,7 +1502,7 @@ pub fn readVoidVariant(
 ) anyerror!void {
     inline for (info.field_names, info.field_types) |name, FieldType| {
         if (FieldType == void and variantIs(T, name, cfg, key)) {
-            dest.* = try s.unionVoid(T, name);
+            try s.unionVoid(T, name, dest);
             return;
         }
     }
@@ -1691,6 +1696,16 @@ pub fn growList(comptime Item: type, allocator: Allocator, items: *[]Item, index
     items.* = try allocator.realloc(items.*, @min(len, items.len *| 2));
 }
 
+/// The slot after the items of `items`, to read the next one into where it stays; the slots of a new buffer are `fresh`. The
+/// caller counts it once it holds a value.
+fn nextSlot(s: anytype, comptime Item: type, allocator: Allocator, items: *std.ArrayList(Item)) Allocator.Error!*Item {
+    if (items.items.len == items.capacity) {
+        try items.ensureUnusedCapacity(allocator, 1);
+        s.fresh(items.unusedCapacitySlice());
+    }
+    return &items.unusedCapacitySlice()[0];
+}
+
 fn deserializePointer(
     s: anytype,
     comptime T: type,
@@ -1743,6 +1758,7 @@ fn deserializePointer(
                 }
                 var items = try allocator.alloc(Out(info.child), firstItems(@TypeOf(s), Out(info.child), deserializer, len));
                 errdefer allocator.free(items);
+                s.fresh(items);
 
                 var initialized: usize = 0;
                 errdefer {
@@ -1779,10 +1795,9 @@ fn deserializePointer(
 
             while (try deserializer.nextArrayItem()) {
                 if (items.items.len >= bounds.max_len) return error.LengthOutOfBounds;
-                var item: Out(info.child) = undefined;
-                try deserializeElement(s, info.child, &item, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
-                errdefer s.free(info.child, allocator, item, borrowed_strings);
-                try items.append(allocator, item);
+                const slot = try nextSlot(s, Out(info.child), allocator, &items);
+                try deserializeElement(s, info.child, slot, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+                items.items.len += 1;
             }
             try checkLength(bounds, items.items.len);
 
@@ -2037,6 +2052,7 @@ fn deserializeSortedMap(
             // Bounds are checked before the allocation they exist to limit.
             try checkLength(bounds, count);
             try items.ensureTotalCapacityPrecise(allocator, firstItems(@TypeOf(s), Out(Entry), deserializer, count));
+            s.fresh(items.unusedCapacitySlice());
         }
     }
     var unsorted = false;
@@ -2056,10 +2072,10 @@ fn deserializeSortedMap(
             .gt => unsorted = true,
         };
         previous = key;
-        var value: Out(T.Value) = undefined;
-        try deserializeElement(s, T.Value, &value, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
-        errdefer s.free(T.Value, allocator, value, borrowed_strings);
-        try items.append(allocator, .{ .key = try s.text([]const u8, key), .value = value });
+        const slot = try nextSlot(s, Out(Entry), allocator, &items);
+        slot.key = try s.text([]const u8, key);
+        try deserializeElement(s, T.Value, &slot.value, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+        items.items.len += 1;
         owned = false;
     }
     if (unsorted) try sortEntries(s, Out(Entry), items.items);
@@ -2181,7 +2197,7 @@ fn storeExtras(
             } else if (owned) |bytes| {
                 s.someDest(field_type, &@field(result.*, field_name), true).* = try s.bytesOf(@typeInfo(field_type).optional.child, bytes);
             } else {
-                @field(result.*, field_name) = try s.none(field_type);
+                try s.none(field_type, &@field(result.*, field_name));
             }
             seen[i] = true;
         }
@@ -2269,12 +2285,12 @@ pub fn fillField(
     const field_name = info.field_names[i];
     const field_type = info.field_types[i];
     if (info.field_attrs[i].defaultValue(field_type)) |default_value| {
-        @field(result.*, field_name) = try s.fromDefault(field_type, allocator, default_value);
+        try s.fromDefault(field_type, allocator, default_value, &@field(result.*, field_name));
     } else if (@typeInfo(field_type) == .optional) {
         if (comptime !isNestedOptional(field_type) and meta.effectiveOptionalPolicy(T, field_name, cfg) == .nullable) {
             return error.MissingField;
         }
-        @field(result.*, field_name) = try s.none(field_type);
+        try s.none(field_type, &@field(result.*, field_name));
     } else {
         return error.MissingField;
     }
