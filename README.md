@@ -318,7 +318,7 @@ Both readers accept the well-formed forms of their format that a typed value can
 Numbers in the text formats other than JSON:
 
 - TOML reads the whole TOML 1.0 number grammar: `_` between digits in integers, fractions and exponents (`1_000`, `1_000.5`, `1e1_0`), `inf`, `nan` and their signed forms, and `0x`, `0o` and `0b` integers. A leading zero in a decimal integer part (`0123`, `00.5`), `1.`, `.5`, `0X1`, a sign on a prefixed integer and an underscore anywhere but between two digits are refused. An integer beyond 128 bits is `error.InvalidNumber`.
-- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`. The writer quotes a string that the reader would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`).
+- YAML reads `.inf`, `+.inf`, `-.inf` and `.nan` (with the `Inf`, `INF`, `NaN` and `NAN` spellings of the YAML 1.2 core schema) as floats. A hex integer such as `0x1E` is an integer, though its digits include `e` and `E`.
 - A float too large for its float field is `error.FloatOutOfRange` in YAML, TOML and ZON, as in JSON, CBOR and MessagePack: it is never infinity. An `inf` literal is a value. In YAML and TOML a number too large for a double is `error.FloatOutOfRange` in every read that takes it, a dynamic `Value` and an integer field included.
 - TOML, YAML and `zerde.Value` write a float with a point or an exponent (`2.0`, `1e+39`; `-0.0`), so that it reads back as a float where the format has a separate integer. Infinity and NaN are `inf`, `-inf`, `nan` in TOML and `.inf`, `-.inf`, `.nan` in YAML.
 - ZON decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.
@@ -339,6 +339,11 @@ YAML, one document:
 - `null`, `Null`, `NULL`, `~` and nothing are null. `true`, `True`, `TRUE`, `false`, `False` and `FALSE` are booleans. `y`, `yes`, `on`, `n`, `no` and `off`, in any case and without quotes, are text that a `bool` field also reads, as go-yaml v3 does.
 - anchors, aliases, tags, block scalars (`|`, `>`), flow mappings, complex keys (`? `), directives, a second document and a node that starts with `%`, `@` or a backtick are `error.UnsupportedYamlFeature`, as is a pair inside a flow sequence (`[a: 1]`).
 - anything after a value but a comment is `error.UnexpectedToken`, as are a plain scalar that holds `: ` and one that starts with `,`, `]`, `}` or `- `. A line that no mapping or sequence takes, which includes the second line of a scalar over two lines, is `error.InvalidYamlIndentation`, as is a tab in the indentation. A control character other than a tab, DEL included, is `error.InvalidYamlCharacter`.
+
+What the writers put out reads back equal:
+
+- the YAML writer quotes a string or key that would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`), that starts with an indicator or a space, or that is a bool word, which YAML 1.1 parsers take for a bool. It escapes control characters, U+2028, U+2029 and U+FEFF. It writes a struct without written fields as `{}` (nothing at the root), and indents by `indent_width`, at least 2.
+- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. A list of lists of structs does not compile.
 
 ### Bounds and `check`
 

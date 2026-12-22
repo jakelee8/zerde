@@ -12072,6 +12072,9 @@ test "YAML refuses what its subset does not have" {
         .{ error.DuplicateField, "\"a\\n\": 1\n\"a\\n\": 2\n" },
         .{ error.InvalidYamlCharacter, "a: \x00\n" },
         .{ error.InvalidYamlCharacter, "a: \x7f\n" },
+        // Far enough into the input for the vector scan, and at every offset of it.
+        .{ error.InvalidYamlCharacter, "a: " ++ @as([200]u8, @splat('x')) ++ "\x7f" ++ @as([200]u8, @splat('x')) ++ "\n" },
+        .{ error.InvalidYamlCharacter, "a: " ++ @as([300]u8, @splat('x')) ++ "\x00" },
         .{ error.InvalidYamlCharacter, "# \x0c\n" },
         .{ error.InvalidUtf8, "a: \xff\n" },
         .{ error.InvalidUtf8, "# \xc0\xaf\n" },
@@ -12240,4 +12243,138 @@ test "TOML and YAML documents are freed after a failed allocation" {
     const yaml = "\"a\\n\": \"b\\t\"\nc:\n  d: [[\"e\\n\"], [1]]\n  f:\n  - g: 'h''i'\n    j: {}\n  - - 1\nk0: 0\nk1: 1\nk2: 2\nk3: 3\nk4: 4\nk5: 5\nk6: 6\nk7: 7\nk8: 8\nk9: 9\nka: 1\nkb: 2\nkc: 3\nkd: 4\nke: 5\n";
     try std.testing.checkAllAllocationFailures(allocator, DocumentEverywhere(zerde.toml).parse, .{@as([]const u8, toml)});
     try std.testing.checkAllAllocationFailures(allocator, DocumentEverywhere(zerde.yaml).parse, .{@as([]const u8, yaml)});
+}
+
+/// What `value` reads back as from the text that `Format` writes for it.
+fn expectWritesBack(comptime Format: type, comptime T: type, value: T, comptime format_cfg: anytype) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(Format, &out.writer, value, .{}, format_cfg);
+    const back = zerde.parseSlice(Format, T, allocator, out.written()) catch |err| {
+        std.debug.print("{s} for: {f}\n", .{ @errorName(err), std.zig.fmtString(out.written()) });
+        return err;
+    };
+    defer zerde.free(allocator, back);
+    try std.testing.expectEqualDeep(value, back);
+}
+
+test "YAML writes nested mappings and sequences in columns it reads back" {
+    const Inner = struct { x: u8, z: ?u8 = null };
+    const Empty = struct {};
+    const Item = struct { inner: Inner, y: u8 };
+    const Doc = struct {
+        items: []const Item,
+        optional: []const struct { inner: ?Inner, after: ?Inner },
+        nested: []const []const Item,
+        empty: Empty,
+        empties: []const Empty,
+        holder: []const struct { e: Empty, f: ?Empty, l: []const u8 },
+        deep: struct { a: struct { b: []const []const []const u8 } },
+        lists: []const []const []const Inner,
+        bytes: []const zerde.ByteString,
+        one: zerde.ByteString,
+    };
+    const item: Item = .{ .inner = .{ .x = 1 }, .y = 2 };
+    const value: Doc = .{
+        .items = &.{ item, .{ .inner = .{ .x = 3, .z = 4 }, .y = 5 } },
+        .optional = &.{ .{ .inner = .{ .x = 1 }, .after = null }, .{ .inner = null, .after = .{ .x = 2 } } },
+        .nested = &.{ &.{ item, item }, &.{}, &.{item} },
+        .empty = .{},
+        .empties = &.{ .{}, .{} },
+        .holder = &.{.{ .e = .{}, .f = .{}, .l = "v" }},
+        .deep = .{ .a = .{ .b = &.{ &.{ "a", "b" }, &.{} } } },
+        .lists = &.{&.{&.{.{ .x = 7 }}}},
+        .bytes = &.{ .{ .bytes = "ab" }, .{ .bytes = "" } },
+        .one = .{ .bytes = "c d" },
+    };
+    inline for (.{ 0, 1, 2, 4, 40 }) |width| {
+        try expectWritesBack(zerde.yaml, Doc, value, .{ .indent_width = width });
+        try expectWritesBack(zerde.yaml, []const Item, value.items, .{ .indent_width = width });
+        try expectWritesBack(zerde.yaml, []const ?Item, &.{ item, null }, .{ .indent_width = width });
+        try expectWritesBack(zerde.yaml, []const []const u8, &.{ "a", "", "- b" }, .{ .indent_width = width });
+    }
+    try expectWritesBack(zerde.yaml, Empty, .{}, .{});
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const Columns = struct { l: []const Item, e: Empty, y: []const u8 };
+    try zerde.serializeWith(zerde.yaml, &out.writer, Columns{ .l = &.{item}, .e = .{}, .y = "no" }, .{}, .{ .indent_width = 4 });
+    try std.testing.expectEqualStrings(
+        \\l:
+        \\    -   inner:
+        \\            x: 1
+        \\            z: null
+        \\        "y": 2
+        \\e: {}
+        \\"y": "no"
+    , out.written());
+}
+
+test "TOML writes an optional list of structs and bytes as it reads them" {
+    const Row = struct { x: u8 };
+    const Doc = struct {
+        t: ?[]const Row,
+        u: ?*const []const Row,
+        nested: struct { t: ?[2]Row },
+        bytes: []const zerde.ByteString,
+        one: zerde.ByteString,
+        maybe: ?zerde.ByteString,
+    };
+    const rows: []const Row = &.{.{ .x = 1 }};
+    try expectWritesBack(zerde.toml, Doc, .{
+        .t = rows,
+        .u = &rows,
+        .nested = .{ .t = .{ .{ .x = 2 }, .{ .x = 3 } } },
+        .bytes = &.{ .{ .bytes = "ab" }, .{ .bytes = "\x7f" } },
+        .one = .{ .bytes = "c" },
+        .maybe = .{ .bytes = "d" },
+    }, .{});
+}
+
+test "a YAML string that reads as something else is written quoted" {
+    for ([_][]const u8{ "\u{FEFF}abc", "...", "... abc", "...abc", "--- abc", " lead", " 1", " true", "''", "\"x\"", "!x", "&x", "*x", "|", ">", "%x", "@x", "`x", "=", "<<", "yes", "N", "off", "Null", "a\u{85}b", "a\u{9f}", "\u{2028}", "\u{2029}", "\x00\x01\x08\x7f" }) |text| {
+        const Doc = struct { v: []const u8 };
+        try expectWritesBack(zerde.yaml, Doc, .{ .v = text }, .{});
+        try expectWritesBack(zerde.yaml, []const u8, text, .{});
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(zerde.yaml, &out.writer, text);
+        // `...abc` is plain text to every parser; the others only mean themselves quoted.
+        if (!std.mem.eql(u8, text, "...abc")) try std.testing.expectEqual('"', out.written()[0]);
+    }
+}
+
+/// Pieces of text that a writer must quote or escape, or that a reader could take for something else.
+const hostile_fragments = [_][]const u8{
+    "",     " ",    "  ",  "\t", "\n", "\r",  "\"",   "'",   "''", "\\",   "- ",   "-",    "? ",     ": ",       ":",        " #",     "#",
+    "&",    "*",    "!",   "|",  ">",  "%",   "@",    "`",   "=",  "{",    "}",    "[",    "]",      ",",        "...",      "---",    "~",
+    "null", "true", "yes", "on", "1",  "0x1", ".inf", "1e5", "a",  "\x00", "\x1b", "\x7f", "\u{85}", "\u{2028}", "\u{feff}", "\u{e9}",
+};
+
+test "hostile strings round-trip as TOML and YAML values and keys" {
+    for (hostile_fragments) |first| {
+        for (hostile_fragments) |second| {
+            const text = try std.mem.concat(allocator, u8, &.{ first, second });
+            defer allocator.free(text);
+            const Doc = struct { v: []const u8, l: []const []const u8 };
+            const doc: Doc = .{ .v = text, .l = &.{ text, text } };
+            try expectWritesBack(zerde.toml, Doc, doc, .{});
+            try expectWritesBack(zerde.yaml, Doc, doc, .{});
+            try expectWritesBack(zerde.yaml, []const u8, text, .{});
+
+            inline for (.{ zerde.toml, zerde.yaml }) |Format| {
+                var out: std.Io.Writer.Allocating = .init(allocator);
+                defer out.deinit();
+                try Format.writeKey(&out.writer, text);
+                try out.writer.writeAll(if (Format == zerde.toml) " = 1\n" else ": 1\n");
+                var value = zerde.value.parseSlice(Format, allocator, out.written()) catch |err| {
+                    std.debug.print("{s} for key: {f}\n", .{ @errorName(err), std.zig.fmtString(out.written()) });
+                    return err;
+                };
+                defer value.deinit(allocator);
+                try std.testing.expectEqual(@as(usize, 1), value.object.len);
+                try std.testing.expectEqualStrings(text, value.object[0].key.bytes);
+            }
+        }
+    }
 }

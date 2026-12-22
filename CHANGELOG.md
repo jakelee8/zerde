@@ -41,6 +41,8 @@
 - YAML `yes`, `no`, `on`, `off`, `y` and `n` without quotes are text, which a `bool` field also reads. Booleans are `true` and `false`, capitalized or in capitals too; other spellings such as `tRue` are text. `Null` and `NULL` are null. A plain `# ...` after a value is a comment.
 - TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML 1.0 counts it, through headers and dotted keys (`error.DuplicateField`).
 - TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers also in a document that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
+- The YAML writer quotes more strings and keys (a leading space or indicator, a bool word such as `y` or `no`, `<<`, a text that starts with `...` and a space) and escapes every control character (`\xNN`, `\uNNNN` for C1, U+2028, U+2029, U+FEFF). `indent_width` is at least 2, a sequence item pads its `-` to the width, and a struct that writes no field is `{}`.
+- A TOML write of a list of lists of structs is a compile error. It wrote a document that did not read back.
 
 ### Added
 
@@ -164,6 +166,8 @@
 - A short invalid TOML document (`a = [["b"]`) and a YAML mapping that repeats an escaped key freed memory twice, and both readers leaked on other failures. The document of a read has one owner for its memory.
 - Deeply nested TOML and YAML input overflowed the stack, and a document of many keys took quadratic time.
 - The YAML reader dropped every line after an indentless sequence, and read a comment, a tab after `:` or a byte order mark as part of a value or a key. A TOML tab inside a string was refused.
+- The YAML writer misaligned the fields of a sequence item whose first field is a struct, wrote a struct without fields as null, wrote strings with control characters or a leading indicator that did not read back, put a `ByteString` value on the line below its key, and refused a root list of strings (`error.InvalidYamlState`).
+- The TOML writer wrote DEL raw, wrote an optional list of structs and a `ByteString` as tables that did not read back, and did not escape an enum name.
 
 ## 0.1.0
 

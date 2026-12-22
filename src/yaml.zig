@@ -29,17 +29,19 @@ pub const parseSliceAliased = read_impl.parseSliceAliased;
 pub const parseSliceAliasedWith = read_impl.parseSliceAliasedWith;
 
 const ObjectFrame = struct {
+    /// The column of the keys.
     indent: usize,
-    sequence_item_indent: ?usize = null,
+    /// What stands before the first key: nothing for the root, `key:` for a field's value, or the `-` of the sequence item at
+    /// this column.
+    opening: union(enum) { root, field, item: usize },
     first_field_written: bool = false,
 };
 
 const ArrayFrame = struct {
+    /// The column of the items.
     indent: usize,
-};
-
-const PendingField = struct {
-    line_indent: usize,
+    /// Whether `key:` or `-` stands before the first item, which then starts a line.
+    newline_first: bool,
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) YamlSerializer(@TypeOf(cfg)) {
@@ -54,8 +56,9 @@ pub fn YamlSerializer(comptime Config: type) type {
         object_len: usize = 0,
         array_stack: [128]ArrayFrame = undefined,
         array_len: usize = 0,
-        pending_field: ?PendingField = null,
-        pending_array_item: ?usize = null,
+        /// What the next value follows: nothing, the `key:` just written, or the sequence item at this column. A scalar goes
+        /// on the same line, and a block of a mapping or sequence on the lines below.
+        pending: union(enum) { none, field, item: usize } = .none,
 
         const Self = @This();
 
@@ -108,25 +111,13 @@ pub fn YamlSerializer(comptime Config: type) type {
 
         pub fn beginStruct(self: *Self, comptime T: type) !void {
             _ = T;
-
-            if (self.pending_array_item) |item_indent| {
-                self.pending_array_item = null;
-                try self.pushObject(.{
-                    .indent = item_indent + effectiveIndentWidth(self.cfg),
-                    .sequence_item_indent = item_indent,
-                });
-                return;
-            }
-
-            if (self.pending_field) |field| {
-                self.pending_field = null;
-                try self.pushObject(.{
-                    .indent = field.line_indent + effectiveIndentWidth(self.cfg),
-                });
-                return;
-            }
-
-            try self.pushObject(.{ .indent = 0 });
+            const frame: ObjectFrame = switch (self.pending) {
+                .none => .{ .indent = 0, .opening = .root },
+                .field => .{ .indent = self.currentObjectFrame().indent + effectiveIndentWidth(self.cfg), .opening = .field },
+                .item => |indent| .{ .indent = indent + effectiveIndentWidth(self.cfg), .opening = .{ .item = indent } },
+            };
+            self.pending = .none;
+            try self.pushObject(frame);
         }
 
         pub fn structPassCount(comptime T: type) usize {
@@ -141,63 +132,22 @@ pub fn YamlSerializer(comptime Config: type) type {
             return true;
         }
 
-        pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
-            const frame = self.currentObjectFrame();
-            if (frame.first_field_written) try self.writer.writeByte('\n');
-            const line_indent = if (frame.sequence_item_indent != null and !frame.first_field_written)
-                frame.sequence_item_indent.?
-            else
-                frame.indent;
-
-            if (frame.sequence_item_indent != null and !frame.first_field_written) {
-                try self.writeIndent(line_indent);
-                try self.writer.writeAll("- ");
-            } else {
-                try self.writeIndent(line_indent);
-            }
-            frame.first_field_written = true;
-
-            try self.writeKey(name);
-            try self.writer.writeByte(':');
-
-            if (isCompoundType(FieldType)) {
-                try self.writer.writeByte('\n');
-                self.pending_field = .{ .line_indent = line_indent };
-            } else {
-                try self.writer.writeByte(' ');
-            }
-
-            return true;
-        }
-
         pub fn beginStructFieldValue(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type, value: FieldType) !bool {
             _ = Parent;
+            _ = value;
 
             const frame = self.currentObjectFrame();
-            if (frame.first_field_written) try self.writer.writeByte('\n');
-            const line_indent = if (frame.sequence_item_indent != null and !frame.first_field_written)
-                frame.sequence_item_indent.?
-            else
-                frame.indent;
-
-            if (frame.sequence_item_indent != null and !frame.first_field_written) {
-                try self.writeIndent(line_indent);
-                try self.writer.writeAll("- ");
+            if (!frame.first_field_written and frame.opening == .item) {
+                try self.writeItemMarker(frame.opening.item);
             } else {
-                try self.writeIndent(line_indent);
+                if (frame.first_field_written or frame.opening == .field) try self.writer.writeByte('\n');
+                try self.writeIndent(frame.indent);
             }
             frame.first_field_written = true;
 
-            try self.writeKey(name);
+            try writeKey(self.writer, name);
             try self.writer.writeByte(':');
-
-            if (isCompoundValue(FieldType, value)) {
-                try self.writer.writeByte('\n');
-                self.pending_field = .{ .line_indent = line_indent };
-            } else {
-                try self.writer.writeByte(' ');
-            }
+            self.pending = .field;
 
             return true;
         }
@@ -211,34 +161,38 @@ pub fn YamlSerializer(comptime Config: type) type {
 
         pub fn endStruct(self: *Self, comptime T: type) !void {
             _ = T;
-            _ = self.popObject();
+            const frame = self.popObject();
+            if (frame.first_field_written) return;
+            // A mapping without entries is `{}`, and at the root it is the empty document.
+            switch (frame.opening) {
+                .root => return,
+                .field => try self.writer.writeByte(' '),
+                .item => |indent| try self.writeItemMarker(indent),
+            }
+            try self.writer.writeAll("{}");
         }
 
         pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
+            _ = Child;
             _ = len;
-
-            if (self.pending_array_item) |item_indent| {
-                try self.writeIndent(item_indent);
-                try self.writer.writeAll("-\n");
-                self.pending_array_item = null;
-                try self.pushArray(.{ .indent = item_indent + effectiveIndentWidth(self.cfg) });
-                return;
-            }
-
-            if (self.pending_field) |field| {
-                self.pending_field = null;
-                try self.pushArray(.{ .indent = field.line_indent + effectiveIndentWidth(self.cfg) });
-                return;
-            }
-
-            if (!isCompoundType(Child)) return error.InvalidYamlState;
-            try self.pushArray(.{ .indent = 0 });
+            const frame: ArrayFrame = switch (self.pending) {
+                .none => .{ .indent = 0, .newline_first = false },
+                .field => .{ .indent = self.currentObjectFrame().indent + effectiveIndentWidth(self.cfg), .newline_first = true },
+                .item => |indent| blk: {
+                    try self.writeIndent(indent);
+                    try self.writer.writeByte('-');
+                    break :blk .{ .indent = indent + effectiveIndentWidth(self.cfg), .newline_first = true };
+                },
+            };
+            self.pending = .none;
+            try self.pushArray(frame);
         }
 
         pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
             _ = Child;
-            if (index != 0) try self.writer.writeByte('\n');
-            self.pending_array_item = self.currentArrayFrame().indent;
+            const frame = self.currentArrayFrame();
+            if (index != 0 or frame.newline_first) try self.writer.writeByte('\n');
+            self.pending = .{ .item = frame.indent };
         }
 
         pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
@@ -254,11 +208,19 @@ pub fn YamlSerializer(comptime Config: type) type {
         }
 
         fn prepareValuePrefix(self: *Self) !void {
-            if (self.pending_array_item) |item_indent| {
-                try self.writeIndent(item_indent);
-                try self.writer.writeAll("- ");
-                self.pending_array_item = null;
+            switch (self.pending) {
+                .none => return,
+                .field => try self.writer.writeByte(' '),
+                .item => |indent| try self.writeItemMarker(indent),
             }
+            self.pending = .none;
+        }
+
+        /// The `-` of a sequence item at column `indent`, padded to the column of a mapping that starts on its line.
+        fn writeItemMarker(self: *Self, indent: usize) !void {
+            try self.writeIndent(indent);
+            try self.writer.writeByte('-');
+            try self.writeIndent(effectiveIndentWidth(self.cfg) - 1);
         }
 
         fn writeInlineValue(self: *Self, comptime T: type, value: T) !void {
@@ -318,43 +280,12 @@ pub fn YamlSerializer(comptime Config: type) type {
             try self.writer.writeAll(" ]");
         }
 
-        fn writeKey(self: *Self, key: []const u8) !void {
-            if (isPlainKey(key)) {
-                try self.writer.writeAll(key);
-            } else {
-                try self.writeQuotedString(key);
-            }
-        }
-
         fn writeScalarString(self: *Self, value: []const u8) !void {
             if (isPlainScalarString(value)) {
                 try self.writer.writeAll(value);
             } else {
-                try self.writeQuotedString(value);
+                try writeQuotedString(self.writer, value);
             }
-        }
-
-        fn writeQuotedString(self: *Self, value: []const u8) !void {
-            try self.writer.writeByte('"');
-            var start: usize = 0;
-            for (value, 0..) |char, i| {
-                const escaped = switch (char) {
-                    '\\' => "\\\\",
-                    '"' => "\\\"",
-                    '\n' => "\\n",
-                    '\r' => "\\r",
-                    '\t' => "\\t",
-                    else => null,
-                };
-
-                if (escaped) |replacement| {
-                    if (i > start) try self.writer.writeAll(value[start..i]);
-                    try self.writer.writeAll(replacement);
-                    start = i + 1;
-                }
-            }
-            if (start < value.len) try self.writer.writeAll(value[start..]);
-            try self.writer.writeByte('"');
         }
 
         fn writeIndent(self: *Self, indent: usize) !void {
@@ -400,37 +331,15 @@ pub fn YamlSerializer(comptime Config: type) type {
 
 const spaces = "                                ";
 
+/// The columns of one level. A mapping that starts on the line of a sequence item needs two for `- `.
 fn effectiveIndentWidth(comptime cfg: anytype) usize {
-    return if (@hasField(@TypeOf(cfg), "indent_width")) @field(cfg, "indent_width") else 2;
-}
-
-fn isCompoundValue(comptime T: type, value: T) bool {
-    return switch (@typeInfo(T)) {
-        .optional => if (value) |child|
-            isCompoundValue(@TypeOf(child), child)
-        else
-            false,
-        else => isCompoundType(T) and !isEmptySequence(T, value),
-    };
+    return @max(2, if (@hasField(@TypeOf(cfg), "indent_width")) @field(cfg, "indent_width") else 2);
 }
 
 fn isEmptySequence(comptime T: type, value: T) bool {
     return switch (@typeInfo(T)) {
         .array => |info| info.child != u8 and value.len == 0,
         .pointer => |info| info.size == .slice and info.child != u8 and value.len == 0,
-        else => false,
-    };
-}
-
-fn isCompoundType(comptime T: type) bool {
-    return switch (@typeInfo(T)) {
-        .@"struct" => |info| !info.is_tuple and info.layout != .@"packed",
-        .array => |info| info.child != u8 and !isInlineSequenceType(T),
-        .pointer => |info| switch (info.size) {
-            .one => isCompoundType(info.child),
-            .slice => info.child != u8 and !isInlineSequenceType(T),
-            else => false,
-        },
         else => false,
     };
 }
@@ -471,34 +380,100 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     try writer.writeAll(json_format.floatTextPointed(&buffer, value));
 }
 
+/// Writes a mapping key: plain when it is a word that reads as a string, else double-quoted.
+pub fn writeKey(writer: *std.Io.Writer, key: []const u8) !void {
+    if (isPlainKey(key)) {
+        try writer.writeAll(key);
+    } else {
+        try writeQuotedString(writer, key);
+    }
+}
+
+/// Writes `value` as a double-quoted scalar.
+pub fn writeQuotedString(writer: *std.Io.Writer, value: []const u8) !void {
+    try writer.writeByte('"');
+    var start: usize = 0;
+    var index: usize = 0;
+    while (index < value.len) {
+        const escape = escapeAt(value, index) orelse {
+            index += 1;
+            continue;
+        };
+        try writer.writeAll(value[start..index]);
+        switch (escape.codepoint) {
+            '\\' => try writer.writeAll("\\\\"),
+            '"' => try writer.writeAll("\\\""),
+            '\n' => try writer.writeAll("\\n"),
+            '\r' => try writer.writeAll("\\r"),
+            '\t' => try writer.writeAll("\\t"),
+            0...8, 11, 12, 14...31, 127 => try writer.print("\\x{x:0>2}", .{escape.codepoint}),
+            else => try writer.print("\\u{x:0>4}", .{escape.codepoint}),
+        }
+        index += escape.len;
+        start = index;
+    }
+    try writer.writeAll(value[start..]);
+    try writer.writeByte('"');
+}
+
+/// A character that a scalar holds only as an escape: its code point, and the bytes of it.
+const Escape = struct {
+    codepoint: u21,
+    len: usize = 1,
+};
+
+/// What of the UTF-8 text `value` at `index` is escaped: the quote and the backslash, the control characters (C1 included),
+/// and the line and paragraph separators and the byte order mark, which a YAML parser may take as more than text.
+fn escapeAt(value: []const u8, index: usize) ?Escape {
+    const rest = value[index..];
+    return switch (rest[0]) {
+        '"', '\\', 0...31, 127 => .{ .codepoint = rest[0] },
+        0xc2 => if (rest.len > 1 and rest[1] >= 0x80 and rest[1] <= 0x9f) .{ .codepoint = rest[1], .len = 2 } else null,
+        0xe2 => if (std.mem.startsWith(u8, rest, "\u{2028}"))
+            .{ .codepoint = 0x2028, .len = 3 }
+        else if (std.mem.startsWith(u8, rest, "\u{2029}"))
+            .{ .codepoint = 0x2029, .len = 3 }
+        else
+            null,
+        0xef => if (std.mem.startsWith(u8, rest, "\u{feff}")) .{ .codepoint = 0xfeff, .len = 3 } else null,
+        else => null,
+    };
+}
+
+/// A key is plain when it is a word of ASCII letters, digits, `_` and `-` that no parser takes for another type.
 fn isPlainKey(key: []const u8) bool {
     if (key.len == 0) return false;
     for (key) |char| {
         if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) return false;
     }
-    return true;
+    return read_impl.classifyScalar(key) == .string;
 }
 
 fn isPlainScalarString(value: []const u8) bool {
     if (value.len == 0) return false;
     // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`: null, a
-    // bool (`true`, `yes`, `on`, `y` and their opposites in any case), an integer, and a float, `.inf` and `.nan` included.
+    // bool, an integer and a float, `.inf` and `.nan` included. A bool word is a string to it, but a YAML 1.1 parser takes it
+    // for a bool.
     if (read_impl.classifyScalar(value) != .string) return false;
 
     if (std.fmt.parseFloat(f64, value)) |_| {
         return false;
     } else |_| {}
 
-    if (value[0] == '-' or value[0] == '?' or value[0] == ':' or value[0] == '#' or value[0] == '[' or value[0] == ']') {
-        return false;
+    // An indicator, a space, or `...`, which ends a document.
+    switch (value[0]) {
+        ' ', '-', '?', ':', '#', '[', ']', '\'', '"', '!', '&', '*', '|', '>', '%', '@', '=', '`' => return false,
+        else => {},
     }
+    if (std.mem.startsWith(u8, value, "...") and (value.len == 3 or value[3] == ' ')) return false;
     if (value[value.len - 1] == ' ') return false;
+    // The merge key of YAML 1.1.
+    if (std.mem.eql(u8, value, "<<")) return false;
 
-    for (value) |char| {
+    for (value, 0..) |char, index| {
         switch (char) {
-            '\n', '\r', '\t', '"', '\\', ',', '[', ']', '{', '}', '#' => return false,
-            ':' => return false,
-            else => {},
+            ',', '[', ']', '{', '}', '#', ':' => return false,
+            else => if (escapeAt(value, index) != null) return false,
         }
     }
 
