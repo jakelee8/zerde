@@ -233,4 +233,17 @@ A misspelled option, or one that does nothing where it stands, is a compile erro
 
 ## Performance
 
-The history of each format, with its scenarios and rules of comparison, is in [`bench/`](bench).
+How many times faster than another Zig library, on the mixed nested documents of this repository (about 4 KB, 1 MB and 100 MB as JSON). Below 1.0, `zerde` is the slower one.
+
+| Format | Compared with | Read | Write | Source |
+| --- | --- | ---: | ---: | --- |
+| JSON | `std.json` | 1.8 | 1.6 to 1.8 | [JSON.md](bench/JSON.md) |
+| CBOR | `zbor` | 5.7 to 5.9 | 1.9 to 2.1 | [CBOR.md](bench/CBOR.md) |
+| MessagePack | `msgpack.zig` | 0.9 to 1.1 | 1.1 to 1.2 | [MSGPACK.md](bench/MSGPACK.md) |
+| Binary | `bufzilla` | 4.3 to 4.8 | 2.6 to 3.1 | [BIN.md](bench/BIN.md) |
+| TOML | `zig-toml` | 1.9 to 3.6 | 0.9 to 2.5 | [TOML.md](bench/TOML.md) |
+| ZON | `std.zon` | 1.0 to 1.1 | 1.0 | [ZON.md](bench/ZON.md) |
+| YAML | `zig-yaml` | 1.8 to 2.2 | 4.9 to 7.8 | [YAML.md](bench/YAML.md) |
+| BSON | `zig-bson` | 10.3 to 17.5 | 7.4 to 8.8 | [BSON.md](bench/BSON.md) |
+
+Measured on 2026-12-22 at `3e20163` on an AMD Ryzen 9 9900X (Linux under WSL2) with Zig 0.17.1. The rules of the comparison are in [bench/README.md](bench/README.md).

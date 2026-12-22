@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: a new reader for a stated subset, which checks UTF-8 and control characters and refuses what it does not take, and a writer whose sequence items line up with their siblings. A parse takes up to 12% longer. A write takes 5% to 13% less, because a field's key is settled at compile time.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench yaml`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `zig-yaml` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 10,200 | 10,250 | 1.00 |
+| small | parse zig-yaml | 18,650 | 18,330 | 0.98 |
+| small | write zerde | 4,231 | 3,670 | 0.87 |
+| small | write zig-yaml | 28,720 | 28,471 | 0.99 |
+| small | roundtrip zerde | 14,720 | 14,611 | 0.99 |
+| small | roundtrip zig-yaml | 48,241 | 47,471 | 0.98 |
+| medium | parse zerde | 3,094,965 | 3,360,291 | 1.09 |
+| medium | parse zig-yaml | 7,398,091 | 7,349,148 | 0.99 |
+| medium | write zerde | 1,024,515 | 969,904 | 0.95 |
+| medium | write zig-yaml | 4,674,232 | 4,706,955 | 1.01 |
+| medium | roundtrip zerde | 4,139,480 | 4,437,448 | 1.07 |
+| medium | roundtrip zig-yaml | 12,998,841 | 12,818,102 | 0.99 |
+| large | parse zerde | 392,628,084 | 438,150,228 | 1.12 |
+| large | parse zig-yaml | 895,301,607 | 881,546,523 | 0.98 |
+| large | write zerde | 102,696,978 | 96,800,922 | 0.94 |
+| large | write zig-yaml | 528,349,118 | 527,794,925 | 1.00 |
+| large | roundtrip zerde | 487,129,013 | 531,421,700 | 1.09 |
+| large | roundtrip zig-yaml | 1,457,308,152 | 1,441,157,047 | 0.99 |
+
 ## 2026-12-14 - e3e5f9b
 
 Environment of this entry: Linux 6.18 (WSL2), x86_64, Zig 0.17.1, `taskset -c 9 zig build bench-yaml -Doptimize=ReleaseFast`, built from this tree and from `95c8c96` and run one after the other on the same idle core. The earlier entries are from another machine, so only the two columns of this entry compare.

@@ -28,6 +28,33 @@ Current scenarios:
 
 This run uses a signed-integer and string-signature payload because that is the shared typed subset both libraries support cleanly.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: text is checked as UTF-8 on read and write, and a member of any type of the specification is skipped. The rows are within noise, apart from the small parse (4%).
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench bson`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `zig-bson` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 1,980 | 2,060 | 1.04 |
+| small | parse zig-bson | 21,241 | 21,250 | 1.00 |
+| small | write zerde | 9,420 | 9,470 | 1.01 |
+| small | write zig-bson | 70,541 | 70,382 | 1.00 |
+| small | roundtrip zerde | 11,600 | 11,600 | 1.00 |
+| small | roundtrip zig-bson | 92,152 | 91,922 | 1.00 |
+| medium | parse zerde | 657,086 | 658,966 | 1.00 |
+| medium | parse zig-bson | 8,488,367 | 8,338,113 | 0.98 |
+| medium | write zerde | 1,351,603 | 1,358,022 | 1.00 |
+| medium | write zig-bson | 11,929,150 | 11,975,330 | 1.00 |
+| medium | roundtrip zerde | 2,034,540 | 2,034,920 | 1.00 |
+| medium | roundtrip zig-bson | 23,815,998 | 23,952,423 | 1.01 |
+| large | parse zerde | 66,975,850 | 66,303,245 | 0.99 |
+| large | parse zig-bson | 1,159,741,015 | 1,160,192,112 | 1.00 |
+| large | write zerde | 139,426,713 | 141,730,026 | 1.02 |
+| large | write zig-bson | 1,232,887,170 | 1,228,829,788 | 1.00 |
+| large | roundtrip zerde | 208,070,739 | 207,283,803 | 1.00 |
+| large | roundtrip zig-bson | 2,361,524,858 | 2,372,306,103 | 1.00 |
+
 ## 2026-11-25 - 52757c8
 
 The whole branch against its base, on the default path (no new option set).

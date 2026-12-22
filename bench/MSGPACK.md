@@ -28,6 +28,33 @@ Current scenarios:
 
 This run uses the baseline library's MessagePack output as the shared parse input so both libraries consume the same enum representation.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: text is checked as UTF-8 on read and write, a list grows with the input, and a count above the bytes left is refused. Reads kept their time. A write takes 4% to 10% longer, which is the UTF-8 check; `trusted_text` skips it.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench msgpack`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `msgpack.zig` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 2,010 | 2,020 | 1.00 |
+| small | parse msgpack.zig | 2,180 | 2,130 | 0.98 |
+| small | write zerde | 700 | 730 | 1.04 |
+| small | write msgpack.zig | 840 | 850 | 1.01 |
+| small | roundtrip zerde | 2,790 | 2,860 | 1.03 |
+| small | roundtrip msgpack.zig | 3,120 | 3,040 | 0.97 |
+| medium | parse zerde | 672,197 | 670,626 | 1.00 |
+| medium | parse msgpack.zig | 655,645 | 600,844 | 0.92 |
+| medium | write zerde | 220,345 | 242,196 | 1.10 |
+| medium | write msgpack.zig | 265,526 | 271,466 | 1.02 |
+| medium | roundtrip zerde | 896,182 | 915,222 | 1.02 |
+| medium | roundtrip msgpack.zig | 921,562 | 876,692 | 0.95 |
+| large | parse zerde | 67,420,143 | 67,322,796 | 1.00 |
+| large | parse msgpack.zig | 66,111,213 | 60,166,762 | 0.91 |
+| large | write zerde | 23,307,948 | 24,557,237 | 1.05 |
+| large | write msgpack.zig | 27,321,232 | 27,701,361 | 1.01 |
+| large | roundtrip zerde | 90,873,668 | 91,987,046 | 1.01 |
+| large | roundtrip msgpack.zig | 93,583,155 | 88,010,303 | 0.94 |
+
 ## 2026-11-25 - 52757c8
 
 The whole branch against its base, on the default path (no new option set).

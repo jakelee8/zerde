@@ -28,6 +28,36 @@ Current scenarios:
 
 The current large case produces a canonical CBOR document of about `76.22 MiB`, with write outputs of about `76.22 MiB` for `zerde` and `75.28 MiB` for `zbor`.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: a list grows with the input instead of being allocated from its head, a typed write counts the open containers, and the UTF-8 check of text up to 32 bytes reads words instead of bytes (`bulk.validUtf8`). The last one makes reads about 7% faster.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench cbor`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `zbor` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 2,460 | 2,260 | 0.92 |
+| small | parse zerde diag | 2,540 | 2,430 | 0.96 |
+| small | parse zbor | 12,940 | 12,890 | 1.00 |
+| small | write zerde | 930 | 880 | 0.95 |
+| small | write zbor | 1,750 | 1,880 | 1.07 |
+| small | roundtrip zerde | 3,510 | 3,290 | 0.94 |
+| small | roundtrip zbor | 15,910 | 15,720 | 0.99 |
+| medium | parse zerde | 743,218 | 686,857 | 0.92 |
+| medium | parse zerde diag | 788,789 | 734,397 | 0.93 |
+| medium | parse zbor | 4,024,388 | 4,041,628 | 1.00 |
+| medium | write zerde | 299,857 | 284,097 | 0.95 |
+| medium | write zbor | 522,493 | 544,583 | 1.04 |
+| medium | roundtrip zerde | 1,047,485 | 975,964 | 0.93 |
+| medium | roundtrip zbor | 4,850,078 | 4,789,817 | 0.99 |
+| large | parse zerde | 74,493,360 | 69,335,840 | 0.93 |
+| large | parse zerde diag | 79,351,209 | 73,791,238 | 0.93 |
+| large | parse zbor | 405,532,963 | 404,467,798 | 1.00 |
+| large | write zerde | 30,422,480 | 28,877,290 | 0.95 |
+| large | write zbor | 52,457,170 | 55,108,349 | 1.05 |
+| large | roundtrip zerde | 105,031,452 | 98,354,613 | 0.94 |
+| large | roundtrip zbor | 483,126,583 | 479,959,688 | 0.99 |
+
 ## 2026-12-13 - 6fa5979
 
 Changes since previous run: a struct key, a skipped map's key and an unknown key are read through tag 55799 in a lenient read, a key behind a run of tags is recorded without a recursion per tag, `trusted_text` applies to stream reads, and the whole-input and resumable readers share their head checks and helpers.

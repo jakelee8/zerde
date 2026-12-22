@@ -29,6 +29,48 @@ The current large case produces a JSON document of about `107.58 MiB`.
 
 Runs before `8a3a0a9` used the older simpler payload, so they are not directly comparable to the newer mixed-payload runs.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: typed reads own their defaults and release a value when the end check fails, a plain write counts the containers around a `Raw`, and options are checked at compile time. No row moved by more than the `std.json` rows did.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench json`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `std.json` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 3,890 | 3,870 | 0.99 |
+| small | parse zerde diag | 3,800 | 3,810 | 1.00 |
+| small | parse std.json | 7,420 | 7,121 | 0.96 |
+| small | value parse zerde | 8,600 | 8,600 | 1.00 |
+| small | value parse std.json | 14,250 | 13,790 | 0.97 |
+| small | write zerde | 2,460 | 2,350 | 0.96 |
+| small | write zerde canonical | 2,600 | 2,470 | 0.95 |
+| small | verify zerde canonical | 3,980 | 4,020 | 1.01 |
+| small | write std.json | 3,640 | 3,820 | 1.05 |
+| small | roundtrip zerde | 6,600 | 6,500 | 0.98 |
+| small | roundtrip std.json | 11,950 | 11,870 | 0.99 |
+| medium | parse zerde | 1,194,950 | 1,170,398 | 0.98 |
+| medium | parse zerde diag | 1,156,248 | 1,141,758 | 0.99 |
+| medium | parse std.json | 2,252,394 | 2,152,202 | 0.96 |
+| medium | value parse zerde | 2,637,154 | 2,639,654 | 1.00 |
+| medium | value parse std.json | 4,571,312 | 4,407,997 | 0.96 |
+| medium | write zerde | 669,806 | 655,855 | 0.98 |
+| medium | write zerde canonical | 662,577 | 649,006 | 0.98 |
+| medium | verify zerde canonical | 1,044,895 | 1,036,446 | 0.99 |
+| medium | write std.json | 1,049,745 | 1,088,957 | 1.04 |
+| medium | roundtrip zerde | 1,885,566 | 1,834,605 | 0.97 |
+| medium | roundtrip std.json | 3,387,123 | 3,359,632 | 0.99 |
+| large | parse zerde | 122,836,570 | 120,348,001 | 0.98 |
+| large | parse zerde diag | 119,328,424 | 117,760,763 | 0.99 |
+| large | parse std.json | 230,353,856 | 217,758,076 | 0.95 |
+| large | value parse zerde | 271,120,229 | 270,051,892 | 1.00 |
+| large | value parse std.json | 467,314,242 | 452,448,343 | 0.97 |
+| large | write zerde | 68,239,737 | 66,138,988 | 0.97 |
+| large | write zerde canonical | 66,411,632 | 65,209,065 | 0.98 |
+| large | verify zerde canonical | 104,104,132 | 103,365,424 | 0.99 |
+| large | write std.json | 105,201,212 | 115,771,616 | 1.10 |
+| large | roundtrip zerde | 190,822,803 | 185,988,215 | 0.97 |
+| large | roundtrip std.json | 342,024,941 | 340,435,047 | 1.00 |
+
 ## 2026-12-18 - 922b586
 
 Changes since previous run: the JSON writer has a canonical mode (RFC 8785, `WriteConfig.canonical`), and `json.verifyCanonical` checks canonical text without an allocator. Two rows are new: `write zerde canonical` (a typed write with `.canonical = true`, which streams, with no allocator) and `verify zerde canonical` (`verifyCanonical` over that write's output). Both use the existing payload; the payload's own integers and floats pass the exactness rule, and a check before timing verifies the written text and reads it back into the value. The plain write and parse paths are unchanged by construction (the serializer's mode is a comptime parameter, so a plain write has no new branch).

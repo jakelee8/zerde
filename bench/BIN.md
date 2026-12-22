@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces about `28.87 MiB` for `zerde.bin` and about `77.79 MiB` for `bufzilla`.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: text is checked as UTF-8 on read and write, a list grows with the input, and pointers count as containers. The rows are within noise.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench bin`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `bufzilla` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 620 | 586 | 0.95 |
+| small | parse bufzilla | 2,455 | 2,503 | 1.02 |
+| small | write zerde | 470 | 492 | 1.05 |
+| small | write bufzilla | 1,265 | 1,281 | 1.01 |
+| small | roundtrip zerde | 1,081 | 1,064 | 0.98 |
+| small | roundtrip bufzilla | 3,772 | 3,868 | 1.03 |
+| medium | parse zerde | 177,272 | 172,385 | 0.97 |
+| medium | parse bufzilla | 822,673 | 823,669 | 1.00 |
+| medium | write zerde | 137,620 | 134,937 | 0.98 |
+| medium | write bufzilla | 415,752 | 419,479 | 1.01 |
+| medium | roundtrip zerde | 316,068 | 307,315 | 0.97 |
+| medium | roundtrip bufzilla | 1,244,548 | 1,251,100 | 1.01 |
+| large | parse zerde | 17,841,590 | 17,584,928 | 0.99 |
+| large | parse bufzilla | 81,859,009 | 81,978,894 | 1.00 |
+| large | write zerde | 13,970,528 | 13,758,970 | 0.98 |
+| large | write bufzilla | 41,517,872 | 41,813,888 | 1.01 |
+| large | roundtrip zerde | 31,717,385 | 31,156,745 | 0.98 |
+| large | roundtrip bufzilla | 122,623,042 | 123,482,244 | 1.01 |
+
 ## 2026-04-21 - 151b50b
 
 Changes since previous run:
