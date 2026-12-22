@@ -12195,3 +12195,120 @@ test "a JSON write into its own memory reports that it ran out as OutOfMemory" {
     try std.testing.checkAllAllocationFailures(allocator, canonicalizeAndFree, .{@as([]const u8, text)});
     try std.testing.checkAllAllocationFailures(allocator, readExtrasAndFree, .{@as([]const u8, text)});
 }
+
+test "a JSON write refuses a Raw closed by the wrong bracket" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var writer = zerde.json.valueWriter(allocator, &out.writer, .{});
+    defer writer.deinit();
+    for ([_][]const u8{ "[1}", "{\"a\":1]", "[{\"a\":[]]]" }) |text| {
+        try std.testing.expectError(error.UnexpectedToken, writer.writeRaw(text));
+    }
+    try std.testing.expectEqualStrings("", out.written());
+}
+
+fn writeHookMap(gpa: std.mem.Allocator) !void {
+    const Map = struct {
+        pub fn zerdeEncode(_: @This(), encoder: anytype) anyerror!void {
+            try encoder.beginMap(1);
+            try encoder.writeText("k");
+            try encoder.beginArray(1);
+            try encoder.writeText(&@as([300]u8, @splat('x')));
+            try encoder.endArray();
+            try encoder.endMap();
+        }
+    };
+    var buffer: [512]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buffer);
+    try zerde.json.serializeCanonical(gpa, &out, Map{}, .{}, .{});
+}
+
+fn writeValues(comptime Format: type, gpa: std.mem.Allocator) !void {
+    var buffer: [2048]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buffer);
+    var writer = Format.valueWriter(gpa, &out, .{});
+    defer writer.deinit();
+    const text: [300]u8 = @splat('x');
+    try writer.beginArray();
+    try writer.beginMap();
+    for ([_][]const u8{ "a", "b", "c" }) |key| {
+        try writer.writeText(key);
+        try writer.beginArray();
+        try writer.writeNull();
+        try writer.writeBool(true);
+        try writer.writeInt(1 << 40);
+        try writer.writeFloat(1.5);
+        try writer.writeText(&text);
+        try writer.writeBytes(&text);
+        try writer.writeRaw(if (Format == zerde.cbor) "\x81\x00" else "[0]");
+        try writer.endArray();
+    }
+    try writer.endMap();
+    try writer.endArray();
+    try writer.finish();
+}
+
+test "a value writer that cannot grow its buffers reports OutOfMemory" {
+    try std.testing.checkAllAllocationFailures(allocator, writeHookMap, .{});
+    inline for (.{ zerde.json, zerde.cbor }) |Format| {
+        const Write = struct {
+            fn run(gpa: std.mem.Allocator) !void {
+                try writeValues(Format, gpa);
+            }
+        };
+        try std.testing.checkAllAllocationFailures(allocator, Write.run, .{});
+    }
+}
+
+test "a CBOR value writer refuses a repeated key in any spelling when it keeps the order" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    for ([_][2][]const u8{ .{ "\x61a", "\x61a" }, .{ "\x61a", "\x78\x01a" }, .{ "\x81\x01", "\x9f\x01\xff" } }) |keys| {
+        var writer = zerde.cbor.valueWriter(allocator, &out.writer, .{});
+        defer writer.deinit();
+        try writer.beginMap();
+        for (keys) |key| {
+            try writer.writeRaw(key);
+            try writer.writeNull();
+        }
+        try std.testing.expectError(error.DuplicateField, writer.endMap());
+    }
+    var writer = zerde.cbor.valueWriter(allocator, &out.writer, .{ .trusted_text = true });
+    defer writer.deinit();
+    try writer.beginMap();
+    for ([_][]const u8{ "\xff", "a" }) |key| {
+        try writer.writeText(key);
+        try writer.writeNull();
+    }
+    try writer.endMap();
+    try std.testing.expectEqualStrings("\xa2\x61\xff\xf6\x61a\xf6", out.written());
+}
+
+test "a CBOR write refuses extras that a read would not take back" {
+    const Value = struct {
+        b: u8 = 1,
+        rest: zerde.cbor.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const cases = [_]struct { anyerror, []const u8 }{
+        .{ error.UnexpectedType, "\xa1\x01\x02" },
+        .{ error.UnexpectedType, "\xa1\x41b\x02" },
+        .{ error.UnexpectedType, "\xa1\xd9\xd9\xf7\x61b\x02" },
+        .{ error.NonDeterministicEncoding, "\xa1\x78\x01b\x02" },
+        .{ error.NonDeterministicEncoding, "\xa1\x7f\x61b\xff\x02" },
+    };
+    for (cases) |case| {
+        try std.testing.expectError(case[0], zerde.serializeWith(zerde.cbor, &out.writer, Value{ .rest = .{ .bytes = case[1] } }, .{}, .{}));
+    }
+    // Merged in key order, `b` out of place would pass the declared `b` and be written beside it.
+    const Merged = struct {
+        a: u8 = 1,
+        c: u8 = 1,
+        rest: zerde.cbor.Raw,
+        pub const serde = .{ .extras = "rest", .field_order = .encoded_key };
+    };
+    const unsorted: Merged = .{ .rest = .{ .bytes = "\xa2\x61b\x02\x61a\x02" } };
+    try std.testing.expectError(error.NonDeterministicEncoding, zerde.serializeWith(zerde.cbor, &out.writer, unsorted, .{}, .{}));
+}

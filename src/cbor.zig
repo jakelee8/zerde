@@ -386,7 +386,18 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         pub fn extrasCount(self: *Self, bytes: []const u8) !usize {
             // The extras map's entries join the struct's map, which is not open yet, so it is that map and no more.
             if (bytes.len != 0) try verifyItem(bytes, deterministic, self.normalizesZero(), self.depth);
-            return @intCast((try extrasHead(bytes)).remaining);
+            var cursor = try extrasHead(bytes);
+            const count: usize = @intCast(cursor.remaining);
+            // A key is definite text with the shortest head, as a read leaves it: the form in which a declared name is compared
+            // with it byte for byte, and the only kind of key that a read takes back.
+            while (cursor.remaining > 0) : (cursor.remaining -= 1) {
+                var at = cursor.pos;
+                const key = try parseHeader(bytes, &at);
+                if (key.major != 3) return error.UnexpectedType;
+                if (key.indefinite or !isShortestHead(key)) return error.NonDeterministicEncoding;
+                cursor.pos = (try extrasEntry(bytes, cursor.pos)).end;
+            }
+            return count;
         }
 
         /// Starts walking an extras map: a definite map as a read leaves it, its keys definite text
@@ -397,7 +408,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         /// Writes the entries whose key sorts before `encoded`, the encoded key of the next declared
-        /// member, so the whole map stays in key order. An entry with that very key repeats a member.
+        /// member, so the whole map stays in key order. An entry with that very key repeats a member, and one that sorts before
+        /// the entry written ahead of it could pass the member it repeats, so it is refused (`error.NonDeterministicEncoding`).
         pub fn emitExtrasBefore(self: *Self, cursor: *ExtrasCursor, comptime encoded: []const u8) !void {
             while (cursor.remaining > 0) {
                 const entry = try extrasEntry(cursor.bytes, cursor.pos);
@@ -407,6 +419,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
                     .eq => return error.DuplicateField,
                     .gt => return,
                 }
+                if (std.mem.order(u8, key, cursor.last) == .lt) return error.NonDeterministicEncoding;
+                cursor.last = key;
                 try self.writer.writeAll(cursor.bytes[cursor.pos..entry.end]);
                 cursor.pos = entry.end;
                 cursor.remaining -= 1;
@@ -1664,6 +1678,8 @@ pub const ExtrasCursor = struct {
     bytes: []const u8,
     pos: usize,
     remaining: u64,
+    /// The key of the entry last written among the declared members (`emitExtrasBefore`).
+    last: []const u8 = &.{},
 };
 
 fn extrasHead(bytes: []const u8) !ExtrasCursor {
@@ -2674,21 +2690,22 @@ pub const ValueWriter = struct {
     pub fn writeNull(self: *ValueWriter) !void {
         try self.beforeItem();
         try self.room(1);
-        try self.sink().writeByte(0xf6);
+        try self.put(&.{0xf6});
         try self.afterItem();
     }
 
     pub fn writeBool(self: *ValueWriter, value: bool) !void {
         try self.beforeItem();
         try self.room(1);
-        try self.sink().writeByte(if (value) 0xf5 else 0xf4);
+        try self.put(&.{if (value) 0xf5 else 0xf4});
         try self.afterItem();
     }
 
     pub fn writeInt(self: *ValueWriter, value: i128) !void {
         try self.beforeItem();
         try self.room(9);
-        try encodeInt(self.sink(), value);
+        const out = self.sink();
+        encodeInt(out, value) catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
@@ -2696,14 +2713,17 @@ pub const ValueWriter = struct {
         try self.beforeItem();
         try self.room(9);
         const written = if (self.normalize_zero) unsignedZero(value) else value;
-        if (self.deterministic) try writePreferredFloat(self.sink(), written) else try encodeFloat(self.sink(), written);
+        const out = self.sink();
+        const write = if (self.deterministic) writePreferredFloat(out, written) else encodeFloat(out, written);
+        write catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
     pub fn writeText(self: *ValueWriter, value: []const u8) !void {
         try self.beforeItem();
         try self.room(9 + value.len);
-        try encodeText(self.sink(), value, self.trusted_text);
+        const out = self.sink();
+        encodeText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
@@ -2711,8 +2731,7 @@ pub const ValueWriter = struct {
         try self.beforeItem();
         try self.room(9 + value.len);
         const out = self.sink();
-        try writeMajorValue(out, 2, value.len);
-        try out.writeAll(value);
+        writeByteString(out, value) catch |err| return self.failed(out, err);
         try self.afterItem();
     }
 
@@ -2726,10 +2745,10 @@ pub const ValueWriter = struct {
         if (self.deterministic) {
             const canonical = try canonicalizeItem(self.allocator, bytes, self.normalize_zero, self.depth);
             defer self.allocator.free(canonical);
-            try self.sink().writeAll(canonical);
+            try self.put(canonical);
         } else {
             try validateItem(self.allocator, bytes, self.normalize_zero, self.depth);
-            try self.sink().writeAll(bytes);
+            try self.put(bytes);
         }
         try self.afterItem();
     }
@@ -2742,8 +2761,8 @@ pub const ValueWriter = struct {
         const frame = try self.closing(.array);
         try self.parentRoom(9 + frame.buf.written().len);
         const out = self.parentSink();
-        try writeMajorValue(out, 4, frame.count);
-        try out.writeAll(frame.buf.written());
+        writeMajorValue(out, 4, frame.count) catch |err| return self.failed(out, err);
+        out.writeAll(frame.buf.written()) catch |err| return self.failed(out, err);
         self.release(frame);
         try self.afterItem();
     }
@@ -2758,9 +2777,10 @@ pub const ValueWriter = struct {
         try self.parentRoom(9 + frame.buf.written().len);
         const out = self.parentSink();
         const body = frame.buf.written();
-        try writeMajorValue(out, 5, frame.count);
+        if (!self.deterministic) try self.checkDistinctKeys(body, frame.entries.items);
+        writeMajorValue(out, 5, frame.count) catch |err| return self.failed(out, err);
         if (!self.deterministic) {
-            try out.writeAll(body);
+            out.writeAll(body) catch |err| return self.failed(out, err);
         } else {
             const Order = struct {
                 body: []const u8,
@@ -2775,10 +2795,16 @@ pub const ValueWriter = struct {
             }
             var zeros: u2 = 0;
             for (entries) |entry| try checkKeyZero(&zeros, body[entry.key_start..entry.key_end]);
-            for (entries) |entry| try out.writeAll(body[entry.key_start..entry.end]);
+            for (entries) |entry| out.writeAll(body[entry.key_start..entry.end]) catch |err| return self.failed(out, err);
         }
         self.release(frame);
         try self.afterItem();
+    }
+
+    /// The error of a write to `out` that failed with `err`. A buffer of the writer only allocates, so it fails to write only
+    /// when it cannot allocate.
+    fn failed(self: *const ValueWriter, out: *std.Io.Writer, err: anytype) (@TypeOf(err) || error{OutOfMemory}) {
+        return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;
     }
 
     /// Writes one event of a pull read, so a reader can be copied into a writer.
@@ -2795,6 +2821,24 @@ pub const ValueWriter = struct {
             .map_begin => try self.beginMap(),
             .map_end => try self.endMap(),
         }
+    }
+
+    /// Refuses a map that has a key twice, as a lenient read compares keys (`recordKeyItem`): the entries are written in the
+    /// order they came, so their keys may be two spellings of one item.
+    fn checkDistinctKeys(self: *ValueWriter, body: []const u8, entries: []const Entry) !void {
+        var d = CborDeserializer(ReadConfig).initBorrowed(self.allocator, body, .{ .trusted_text = self.trusted_text });
+        defer d.deinit(self.allocator);
+        for (entries) |entry| {
+            d.index = entry.key_start;
+            try d.recordKeyItem(self.depth);
+        }
+        try d.endKeys(0, 0);
+    }
+
+    /// Writes `bytes` where the innermost open container's text goes.
+    fn put(self: *ValueWriter, bytes: []const u8) !void {
+        const out = self.sink();
+        out.writeAll(bytes) catch |err| return self.failed(out, err);
     }
 
     fn sink(self: *ValueWriter) *std.Io.Writer {

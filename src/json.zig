@@ -1152,6 +1152,8 @@ pub fn PullReader(comptime Config: type) type {
 /// item included (`error.JsonNestingTooDeep`), text is UTF-8, `writeRaw` takes one valid JSON value, and
 /// `finish` says the one item is complete. Bytes follow the config's `bytes` encoding, and a NaN or infinity is refused.
 ///
+/// Outside a canonical write a map's keys are written as given, repeated ones too, and a read refuses a repeated key.
+///
 /// In a canonical write (`WriteConfig.canonical`) numbers follow the exactness rule (`error.InexactNumber`), `writeRaw` takes only
 /// canonical text (`error.NonCanonicalJson`), and the keys of a map must come in strictly rising UTF-16 order (`error.NonCanonicalJson`;
 /// a repeated key is `error.DuplicateField`). The encoder keeps the key before the one being written; the keys of the open maps share `key_capacity` bytes
@@ -1429,14 +1431,14 @@ pub const ValueWriter = struct {
     pub fn writeNull(self: *ValueWriter) !void {
         try self.beforeValue();
         try self.room(5);
-        try self.sink().writeAll("null");
+        try self.put("null");
         try self.afterValue();
     }
 
     pub fn writeBool(self: *ValueWriter, value: bool) !void {
         try self.beforeValue();
         try self.room(6);
-        try self.sink().writeAll(if (value) "true" else "false");
+        try self.put(if (value) "true" else "false");
         try self.afterValue();
     }
 
@@ -1446,10 +1448,11 @@ pub const ValueWriter = struct {
         try self.beforeValue();
         if (text) |canonical_text| {
             try self.room(canonical_text.len + 1);
-            try self.sink().writeAll(canonical_text);
+            try self.put(canonical_text);
         } else {
             try self.room(std.fmt.count("{}", .{value}) + 1);
-            try self.sink().print("{}", .{value});
+            const out = self.sink();
+            out.print("{}", .{value}) catch |err| return self.failed(out, err);
         }
         try self.afterValue();
     }
@@ -1460,7 +1463,7 @@ pub const ValueWriter = struct {
         var buffer: [float_text_max]u8 = undefined;
         const text = if (self.canonical) canonicalNumberText(&buffer, value) else floatText(&buffer, value);
         try self.room(text.len + 1);
-        try self.sink().writeAll(text);
+        try self.put(text);
         try self.afterValue();
     }
 
@@ -1473,8 +1476,8 @@ pub const ValueWriter = struct {
                 // The key and its colon, and the comma that will join the entry to the one before it.
                 try self.roomText(value, 3 + 1);
                 frame.entry_start = frame.buf.written().len;
-                try writeStringText(out, value, self.trusted_text);
-                try out.writeByte(':');
+                writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
+                out.writeByte(':') catch |err| return self.failed(out, err);
                 frame.key_start = frame.keys.items.len;
                 frame.key_len = value.len;
                 try frame.keys.appendSlice(self.allocator, value);
@@ -1484,7 +1487,8 @@ pub const ValueWriter = struct {
         }
         try self.beforeValue();
         try self.roomText(value, 1);
-        try writeStringText(self.sink(), value, self.trusted_text);
+        const out = self.sink();
+        writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
         try self.afterValue();
     }
 
@@ -1494,7 +1498,8 @@ pub const ValueWriter = struct {
             .string => try self.roomText(value, 1),
             inline .base64, .base64url => |encoding| try self.room(base64Encoder(encoding).calcSize(value.len) + 3),
         }
-        try writeBytesText(self.sink(), self.encoding, value);
+        const out = self.sink();
+        writeBytesText(out, self.encoding, value) catch |err| return self.failed(out, err);
         try self.afterValue();
     }
 
@@ -1506,13 +1511,13 @@ pub const ValueWriter = struct {
             defer self.allocator.free(canonical_text);
             try self.beforeValue();
             try self.room(canonical_text.len + 1);
-            try self.sink().writeAll(canonical_text);
+            try self.put(canonical_text);
             return self.afterValue();
         }
         try verifyText(text, self.outer + self.depth);
         try self.beforeValue();
         try self.room(text.len + 1);
-        try self.sink().writeAll(text);
+        try self.put(text);
         try self.afterValue();
     }
 
@@ -1520,7 +1525,7 @@ pub const ValueWriter = struct {
     pub fn writeCanonicalNumber(self: *ValueWriter, text: []const u8) !void {
         try self.beforeValue();
         try self.room(text.len + 1);
-        try self.sink().writeAll(text);
+        try self.put(text);
         try self.afterValue();
     }
 
@@ -1528,13 +1533,13 @@ pub const ValueWriter = struct {
         try self.beforeValue();
         try self.room(2);
         try self.push(.array);
-        try self.sink().writeByte('[');
+        try self.put("[");
     }
 
     pub fn endArray(self: *ValueWriter) !void {
         if (self.depth == 0 or self.frames[self.depth - 1].kind != .array) return error.UnbalancedContainers;
         try self.room(1);
-        try self.sink().writeByte(']');
+        try self.put("]");
         self.depth -= 1;
         try self.afterValue();
     }
@@ -1575,15 +1580,25 @@ pub const ValueWriter = struct {
         // The map's text goes to the map around it: its entries, the commas between them and the braces.
         try self.roomAt(self.depth - 1, body.len + entries.len + 2);
         const out = self.sinkAt(self.depth - 1);
+        writeMap(out, body, entries) catch |err| return self.failed(out, err);
+        self.release(frame);
+        self.depth -= 1;
+        try self.afterValue();
+    }
+
+    /// The error of a write to `out` that failed with `err`. A buffer of the writer only allocates, so it fails to write only
+    /// when it cannot allocate.
+    fn failed(self: *const ValueWriter, out: *std.Io.Writer, err: anytype) (@TypeOf(err) || error{OutOfMemory}) {
+        return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;
+    }
+
+    fn writeMap(out: *std.Io.Writer, body: []const u8, entries: []const Entry) !void {
         try out.writeByte('{');
         for (entries, 0..) |entry, index| {
             if (index != 0) try out.writeByte(',');
             try out.writeAll(body[entry.start..entry.end]);
         }
         try out.writeByte('}');
-        self.release(frame);
-        self.depth -= 1;
-        try self.afterValue();
     }
 
     /// Writes one event of a pull read, so a reader can be copied into a writer.
@@ -1616,13 +1631,19 @@ pub const ValueWriter = struct {
         return self.out;
     }
 
+    /// Writes `bytes` where the innermost open container's text goes.
+    fn put(self: *ValueWriter, bytes: []const u8) !void {
+        const out = self.sink();
+        out.writeAll(bytes) catch |err| return self.failed(out, err);
+    }
+
     /// Separates an array element from the one before it, and refuses a value where a key is due.
     fn beforeValue(self: *ValueWriter) !void {
         if (self.depth == 0) return;
         const frame = &self.frames[self.depth - 1];
         switch (frame.kind) {
             .array => {
-                if (!frame.first) try self.sink().writeByte(',');
+                if (!frame.first) try self.put(",");
                 frame.first = false;
             },
             .object => if (frame.expect_key) return error.UnexpectedType,
@@ -2926,8 +2947,9 @@ const Parser = struct {
             '{', '[' => {
                 if (depth >= 128) return error.JsonNestingTooDeep;
                 const object = self.consume().? == '{';
+                const close: u8 = if (object) '}' else ']';
                 self.skipWhitespace();
-                if (self.peek() == (if (object) @as(u8, '}') else ']')) {
+                if (self.peek() == close) {
                     _ = self.consume();
                     return;
                 }
@@ -2940,11 +2962,9 @@ const Parser = struct {
                     }
                     try self.skipValueTrusted(depth + 1);
                     self.skipWhitespace();
-                    switch (self.consume() orelse return error.UnexpectedEndOfInput) {
-                        ',' => {},
-                        '}', ']' => return,
-                        else => return error.UnexpectedToken,
-                    }
+                    const next = self.consume() orelse return error.UnexpectedEndOfInput;
+                    if (next == close) return;
+                    if (next != ',') return error.UnexpectedToken;
                 }
             },
             't' => try self.consumeLiteral("true"),

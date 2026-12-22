@@ -43,7 +43,10 @@
 - `PullReader.skip` at the end of a container, where there is no value, is `error.UnexpectedType`, in JSON and CBOR.
 - A `json.valueWriter` with `sort_keys = false` refuses a repeated key (`error.DuplicateField`).
 - A deterministic `cbor.valueWriter` or encoder refuses a map with the keys 0.0 and -0.0 (`error.DuplicateField`), and an array or map key that holds a float zero (`error.NonDeterministicEncoding`). `cbor.canonicalize` refuses such a key too.
-- `json.canonicalize`, `json.serializeCanonical` and a JSON read of extras report that memory ran out as `error.OutOfMemory`. It was `error.WriteFailed`.
+- `json.canonicalize`, `json.serializeCanonical` and a JSON read of extras report that memory ran out as `error.OutOfMemory`. It was `error.WriteFailed`. So do the JSON and CBOR value writers when a map or array they hold in memory cannot grow.
+- A `cbor.valueWriter` without `deterministic` refuses a repeated key (`error.DuplicateField`).
+- A JSON write refuses a `Raw` or extras item that closes an array with `}` or an object with `]` (`error.UnexpectedToken`).
+- A CBOR write refuses extras with a key that is not definite text with the shortest head (`error.UnexpectedType`, `error.NonDeterministicEncoding`), and, where it merges them among the declared members, extras whose keys do not ascend.
 
 ### Added
 
@@ -168,6 +171,7 @@
 - A `json.Raw` of 129 nested containers was written, and then no read took it.
 - `cbor.canonicalizeInto` panicked on a scratch region too small to align.
 - A CBOR write of `std.math.minInt(i128)` panicked. It is `error.CborIntegerOutOfRange`.
+- A plain JSON write took a `Raw` such as `[1}`, and a CBOR write extras that wrote a declared member twice, which no read took.
 
 ## 0.1.0
 
