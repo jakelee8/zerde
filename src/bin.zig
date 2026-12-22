@@ -82,7 +82,7 @@ pub fn BinSerializer(comptime Config: type) type {
         }
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
-            try self.emitInteger(@intFromEnum(value));
+            try self.emitInteger(@backingInt(value));
         }
 
         pub fn beginStruct(self: *Self, comptime T: type) !void {

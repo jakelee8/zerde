@@ -99,7 +99,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
         }
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
-            try self.emitInteger(@intFromEnum(value));
+            try self.emitInteger(@backingInt(value));
         }
 
         pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {

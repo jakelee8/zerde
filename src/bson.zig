@@ -492,7 +492,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub fn skipValue(self: *Self, allocator: Allocator) !void {
             _ = allocator;
             const tag = self.takePendingType() orelse return error.InvalidBsonState;
-            try self.skipElement(@intFromEnum(tag), self.stack_len);
+            try self.skipElement(@backingInt(tag), self.stack_len);
         }
 
         fn takePendingType(self: *Self) ?BsonType {
@@ -512,15 +512,15 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         fn readTag(self: *Self) !BsonType {
             return switch (try self.readByte()) {
-                @intFromEnum(BsonType.double) => .double,
-                @intFromEnum(BsonType.string) => .string,
-                @intFromEnum(BsonType.document) => .document,
-                @intFromEnum(BsonType.array) => .array,
-                @intFromEnum(BsonType.binary) => .binary,
-                @intFromEnum(BsonType.bool) => .bool,
-                @intFromEnum(BsonType.null) => .null,
-                @intFromEnum(BsonType.int32) => .int32,
-                @intFromEnum(BsonType.int64) => .int64,
+                @backingInt(BsonType.double) => .double,
+                @backingInt(BsonType.string) => .string,
+                @backingInt(BsonType.document) => .document,
+                @backingInt(BsonType.array) => .array,
+                @backingInt(BsonType.binary) => .binary,
+                @backingInt(BsonType.bool) => .bool,
+                @backingInt(BsonType.null) => .null,
+                @backingInt(BsonType.int32) => .int32,
+                @backingInt(BsonType.int64) => .int64,
                 else => error.UnsupportedBsonType,
             };
         }
@@ -741,7 +741,7 @@ fn appendElementToBuffer(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slo
 }
 
 fn appendElementHeader(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slot: ElementSlot) !void {
-    try buffer.append(BsonSerializer(WriteConfig).allocator, @intFromEnum(tag));
+    try buffer.append(BsonSerializer(WriteConfig).allocator, @backingInt(tag));
     try appendSlotName(buffer, slot);
 }
 

@@ -11293,7 +11293,6 @@ test "a resumable read checks a key's head before its kind, as the whole read do
     try expectRefusedInChunks(ProfileInt, .{}, text_only, error.NonDeterministicEncoding, &.{ 0xa1, 0x18, 0x01, 0x01 });
     try expectRefusedInChunks(ProfileLabels, .{}, integers, error.NonDeterministicEncoding, &.{ 0xa1, 0x7f, 0x61, 'a', 0xff, 0x01 });
     try expectRefusedInChunks(ProfileLabels, .{}, text_only, error.UnexpectedTag, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x61, 'a', 0x01 });
-
 }
 
 test "a resumable read takes an undefined or unassigned simple key as a key of another kind, as the whole read does" {
