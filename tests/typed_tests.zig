@@ -11929,6 +11929,7 @@ fn expectWireDefaults(memory: zerde.wire.Memory, value: zerde.wire.Wire(WdMsg)) 
     try std.testing.expectEqualDeep(wd_expected, try zerde.wire.fromWire(WdMsg, null, arena, memory, value));
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
+    // `encode` counts the elements of the defaults, which the read's `max_items` does not.
     const encode_limits = .{ .max_items = 256 };
     const rebuild = try arena.alloc(u8, zerde.wire.encodeArenaSize(zerde.cbor, WdMsg, wd_serde, encode_limits));
     var rebuild_arena = std.heap.FixedBufferAllocator.init(rebuild);
@@ -12150,7 +12151,11 @@ test "fromWire with no read limits stops at 128 open containers, which a span th
 test "an empty descriptor with a null pointer is empty input to every wasm parse" {
     const Empty = struct {};
     const nothing: zerde.wasm.Slice = .{ .ptr = 0, .len = 0 };
-    try std.testing.expectEqual(@as(usize, 0), zerde.wasm.bytesFromDescriptor(nothing).len);
+    try std.testing.expectEqual(@as(usize, 0), (try zerde.wasm.bytesFromDescriptor(nothing)).len);
+    const failed: zerde.wasm.Slice = .{ .ptr = 0, .len = 5 };
+    try std.testing.expectError(error.NullPointer, zerde.wasm.bytesFromDescriptor(failed));
+    try std.testing.expectError(error.NullPointer, zerde.wasm.parse(WdPad, allocator, failed));
+    try std.testing.expectError(error.NullPointer, zerde.wasm.parseAliased(WdPad, allocator, failed));
     _ = try zerde.wasm.parse(Empty, allocator, nothing);
     _ = try zerde.wasm.parseAliased(Empty, allocator, nothing);
     try std.testing.expectError(error.UnexpectedEndOfInput, zerde.wasm.parse(WdPad, allocator, nothing));

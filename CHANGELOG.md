@@ -40,6 +40,8 @@
 - `wire.fromWire` with `limited = null` refuses more than 128 open containers with `error.WireNestingTooDeep`, a new member of `wire.LimitError`.
 - A declared default that holds a text or byte string that is not empty (other than a sorted map's key) is a compile error under `wire.StreamResumable` and `streamRegionSizes`: a span there is a stream position, and a default is not in the stream.
 - A sink of the typed walk (`zerde.typed`) declares `fresh(items)`, which gets the new destinations of a read, and its `none`, `unionVoid` and `fromDefault` take the destination to write to and return nothing.
+- A slice whose element has size 0 on the wire (`[]const struct {}`, `[]const [0]u8`) is a compile error in `wire.Wire(T)` and everything built on it. The read gave a span that lost the count.
+- `zerde.wasm.bytesFromDescriptor` returns `error{NullPointer}![]const u8`, and it and the parse helpers that take a `Slice` refuse a pointer of 0 with a length other than 0 (`error.NullPointer`).
 - The `zerde.wasm` serialize helpers return `error.OutOfMemory` when their buffer cannot grow. It was `error.WriteFailed` with some formats.
 
 ### Added
@@ -164,7 +166,7 @@
 - A wire decode pointed the span of a default text or list at static memory, outside the input and the arena (`error.OffsetOutOfRange` natively, a span into the module's data on wasm32). The default is copied into the output, and the region sizes count it.
 - A wire decode left bytes the arena held before in the padding and unused union bytes of the items its spans name.
 - `wire.fromWire` with no limits recursed until the stack overflowed on a span that names its own container.
-- A `zerde.wasm` parse of a descriptor with a null pointer and length 0 cast a null pointer.
+- A `zerde.wasm` parse of a descriptor with a null pointer cast it, with a length of 0 and with any other.
 
 ## 0.1.0
 

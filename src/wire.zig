@@ -96,7 +96,12 @@ pub fn Wire(comptime T: type) type {
             if (@typeInfo(T).float.bits != 32 and @typeInfo(T).float.bits != 64) @compileError("a wire float is f32 or f64: " ++ @typeName(T));
             break :blk T;
         },
-        .text, .byte_string, .raw, .list => Span,
+        .text, .byte_string, .raw => Span,
+        // A span of items without size would name no memory: how many there were is lost, and nothing says so.
+        .list => if (isSizeless(@typeInfo(T).pointer.child))
+            @compileError("a wire list item of size 0 has no wire layout: " ++ @typeName(@typeInfo(T).pointer.child))
+        else
+            Span,
         .byte_array => T,
         .array => [@typeInfo(T).array.len]Wire(@typeInfo(T).array.child),
         .optional => blk: {
@@ -109,6 +114,23 @@ pub fn Wire(comptime T: type) type {
         .@"struct" => StructWire(T),
         .@"union" => UnionWire(T),
         .hook, .none => @compileError(@typeName(T) ++ " has no wire layout"),
+    };
+}
+
+/// Whether `Wire(T)` has size 0: an array of no items or of items without size, and a struct of nothing else. It is told from
+/// `T`, since a type that recurses through a list cannot ask for its own layout.
+fn isSizeless(comptime T: type) bool {
+    return switch (comptime reflect.kindOf(T)) {
+        .byte_array, .array => @typeInfo(T).array.len == 0 or isSizeless(@typeInfo(T).array.child),
+        .@"struct" => blk: {
+            // A sorted map holds the span of its entries, and an entry the span of its key.
+            if (comptime typed.isSortedMap(T)) break :blk false;
+            for (@typeInfo(T).@"struct".field_types) |FieldType| {
+                if (!isSizeless(FieldType)) break :blk false;
+            }
+            break :blk true;
+        },
+        else => false,
     };
 }
 
@@ -479,8 +501,8 @@ pub fn Decoded(comptime T: type) type {
 }
 
 /// A decode into the caller's regions, with no allocator in the API: `output` (at least
-/// `regionSizes(...).output` bytes) takes the arrays and rewritten strings the wire value points at, and
-/// stays; `scratch` (at least `regionSizes(...).scratch` bytes, a size known at compile time) takes what the
+/// `regionSizes(...).output` bytes) takes what the wire value points at outside the input (the arrays, the rewritten strings and
+/// the copies of declared defaults), and stays; `scratch` (at least `regionSizes(...).scratch` bytes, a size known at compile time) takes what the
 /// reader keeps while it reads (the key records of a `Raw`: lenient CBOR's, and JSON's for the repeated-key
 /// check and the strings it decodes) and the block that a `Raw` field's validator runs on (`Bounds.validate_bytes`, which a validator
 /// must state here), is free for reuse as soon as the call returns, and is empty for a strict CBOR read and for a JSON
@@ -643,6 +665,8 @@ pub const WireSink = struct {
 /// `encodeArenaSize` is then the size of `arena` that is enough for any wire value `encode` accepts, and every list must have a bound
 /// for it (a compile error where one has none). These limits bound the arena; they do not make the output readable under `read_cfg`:
 /// `min_len`, `min`, `max`, a struct's `check` and a `Raw` validator are not applied, and `format_cfg` may differ from what a read expects.
+/// A read does not hold a declared default to these limits and `encode` does, so a decoded value with a default longer than its
+/// `max_len`, or with defaults that pass `max_items`, is refused here: `read_cfg` states a `max_items` that counts them.
 pub fn encode(
     comptime Format: type,
     comptime T: type,
@@ -665,7 +689,7 @@ pub fn encode(
 /// (`rebuildOwned`, with `max_len` and `.elem` of each field and `max_items` and `max_depth` of `read_cfg`). A list without a `max_len`
 /// draws on `max_items`, and with neither it is a compile error.
 pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) usize {
-    @setEvalBranchQuota(1_000_000);
+    @setEvalBranchQuota(2_000_000);
     const limits = comptime limitsOf(Format, read_cfg);
     const size = comptime listsOf(rebuildOwned(T, .{}, serde_cfg, limits, 0), limits, true);
     if (size > std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
@@ -946,8 +970,8 @@ pub fn maxArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg:
     return sizes.output + sizes.scratch;
 }
 
-/// The two regions of `decodeInto`, in bytes: `output` holds the arrays and rewritten strings the wire value
-/// points at, and the rebuild of a struct's `check` (the typed form of the struct's lists, made from the wire layout for the
+/// The two regions of `decodeInto`, in bytes: `output` holds the arrays, rewritten strings and copies of declared
+/// defaults the wire value points at, and the rebuild of a struct's `check` (the typed form of the struct's lists, made from the wire layout for the
 /// call and given back; the largest rebuild over every struct with a `check`), `scratch` what the reader keeps while it reads (empty for a strict CBOR read and for JSON without a `Raw`; the key records of
 /// a lenient CBOR `Raw` (`cbor.itemScratch`), the recorded names of a JSON `Raw` and the strings it decodes (`json.itemScratch`) otherwise)
 /// and the largest `validate_bytes` of any `Raw` validator, the block a validator runs on (`typed.runValidate`), and
@@ -1043,7 +1067,7 @@ fn ResumableIn(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg:
 }
 
 fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype, comptime copy: bool, comptime in_stream: bool) Sizes {
-    @setEvalBranchQuota(1_000_000);
+    @setEvalBranchQuota(2_000_000);
     const limits = comptime blk: {
         var found = limitsOf(Format, format_cfg);
         if (copy and !found.strict) @compileError("a resumable read reads strict CBOR: set mode = .strict");
@@ -1349,6 +1373,8 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             break :blk .{ .scratch = @max(cbor.itemScratch(n, levels), json.itemScratch(n)), .validate = validate };
         },
         .list => blk: {
+            // The layout refuses a list it cannot hold, before its size divides anything.
+            _ = Wire(T);
             const Elem = @typeInfo(T).pointer.child;
             const elem_bounds: meta.Bounds = if (bounds.elem) |elem| elem.* else .{};
             const element = typedOwned(Elem, elem_bounds, cfg, limits, depth + 1);

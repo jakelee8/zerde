@@ -53,9 +53,10 @@ pub fn bytesFromParts(ptr: [*]const u8, len: usize) []const u8 {
 }
 
 /// Reconstructs a byte slice from an exported pointer+length descriptor. A length of 0 is the empty slice whatever the
-/// pointer, which may be 0 then.
-pub fn bytesFromDescriptor(value: Slice) []const u8 {
+/// pointer, which may be 0 then; a pointer of 0 with any other length, as a failed allocation gives, is `error.NullPointer`.
+pub fn bytesFromDescriptor(value: Slice) error{NullPointer}![]const u8 {
     if (value.len == 0) return "";
+    if (value.ptr == 0) return error.NullPointer;
     const ptr: [*]const u8 = @ptrFromInt(value.ptr);
     return ptr[0..value.len];
 }
@@ -184,7 +185,7 @@ pub fn parseFormatWith(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !T {
-    return parseBytes(Format, T, allocator, bytesFromDescriptor(value), serde_cfg, format_cfg);
+    return parseBytes(Format, T, allocator, try bytesFromDescriptor(value), serde_cfg, format_cfg);
 }
 
 /// Parses a typed value from raw pointer+length parts with custom typed and format config.
@@ -219,7 +220,7 @@ pub fn parseFormatAliasedWith(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !T {
-    return parseBytesAliased(Format, T, allocator, bytesFromDescriptor(value), serde_cfg, format_cfg);
+    return parseBytesAliased(Format, T, allocator, try bytesFromDescriptor(value), serde_cfg, format_cfg);
 }
 
 /// Parses from raw pointer+length parts and may alias borrowed strings with custom config.

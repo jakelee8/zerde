@@ -1138,6 +1138,9 @@ MUTANTS = [
     ("resumable.zig", "            var self: Self = .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };\n            sink.fresh(@as(*[1]Sink.Of(T), &self.dest));\n            return self;\n", "            return .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };\n"),
     ("wasm.zig", "    if (value.len == 0) return \"\";\n", ""),
     ("wasm.zig", " catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;", " catch |err| return err;"),
+    ("wasm.zig", "    if (value.ptr == 0) return error.NullPointer;\n", ""),
+    ("wire.zig", "        .list => if (isSizeless(@typeInfo(T).pointer.child))\n", "        .list => if (false)\n"),
+    ("wire.zig", "            // The layout refuses a list it cannot hold, before its size divides anything.\n            _ = Wire(T);\n", ""),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
