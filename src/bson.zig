@@ -70,15 +70,18 @@ pub const BsonType = enum(u8) {
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BsonSerializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return BsonSerializer(@TypeOf(cfg)).init(writer, cfg);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     return BsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     return BsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
 

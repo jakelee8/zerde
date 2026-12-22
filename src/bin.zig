@@ -30,15 +30,18 @@ const ArrayFrame = struct {
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BinSerializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return BinSerializer(@TypeOf(cfg)).init(writer, cfg);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BinDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     return BinDeserializer(@TypeOf(cfg)).initOwned(input, cfg);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !BinDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     _ = allocator;
     return BinDeserializer(@TypeOf(cfg)).initBorrowed(input, cfg);
 }
