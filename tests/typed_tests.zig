@@ -8868,6 +8868,9 @@ test "TOML and YAML read a declared key and an enum name without allocating" {
     const toml = try zerde.parseSliceAliased(zerde.toml, NamedFields, allocator, "a = 1\nc = \"gre\\u0065n\"\n");
     try std.testing.expectEqual(NameColor.green, toml.c);
     try std.testing.expectError(error.InvalidEnumTag, zerde.parseSliceAliased(zerde.toml, NamedFields, allocator, "a = 1\nc = \"blue\"\n"));
+    // A name longer than every one, which starts as one of them.
+    try std.testing.expectError(error.InvalidEnumTag, zerde.parseSlice(zerde.toml, NamedFields, allocator, "a = 1\nc = \"greenx\"\n"));
+    try std.testing.expectError(error.InvalidEnumTag, zerde.parseSlice(zerde.yaml, NamedFields, allocator, "a: 1\nc: greenx\n"));
 }
 
 test "ZON reads an enum's name from a string literal without allocating" {
