@@ -12022,6 +12022,8 @@ test "a ZON number beyond the range of a double is refused in a dynamic value" {
     try std.testing.expectError(error.FloatOutOfRange, zerde.value.parseSlice(zerde.zon, allocator, "1e999"));
     try std.testing.expectError(error.FloatOutOfRange, zerde.value.parseSlice(zerde.zon, allocator, ".{ -1e400 }"));
     try std.testing.expectEqual(std.math.inf(f64), (try zerde.value.parseSlice(zerde.zon, allocator, "inf")).float);
+}
+
 // The binary format, MessagePack and BSON with hostile input.
 
 test "bin carries the ends of the 64-bit integers" {
