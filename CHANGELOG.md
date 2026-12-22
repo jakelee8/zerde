@@ -36,6 +36,7 @@
 - `enum_repr = .integer` refuses a name in MessagePack and ZON (`error.UnexpectedType`), as in the other formats.
 - A value read from a default is allocated like one read from the input, so a read of a struct with a string, slice or pointer default needs `zerde.free` (or an arena) also when the input does not name the field. `zerdeFree` is called for a default too.
 - MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
+- `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
 
 ### Added
 
@@ -154,6 +155,8 @@
 - A present optional was marked present through an undefined value, which crashed in ReleaseSafe and on 32-bit targets.
 - A value of a non-exhaustive enum that has no name crashed the text and tree formats. It is written as its number and reads back, in a strict CBOR read too.
 - A few bytes that state a long list made a CBOR, MessagePack, binary or resumable read allocate for the whole of it at once (5 bytes asked for 34 GB). The memory now follows the input: a list of at most 64 KiB, or of items about as large as their bytes, is one exact allocation, and any other grows as its items arrive.
+- `resumable.Decoder` and `resumable.Writer` measured a union's Zig variant names, not its names on the wire. With `rename` or `rename_all` a longer name overflowed the decoder's key buffer, and a write with a window of `min_window` bytes made no progress.
+- A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
 
 ## 0.1.0
 

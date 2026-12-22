@@ -11807,3 +11807,90 @@ test "growing a list loses no item when an allocation fails" {
     }
     try std.testing.checkAllAllocationFailures(allocator, read, .{out.written()});
 }
+
+// ---- Resumable reads and writes: names as they are on the wire, and what JSON cannot render ------------------------------------------
+
+const long_variant_name: [200]u8 = @splat('o');
+const RenamedUnion = union(enum) {
+    maxRetryCount: u8,
+    other: u8,
+    plainVariantName,
+    pub const serde = .{ .rename_all = .snake_case, .fields = .{ .other = .{ .rename = @as([]const u8, &long_variant_name) } } };
+};
+
+test "a resumable read and write size their buffers by a union's names on the wire" {
+    const T = struct {
+        list: []const RenamedUnion,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    const value: T = .{ .list = &.{ .{ .maxRetryCount = 3 }, .{ .other = 4 }, .plainVariantName } };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .max_items = 64, .max_string_len = 256, .max_input_bytes = 1024 };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
+    const input = out.written();
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (0..input.len) |cut| {
+        var decoder = zerde.resumable.Decoder(T, .{}, read).init(.{}, arena);
+        _ = try decoder.feed(input[0..cut]);
+        _ = try decoder.feed(input[cut..]);
+        try std.testing.expectEqualDeep(value, try decoder.finish());
+        inline for (.{ wire.Resumable, wire.StreamResumable }, .{ comptime wire.resumableRegionSizes(T, .{}, read).output, comptime wire.streamRegionSizes(T, .{}, read).output }) |Reading, output| {
+            var region: Region = .{};
+            var wired: Reading(T, .{}, read) = undefined;
+            wired.init(region.bytes[0..output], region.base());
+            _ = try wired.feed(input[0..cut]);
+            _ = try wired.feed(input[cut..]);
+            const items = (try wired.finish()).value.list;
+            try std.testing.expectEqual(@as(u32, 3), items.len);
+        }
+    }
+    // A key as long as the name and not the name, and one longer than every name.
+    var decoder = zerde.resumable.Decoder(T, .{}, read).init(.{}, arena);
+    try std.testing.expectError(error.InvalidEnumTag, decoder.feed("\xa1\x64list\x81\xa1\x78\xc8" ++ &@as([200]u8, @splat('X'))));
+    decoder = zerde.resumable.Decoder(T, .{}, read).init(.{}, arena);
+    try std.testing.expectEqual(false, try decoder.feed("\xa1\x64list\x81\xa1\x78\xc8" ++ &@as([150]u8, @splat('X'))));
+
+    inline for (.{ zerde.cbor, zerde.json }, .{ .{ .deterministic = true }, .{} }) |Format, format_cfg| {
+        const Writer = zerde.resumable.Writer(Format, T, .{}, format_cfg);
+        var writer = Writer.init();
+        var window: [Writer.min_window]u8 = undefined;
+        var whole: std.Io.Writer.Allocating = .init(allocator);
+        defer whole.deinit();
+        var steps: usize = 0;
+        while (true) : (steps += 1) {
+            if (steps > 100) return error.TestUnexpectedResult;
+            const filled = try writer.fill(value, &window);
+            try whole.writer.writeAll(window[0..filled.len]);
+            if (filled.done) break;
+        }
+        var expected: std.Io.Writer.Allocating = .init(allocator);
+        defer expected.deinit();
+        try zerde.serializeWith(Format, &expected.writer, value, .{}, format_cfg);
+        try std.testing.expectEqualStrings(expected.written(), whole.written());
+    }
+}
+
+test "a render refuses a simple value that JSON does not have" {
+    for ([_][]const u8{ "\xf7", "\xf0", "\xf8\xff", "\x81\xf7", "\xa1\x61a\xe0" }) |stored| {
+        var render = zerde.resumable.Render(.{}).init();
+        var window: [256]u8 = undefined;
+        try std.testing.expectError(error.UnexpectedToken, render.fill(stored, &window));
+    }
+    var render = zerde.resumable.Render(.{}).init();
+    var window: [256]u8 = undefined;
+    const filled = try render.fill("\x83\xf4\xf5\xf6", &window);
+    try std.testing.expectEqualStrings("[false,true,null]", window[0..filled.len]);
+}
+
+test "a resumable read takes a config of the named type" {
+    const read: zerde.cbor.ReadConfig = .{ .mode = .strict };
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    var decoder = zerde.resumable.Decoder([]const u8, .{}, read).init(.{}, arena_state.allocator());
+    _ = try decoder.feed("\x62ab");
+    try std.testing.expectEqualStrings("ab", try decoder.finish());
+}

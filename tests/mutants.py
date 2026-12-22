@@ -656,7 +656,7 @@ MUTANTS = [
     ("typed.zig", "        const inner = s.someDest(FieldType, dest, level.phase == 0);", "        const inner = s.someDest(FieldType, dest, true);"),
     ("typed.zig", "errdefer for (dest[0..initialized]) |item| s.free(info.child, allocator, item, borrowed_strings);", "errdefer for (dest[0..0]) |item| s.free(info.child, allocator, item, borrowed_strings);"),
     ("resumable.zig", "if (depth > 0 and map[depth - 1] and key[depth - 1] and header.major != 3) return error.UnexpectedType;", "_ = 0;"),
-    ("resumable.zig", "!std.math.isFinite(cbor.floatValue(header))) return error.NonFiniteFloat,", "false) return error.NonFiniteFloat,"),
+    ("resumable.zig", "if (!std.math.isFinite(cbor.floatValue(header))) return error.NonFiniteFloat;", "if (false) return error.NonFiniteFloat;"),
     ("resumable.zig", "if (text_bytes and header.major == 2 and", "if (text_bytes and header.major == 3 and"),
     ("resumable.zig", "        key[top] = false;\n        return;", "        key[top] = false;"),
     ("resumable.zig", "                try cbor.verifyStrict(stored, true);\n                try checkRenderable", "                try checkRenderable"),
@@ -1020,7 +1020,7 @@ MUTANTS = [
     ("chunk.zig", "return cbor.headerIntegerFits(T, (try self.peekHead()).header);", "return false;"),
     ("cbor.zig", "pub const supports_unions = true;\n        pub const has_byte_strings = true;\n        pub const supports_integer_keys = true;\n        /// The encoded form", "pub const supports_unions = true;\n        pub const supports_integer_keys = true;\n        /// The encoded form"),
     ("chunk.zig", "pub const has_byte_strings = true;\n        pub const supports_integer_keys = true;", "pub const supports_integer_keys = true;"),
-    ("resumable.zig", "if (meta.unionRepr(T) != .untagged) for (info.field_names) |name| {", "if (true) for (info.field_names) |name| {"),
+    ("resumable.zig", "if (meta.unionRepr(T) != .untagged) longest = @max", "if (true) longest = @max"),
     ("resumable.zig", "break :blk 1 + most;", "break :blk 1;"),
     ("resumable.zig", "const step = if (meta.unionRepr(T) == .untagged) 0 else wrapFrames(PayloadType);", "const step = wrapFrames(PayloadType);"),
     ("wire.zig", "most.most(typedOwned(variant.type, variant.bounds, cfg, limits, depth + untagged.unionDepth(T)))", "most.most(typedOwned(variant.type, variant.bounds, cfg, limits, depth + 1))"),
@@ -1113,6 +1113,9 @@ MUTANTS = [
     ("typed_resume.zig", "level.cap = if (comptime @hasDecl(Sink, \"fixed_regions\")) count else", "_ = Sink;\n    level.cap ="),
     ("typed.zig", "if (comptime @hasDecl(Sink, \"fixed_regions\") or !@hasDecl", "if (comptime !@hasDecl"),
     ("msgpack.zig", "if (len > self.bytesLeft() / per_item) return error.UnexpectedEndOfInput;", "_ = per_item;"),
+    ("resumable.zig", "longest = @max(longest, typed.longestVariantName(T, info, cfg));", "for (info.field_names) |name| {\n                    longest = @max(longest, name.len);\n                };"),
+    ("resumable.zig", "                else => return error.UnexpectedToken,\n            },\n            else => {},", "                else => {},\n            },\n            else => {},"),
+    ("chunk.zig", "\"max_depth\", @as(usize, cbor.max_nesting)", "\"max_depth\", cbor.max_nesting"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

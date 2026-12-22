@@ -125,15 +125,15 @@ pub fn Reader(comptime Config: type) type {
         }
 
         pub fn maxDepth(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_depth", cbor.max_nesting);
+            return cbor.readOption(self.cfg, "max_depth", @as(usize, cbor.max_nesting));
         }
 
         pub fn maxItems(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_items", std.math.maxInt(usize));
+            return cbor.readOption(self.cfg, "max_items", @as(usize, std.math.maxInt(usize)));
         }
 
         pub fn maxStringLen(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_string_len", std.math.maxInt(usize));
+            return cbor.readOption(self.cfg, "max_string_len", @as(usize, std.math.maxInt(usize)));
         }
 
         pub fn maxInputBytes(self: *const Self) usize {
