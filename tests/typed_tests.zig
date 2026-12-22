@@ -11706,6 +11706,8 @@ test "a head that claims more items than the input holds takes no memory for the
         var peak: PeakAllocator = .init(allocator);
         try std.testing.expectError(error.UnexpectedEndOfInput, zerde.parseSlice(zerde.msgpack, []const Big, peak.allocator(), "\xdd\xff\xff\xff\xff"));
         try std.testing.expectError(error.UnexpectedEndOfInput, zerde.value.parseSlice(zerde.msgpack, peak.allocator(), "\xdf\xff\xff\xff\xff\xa1a\x00"));
+        // Refused at the head, before the first item has any room.
+        try std.testing.expectEqual(@as(usize, 0), peak.largest);
         // Items that the input has a byte for each, and no more.
         var claim: [65536]u8 = @splat(0x00);
         claim[0..5].* = .{ 0xdd, 0x00, 0x00, 0xff, 0xfb };
@@ -11802,6 +11804,30 @@ test "a list that grows as it is read has every item, whole and in chunks" {
     _ = try decoder.feed(out.written()[0..70_001]);
     _ = try decoder.feed(out.written()[70_001..]);
     try std.testing.expectEqualDeep(map_items.items, (try decoder.finish()).entries);
+}
+
+test "a resumable wire read allocates a long list once, so a region of the documented size holds it" {
+    const Item = struct {
+        s: []const u8,
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .s = .{ .max_len = 1 } } };
+    };
+    const T = struct {
+        items: []const Item,
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .items = .{ .max_len = 10_000 } } };
+    };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .max_items = 40_000, .max_string_len = 8, .max_input_bytes = 200_000 };
+    const sizes = comptime wire.resumableRegionSizes(T, .{}, read);
+    // 10,000 spans take 80 KB, more than the first allocation of a list that grows.
+    const items: [10_000]Item = @splat(.{ .s = "x" });
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.cbor, &out.writer, T{ .items = &items }, .{}, .{ .deterministic = true });
+    const region = try allocator.alignedAlloc(u8, .@"16", sizes.output);
+    defer allocator.free(region);
+    var decoder: wire.Resumable(T, .{}, read) = undefined;
+    decoder.init(region, @intFromPtr(region.ptr));
+    _ = try decoder.feed(out.written());
+    try std.testing.expectEqual(@as(u32, 10_000), (try decoder.finish()).value.items.len);
 }
 
 test "growing a list loses no item when an allocation fails" {

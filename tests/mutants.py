@@ -1115,7 +1115,7 @@ MUTANTS = [
     ("msgpack.zig", "if (len > self.bytesLeft() / per_item) return error.UnexpectedEndOfInput;", "_ = per_item;"),
     ("resumable.zig", "longest = @max(longest, typed.longestVariantName(T, info, cfg));", "for (info.field_names) |name| {\n                    longest = @max(longest, name.len);\n                };"),
     ("resumable.zig", "                else => return error.UnexpectedToken,\n            },\n            else => {},", "                else => {},\n            },\n            else => {},"),
-    ("chunk.zig", "\"max_depth\", @as(usize, cbor.max_nesting)", "\"max_depth\", cbor.max_nesting"),
+    ("chunk.zig", "\"max_items\", @as(usize, std.math.maxInt(usize))", "\"max_items\", std.math.maxInt(usize)"),
     ("zon_read.zig", "            try self.checkTokens();\n", ""),
     ("zon_read.zig", "braces > max_nesting or foreign", "braces > max_nesting + 1 or foreign"),
     ("zon_read.zig", ".r_brace => braces -|= 1,", ".r_brace => {},"),
