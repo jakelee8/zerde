@@ -12214,6 +12214,9 @@ test "bson skips an unknown member of any type, and refuses it in a field" {
         try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: ?i32 }, allocator, refused));
         try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: struct {} }, allocator, refused));
         try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: []const u8 }, allocator, refused));
+        // Fields whose read goes by the kind of the value alone.
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: enum { x } }, allocator, refused));
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: [12]u8 }, allocator, refused));
     }
     // A type that the specification does not define.
     const undefined_type = try bsonDocument("\x55x\x00");

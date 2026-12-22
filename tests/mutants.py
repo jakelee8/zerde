@@ -1338,6 +1338,7 @@ MUTANTS = [
     ("bson.zig", "return if (std.enums.tagName(BsonType, tag) == null) error.UnsupportedBsonType else error.UnexpectedType;", "return if (tag == .null) error.UnsupportedBsonType else error.UnexpectedType;"),
     ("yaml_read.zig", "if (text.len > \"false\".len and std.ascii", "if (text.len > \"null\".len and std.ascii"),
     ("yaml.zig", "'a'...'h', 'j'...'m', 'o'...'z', 'A'...'H'", "'a'...'h', 'i'...'m', 'o'...'z', 'A'...'H'"),
+    ("bson.zig", "_ => error.UnsupportedBsonType,\n            };", "_ => .null,\n            };"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
