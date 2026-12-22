@@ -37,6 +37,10 @@
 - A value read from a default is allocated like one read from the input, so a read of a struct with a string, slice or pointer default needs `zerde.free` (or an arena) also when the input does not name the field. `zerdeFree` is called for a default too.
 - MessagePack refuses an array or map whose head states more items than the input has bytes for (`error.UnexpectedEndOfInput`), and the binary format a list of items without size longer than `max_input_bytes` (`error.LengthOutOfBounds`).
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
+- The YAML reader takes a stated subset of YAML 1.2 and refuses the rest, which it read with data dropped or changed: anchors, aliases, tags, block scalars, flow mappings other than `{}`, complex keys, directives and a second document (`error.UnsupportedYamlFeature`), a line that nothing takes or that continues a scalar (`error.InvalidYamlIndentation`), text after a value and a plain scalar that holds `: ` or starts with an indicator (`error.UnexpectedToken`), an empty item of a flow sequence (`error.InvalidYamlFlowSequence`, `[1,]` is `[1]`) and a control character other than a tab (`error.InvalidYamlCharacter`).
+- YAML `yes`, `no`, `on`, `off`, `y` and `n` without quotes are text, which a `bool` field also reads. Booleans are `true` and `false`, capitalized or in capitals too; other spellings such as `tRue` are text. `Null` and `NULL` are null. A plain `# ...` after a value is a comment.
+- TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML 1.0 counts it, through headers and dotted keys (`error.DuplicateField`).
+- TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers also in a document that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
 
 ### Added
 
@@ -157,6 +161,9 @@
 - A few bytes that state a long list made a CBOR, MessagePack, binary or resumable read allocate for the whole of it at once (5 bytes asked for 34 GB). The memory now follows the input: a list of at most 64 KiB, or of items about as large as their bytes, is one exact allocation, and any other grows as its items arrive.
 - `resumable.Decoder` and `resumable.Writer` measured a union's Zig variant names, not its names on the wire. With `rename` or `rename_all` a longer name overflowed the decoder's key buffer, and a write with a window of `min_window` bytes made no progress.
 - A `cbor.ReadConfig` value (not only an anonymous literal) compiles as the config of a resumable read.
+- A short invalid TOML document (`a = [["b"]`) and a YAML mapping that repeats an escaped key freed memory twice, and both readers leaked on other failures. The document of a read is freed as one arena.
+- Deeply nested TOML and YAML input overflowed the stack, and a document of many keys took quadratic time.
+- The YAML reader dropped every line after an indentless sequence, and read a comment, a tab after `:` or a byte order mark as part of a value or a key. A TOML tab inside a string was refused.
 
 ## 0.1.0
 

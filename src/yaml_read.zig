@@ -1,18 +1,22 @@
 //! YAML read-side parser and typed deserializer bridge.
 //!
-//! This parser intentionally targets a practical YAML subset that matches the
-//! writer in `yaml.zig`: block mappings, block sequences of compound values,
-//! flow sequences of scalar values, plain scalars, and quoted scalars.
+//! This parser takes a subset of YAML 1.2 and refuses everything outside it, so that no input is read with data dropped or
+//! changed. The subset is block mappings and block sequences, single-line flow sequences, the empty map `{}`, and plain and
+//! quoted scalars, in one document. Anchors, aliases, tags, block scalars, flow mappings, complex keys, directives, more than
+//! one document and scalars over more than one line are errors.
 
 const std = @import("std");
 const diagnostic_mod = @import("diagnostic.zig");
 const Allocator = std.mem.Allocator;
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
+const document = @import("document.zig");
 
-const Number = typed.Number;
 const StringToken = typed.StringToken;
-const ValueKind = typed.ValueKind;
+const Node = document.Node;
+const Array = document.Array;
+const Table = document.Table;
+const Float = document.Float;
 
 pub const ParseError = anyerror;
 
@@ -21,120 +25,26 @@ pub const ReadConfig = struct {
     borrow_strings: bool = false,
 };
 
-/// A YAML float: its value, and whether it is infinite only because its text is too large for a double (`1e999`), which a
-/// float field refuses (`error.FloatOutOfRange`) where `.inf` is a value.
-pub const Float = struct {
-    value: f64,
-    out_of_range: bool = false,
-};
-
-const Node = union(enum) {
-    null,
-    bool: bool,
-    integer: i128,
-    float: Float,
-    string: StringToken,
-    array: *ArrayNode,
-    table: *Table,
-
-    fn kind(self: Node) ValueKind {
-        return switch (self) {
-            .null => .null,
-            .bool => .bool,
-            .integer, .float => .number,
-            .string => .string,
-            .array => .array,
-            .table => .object,
-        };
-    }
-
-    fn deinit(self: Node, allocator: Allocator) void {
-        switch (self) {
-            .null, .bool, .integer, .float => {},
-            .string => |token| token.deinit(allocator),
-            .array => |array| array.deinit(allocator),
-            .table => |table| table.deinit(allocator),
-        }
-    }
-};
-
-const ArrayNode = struct {
-    items: std.ArrayList(Node) = .empty,
-
-    fn create(allocator: Allocator) !*ArrayNode {
-        const array = try allocator.create(ArrayNode);
-        array.* = .{};
-        return array;
-    }
-
-    fn append(self: *ArrayNode, allocator: Allocator, item: Node) !void {
-        try self.items.append(allocator, item);
-    }
-
-    fn deinit(self: *ArrayNode, allocator: Allocator) void {
-        for (self.items.items) |item| item.deinit(allocator);
-        self.items.deinit(allocator);
-        allocator.destroy(self);
-    }
-};
-
-const Entry = struct {
-    key: StringToken,
-    value: Node,
-};
-
-const Table = struct {
-    entries: std.ArrayList(Entry) = .empty,
-
-    fn create(allocator: Allocator) !*Table {
-        const table = try allocator.create(Table);
-        table.* = .{};
-        return table;
-    }
-
-    fn findEntry(self: *Table, key: []const u8) ?*Entry {
-        for (self.entries.items) |*entry| {
-            if (std.mem.eql(u8, entry.key.bytes, key)) return entry;
-        }
-        return null;
-    }
-
-    fn addEntry(self: *Table, allocator: Allocator, key: StringToken, value: Node) !void {
-        if (self.findEntry(key.bytes) != null) {
-            key.deinit(allocator);
-            return error.DuplicateField;
-        }
-        try self.entries.append(allocator, .{
-            .key = key,
-            .value = value,
-        });
-    }
-
-    fn deinit(self: *Table, allocator: Allocator) void {
-        for (self.entries.items) |entry| {
-            entry.key.deinit(allocator);
-            entry.value.deinit(allocator);
-        }
-        self.entries.deinit(allocator);
-        allocator.destroy(self);
-    }
-};
-
-const Frame = union(enum) {
-    array: struct {
-        array: *ArrayNode,
-        index: usize,
-    },
-    object: struct {
-        table: *Table,
-        index: usize,
-    },
-};
-
 const Line = struct {
     indent: usize,
     content: []const u8,
 };
+
+pub const YamlDeserializer = document.Deserializer(struct {
+    pub const nesting_error = error.YamlNestingTooDeep;
+    pub const state_error = error.InvalidYamlState;
+
+    pub fn parse(arena: Allocator, input: []const u8, offset: *?usize) !document.Parsed {
+        var parser = Parser{ .arena = arena, .input = input };
+        parser.loadLines() catch |err| {
+            // Allocation failures have no input position, so the offset stays unset for them.
+            offset.* = parser.failure_offset;
+            return err;
+        };
+        errdefer offset.* = parser.errorOffset();
+        return .{ .root = try parser.parseDocument(), .empty = parser.lines.items.len == 0 };
+    }
+});
 
 /// Like `sliceDeserializer`, but records the failing input offset in `diagnostic` when the document does not parse.
 pub fn sliceDeserializerWithDiagnostic(
@@ -142,18 +52,18 @@ pub fn sliceDeserializerWithDiagnostic(
     input: []const u8,
     comptime cfg: anytype,
     diagnostic: *diagnostic_mod.Diagnostic,
-) !YamlDeserializer(@TypeOf(cfg)) {
-    return YamlDeserializer(@TypeOf(cfg)).initWithDiagnostic(allocator, input, false, cfg, diagnostic);
+) !YamlDeserializer {
+    return YamlDeserializer.init(allocator, input, false, effectiveBorrowStrings(cfg), diagnostic);
 }
 
-pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !YamlDeserializer(@TypeOf(cfg)) {
+pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !YamlDeserializer {
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     errdefer allocator.free(input);
-    return YamlDeserializer(@TypeOf(cfg)).init(allocator, input, true, cfg);
+    return YamlDeserializer.init(allocator, input, true, effectiveBorrowStrings(cfg), null);
 }
 
-pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !YamlDeserializer(@TypeOf(cfg)) {
-    return YamlDeserializer(@TypeOf(cfg)).init(allocator, input, false, cfg);
+pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !YamlDeserializer {
+    return YamlDeserializer.init(allocator, input, false, effectiveBorrowStrings(cfg), null);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -207,250 +117,40 @@ pub fn parseSliceAliasedWith(
     return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
-pub fn YamlDeserializer(comptime Config: type) type {
-    return struct {
-        input: []const u8,
-        cfg: Config,
-        owns_input: bool,
-        root: Node,
-        current: ?*const Node = null,
-        stack: [128]Frame = undefined,
-        stack_len: usize = 0,
-        empty_document: bool = false,
-        empty_table: Table = .{},
+/// The entry of a block mapping: its key, and what follows the colon, without the space before it.
+const KeyedRest = struct {
+    key: StringToken,
+    rest: []const u8,
+};
 
-        const Self = @This();
-
-        fn init(allocator: Allocator, input: []const u8, owns_input: bool, cfg: Config) !Self {
-            return initWithDiagnostic(allocator, input, owns_input, cfg, null);
-        }
-
-        fn initWithDiagnostic(
-            allocator: Allocator,
-            input: []const u8,
-            owns_input: bool,
-            cfg: Config,
-            diagnostic: ?*diagnostic_mod.Diagnostic,
-        ) !Self {
-            var parser = Parser{ .input = input, .borrow_strings = effectiveBorrowStrings(cfg) };
-            defer parser.deinit(allocator);
-            parser.loadLines(allocator) catch |err| {
-                // Allocation failures have no input position, so the offset stays unset for them.
-                if (diagnostic) |d| d.location.offset = parser.failure_offset;
-                return err;
-            };
-
-            const root = parser.parseDocument(allocator) catch |err| {
-                if (diagnostic) |d| d.location.offset = parser.errorOffset();
-                return err;
-            };
-            return .{
-                .input = input,
-                .cfg = cfg,
-                .owns_input = owns_input,
-                .root = root,
-                .empty_document = parser.lines.items.len == 0,
-            };
-        }
-
-        pub fn deinit(self: *Self, allocator: Allocator) void {
-            self.root.deinit(allocator);
-            if (self.owns_input) allocator.free(@constCast(self.input));
-        }
-
-        pub fn finish(self: *Self) !void {
-            _ = self.cfg;
-        }
-
-        pub fn borrowStrings(self: *Self) bool {
-            return effectiveBorrowStrings(self.cfg);
-        }
-
-        pub fn peekKind(self: *Self) !ValueKind {
-            return self.currentNode().kind();
-        }
-
-        pub fn readNull(self: *Self) !void {
-            switch (self.currentNode().*) {
-                .null => {},
-                else => return error.UnexpectedType,
-            }
-        }
-
-        pub fn readBool(self: *Self) !bool {
-            return switch (self.currentNode().*) {
-                .bool => |value| value,
-                else => error.UnexpectedType,
-            };
-        }
-
-        pub fn readNumber(self: *Self) !Number {
-            return switch (self.currentNode().*) {
-                .integer => |value| .{ .integer = value },
-                .float => |float| .{ .float = float.value },
-                else => error.UnexpectedType,
-            };
-        }
-
-        /// A float field takes an integer or a float, and refuses a number too large for `T` as JSON does.
-        pub fn readFloat(self: *Self, comptime T: type) !T {
-            return switch (self.currentNode().*) {
-                .integer => |value| typed.narrowFloat(T, @floatFromInt(value)),
-                .float => |float| if (float.out_of_range) error.FloatOutOfRange else typed.narrowFloat(T, float.value),
-                else => error.UnexpectedType,
-            };
-        }
-
-        pub fn readString(self: *Self, allocator: Allocator) !StringToken {
-            return switch (self.currentNode().*) {
-                .string => |token| self.handOut(allocator, token),
-                else => error.UnexpectedType,
-            };
-        }
-
-        /// A name that is only compared, from the document.
-        pub fn readStringShort(self: *Self, comptime cap: usize, _: *[cap]u8) !typed.ShortText {
-            return switch (self.currentNode().*) {
-                .string => |token| if (token.bytes.len > cap) .long else .{ .text = token.bytes },
-                else => error.UnexpectedType,
-            };
-        }
-
-        /// The document's token for the typed layer. The document goes when the read ends, so a read that keeps the bytes it is
-        /// given (an aliased one) gets its own copy of a string with escapes, which is not in the input.
-        fn handOut(self: *Self, allocator: Allocator, token: StringToken) !StringToken {
-            if (token.allocated and self.borrowStrings()) return .{ .bytes = try allocator.dupe(u8, token.bytes), .allocated = true };
-            return .{ .bytes = token.bytes, .allocated = false };
-        }
-
-        pub fn beginArray(self: *Self) !void {
-            const array = switch (self.currentNode().*) {
-                .array => |value| value,
-                else => return error.UnexpectedType,
-            };
-
-            try self.push(.{
-                .array = .{
-                    .array = array,
-                    .index = 0,
-                },
-            });
-        }
-
-        pub fn beginArrayLen(self: *Self) !?usize {
-            const array = switch (self.currentNode().*) {
-                .array => |value| value,
-                else => return error.UnexpectedType,
-            };
-
-            try self.push(.{
-                .array = .{
-                    .array = array,
-                    .index = 0,
-                },
-            });
-            return array.items.items.len;
-        }
-
-        pub fn nextArrayItem(self: *Self) !bool {
-            const frame = switch (self.currentFrame().*) {
-                .array => |*array_frame| array_frame,
-                else => return error.InvalidYamlState,
-            };
-
-            if (frame.index >= frame.array.items.items.len) {
-                _ = self.pop();
-                return false;
-            }
-
-            self.current = &frame.array.items.items[frame.index];
-            frame.index += 1;
-            return true;
-        }
-
-        pub fn beginObject(self: *Self) !void {
-            const table = switch (self.currentNode().*) {
-                .table => |value| value,
-                // An empty document is the serialized form of a struct without fields.
-                .null => if (self.empty_document and self.current == null) &self.empty_table else return error.UnexpectedType,
-                else => return error.UnexpectedType,
-            };
-
-            try self.push(.{
-                .object = .{
-                    .table = table,
-                    .index = 0,
-                },
-            });
-        }
-
-        /// A key that is only compared: it lies in the document, or in the input, until the read ends.
-        pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
-            _ = allocator;
-            const key = (try self.nextKey()) orelse return null;
-            return .{ .bytes = key.bytes, .allocated = false };
-        }
-
-        /// The next key of a `SortedMap`, which keeps it.
-        pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
-            const key = (try self.nextKey()) orelse return null;
-            return try self.handOut(allocator, key);
-        }
-
-        fn nextKey(self: *Self) !?StringToken {
-            const frame = switch (self.currentFrame().*) {
-                .object => |*object_frame| object_frame,
-                else => return error.InvalidYamlState,
-            };
-
-            if (frame.index >= frame.table.entries.items.len) {
-                _ = self.pop();
-                return null;
-            }
-
-            const entry = &frame.table.entries.items[frame.index];
-            frame.index += 1;
-            self.current = &entry.value;
-            return entry.key;
-        }
-
-        pub fn skipValue(self: *Self, allocator: Allocator) !void {
-            _ = self;
-            _ = allocator;
-        }
-
-        fn currentNode(self: *Self) *const Node {
-            return self.current orelse &self.root;
-        }
-
-        fn push(self: *Self, frame: Frame) !void {
-            if (self.stack_len == self.stack.len) return error.YamlNestingTooDeep;
-            self.stack[self.stack_len] = frame;
-            self.stack_len += 1;
-        }
-
-        fn pop(self: *Self) Frame {
-            self.stack_len -= 1;
-            return self.stack[self.stack_len];
-        }
-
-        fn currentFrame(self: *Self) *Frame {
-            return &self.stack[self.stack_len - 1];
-        }
-    };
-}
+/// A value at the start of a text, and the text after it.
+const Scanned = struct {
+    node: Node,
+    rest: []const u8,
+};
 
 const Parser = struct {
+    arena: Allocator,
     input: []const u8,
-    borrow_strings: bool,
     lines: std.ArrayList(Line) = .empty,
     line_index: usize = 0,
+    /// The collections open around the node being read.
+    depth: usize = 0,
     /// Input offset at which `loadLines` rejected the document, if the failure has a position.
     failure_offset: ?usize = null,
 
-    fn deinit(self: *Parser, allocator: Allocator) void {
-        self.lines.deinit(allocator);
-    }
+    const Error = Allocator.Error || error{
+        DuplicateField,
+        UnexpectedToken,
+        ExpectedMappingKey,
+        InvalidYamlCharacter,
+        InvalidYamlIndentation,
+        InvalidYamlString,
+        InvalidYamlEscape,
+        InvalidYamlFlowSequence,
+        UnsupportedYamlFeature,
+        YamlNestingTooDeep,
+    };
 
     /// Input offset of the line being parsed, or the end of input once all lines are consumed.
     fn errorOffset(self: *const Parser) usize {
@@ -458,293 +158,382 @@ const Parser = struct {
         return @intFromPtr(self.lines.items[self.line_index].content.ptr) - @intFromPtr(self.input.ptr);
     }
 
-    fn parseDocument(self: *Parser, allocator: Allocator) ParseError!Node {
+    fn parseDocument(self: *Parser) Error!Node {
         if (self.lines.items.len == 0) return .null;
-        return self.parseNode(allocator, self.lines.items[0].indent);
+        const root = try self.parseNode();
+        // A line that no node took is misplaced, or continues a scalar of more than one line.
+        if (self.line_index < self.lines.items.len) return error.InvalidYamlIndentation;
+        return root;
     }
 
-    fn parseNode(self: *Parser, allocator: Allocator, indent: usize) ParseError!Node {
-        if (self.line_index >= self.lines.items.len) return .null;
-
+    /// The node that starts on the current line.
+    fn parseNode(self: *Parser) Error!Node {
         const line = self.lines.items[self.line_index];
-        if (line.indent != indent) return error.InvalidYamlIndentation;
+        if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
 
-        if (isSequenceLine(line.content)) {
-            return .{ .array = try self.parseSequence(allocator, indent) };
-        }
+        try checkStart(line.content);
+        if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, first) };
 
-        if (findMapSeparator(line.content) != null) {
-            return .{ .table = try self.parseMap(allocator, indent) };
-        }
-
-        const value = try self.parseInlineValue(allocator, line.content);
+        const value = try self.parseInlineValue(line.content);
         self.line_index += 1;
         return value;
     }
 
-    fn parseMap(self: *Parser, allocator: Allocator, indent: usize) ParseError!*Table {
-        const table = try Table.create(allocator);
-        errdefer table.deinit(allocator);
+    fn enter(self: *Parser) Error!void {
+        if (self.depth == document.max_nesting) return error.YamlNestingTooDeep;
+        self.depth += 1;
+    }
 
-        while (self.line_index < self.lines.items.len) {
+    fn parseMap(self: *Parser, indent: usize, first: KeyedRest) Error!*Table {
+        try self.enter();
+        defer self.depth -= 1;
+        const table = try self.newTable();
+
+        var entry = first;
+        while (true) {
+            const value = try self.parseEntryValue(indent, entry.rest);
+            try table.add(self.arena, entry.key, value);
+
+            if (self.line_index >= self.lines.items.len) break;
             const line = self.lines.items[self.line_index];
             if (line.indent != indent or isSequenceLine(line.content)) break;
-            if (findMapSeparator(line.content) == null) break;
-            try self.parseMapEntryContent(allocator, table, indent, line.content);
+            try checkStart(line.content);
+            entry = try self.splitEntry(line.content) orelse break;
         }
 
         return table;
     }
 
-    fn parseSequence(self: *Parser, allocator: Allocator, indent: usize) ParseError!*ArrayNode {
-        const array = try ArrayNode.create(allocator);
-        errdefer array.deinit(allocator);
+    /// The value of the entry of a mapping at `indent`, whose colon is followed by `rest`.
+    fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!Node {
+        if (rest.len != 0 and rest[0] != '#') {
+            const value = try self.parseInlineValue(rest);
+            self.line_index += 1;
+            return value;
+        }
+
+        // The block below: more indented, or a sequence at the key's own column.
+        self.line_index += 1;
+        if (self.line_index < self.lines.items.len) {
+            const next = self.lines.items[self.line_index];
+            if (next.indent > indent or (next.indent == indent and isSequenceLine(next.content))) return self.parseNode();
+        }
+        return .null;
+    }
+
+    fn parseSequence(self: *Parser, indent: usize) Error!*Array {
+        try self.enter();
+        defer self.depth -= 1;
+        const array = try self.newArray();
 
         while (self.line_index < self.lines.items.len) {
             const line = self.lines.items[self.line_index];
             if (line.indent != indent or !isSequenceLine(line.content)) break;
 
-            const rest = trimLeftSpaces(line.content[1..]);
-            if (rest.len == 0) {
+            const rest = trimStart(line.content[1..]);
+            var value: Node = .null;
+            if (rest.len == 0 or rest[0] == '#') {
                 self.line_index += 1;
-                var value: Node = .null;
                 if (self.line_index < self.lines.items.len and self.lines.items[self.line_index].indent > indent) {
-                    value = try self.parseNode(allocator, self.lines.items[self.line_index].indent);
+                    value = try self.parseNode();
                 }
-                try array.append(allocator, value);
-                continue;
+            } else {
+                // The item's content is a node at its own column, so this line becomes the first line of that node.
+                self.lines.items[self.line_index] = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+                value = try self.parseNode();
             }
-
-            if (findMapSeparator(rest) != null) {
-                const table = try self.parseSequenceItemMap(allocator, indent, rest);
-                try array.append(allocator, .{ .table = table });
-                continue;
-            }
-
-            const value = try self.parseInlineValue(allocator, rest);
-            self.line_index += 1;
-            try array.append(allocator, value);
+            try array.items.append(self.arena, value);
         }
 
         return array;
     }
 
-    fn parseSequenceItemMap(self: *Parser, allocator: Allocator, item_indent: usize, first_content: []const u8) ParseError!*Table {
-        const table = try Table.create(allocator);
-        errdefer table.deinit(allocator);
+    /// The key at the start of `content` and what follows its colon, or null when `content` is not the entry of a mapping.
+    fn splitEntry(self: *Parser, content: []const u8) Error!?KeyedRest {
+        switch (content[0]) {
+            '"', '\'' => {
+                const quoted = try self.parseQuoted(content);
+                const after = trimStart(quoted.rest);
+                if (after.len == 0 or after[0] != ':' or !endsToken(after, 1)) return null;
+                return .{ .key = quoted.token, .rest = trimStart(after[1..]) };
+            },
+            '[', '{' => return null,
+            else => {},
+        }
+        for (content, 0..) |char, i| {
+            if (char == '#' and i != 0 and isSpace(content[i - 1])) break;
+            if (char != ':' or !endsToken(content, i + 1)) continue;
+            const key = std.mem.trimEnd(u8, content[0..i], " \t");
+            if (key.len == 0) return error.ExpectedMappingKey;
+            return .{ .key = .{ .bytes = key, .allocated = false }, .rest = trimStart(content[i + 1 ..]) };
+        }
+        return null;
+    }
 
-        try self.parseMapEntryContent(allocator, table, item_indent, first_content);
+    /// The value that the rest of a line is, with nothing but a comment after it.
+    fn parseInlineValue(self: *Parser, text: []const u8) Error!Node {
+        const scanned = try self.scanValue(text, .block);
+        if (scanned.rest.len != 0) {
+            const after = trimStart(scanned.rest);
+            if (after.len == scanned.rest.len or after[0] != '#') return error.UnexpectedToken;
+        }
+        return scanned.node;
+    }
 
-        if (self.line_index >= self.lines.items.len or self.lines.items[self.line_index].indent <= item_indent) {
-            return table;
+    /// The value at the start of `text`, which is not empty.
+    fn scanValue(self: *Parser, text: []const u8, comptime context: enum { block, flow }) Error!Scanned {
+        try checkStart(text);
+        switch (text[0]) {
+            '"', '\'' => {
+                const quoted = try self.parseQuoted(text);
+                return .{ .node = .{ .string = quoted.token }, .rest = quoted.rest };
+            },
+            '[' => return self.parseFlowSequence(text),
+            // `checkStart` leaves `{}`, a container like any other.
+            '{' => {
+                try self.enter();
+                self.depth -= 1;
+                return .{ .node = .{ .table = try self.newTable() }, .rest = text[2..] };
+            },
+            // A comment: only an item of a flow sequence can start with one here.
+            '#' => return error.InvalidYamlFlowSequence,
+            else => {},
         }
 
-        const continuation_indent = self.lines.items[self.line_index].indent;
-        while (self.line_index < self.lines.items.len) {
-            const line = self.lines.items[self.line_index];
-            if (line.indent != continuation_indent or isSequenceLine(line.content)) break;
-            if (findMapSeparator(line.content) == null) break;
-            try self.parseMapEntryContent(allocator, table, continuation_indent, line.content);
+        var end: usize = 0;
+        while (end < text.len) : (end += 1) {
+            const char = text[end];
+            if (char == '#' and end != 0 and isSpace(text[end - 1])) break;
+            if (context == .flow and isFlowIndicator(char)) break;
+            if (char != ':') continue;
+            if (context == .block) {
+                if (endsToken(text, end + 1)) return error.UnexpectedToken;
+            } else if (endsToken(text, end + 1) or isFlowIndicator(text[end + 1])) {
+                return error.UnsupportedYamlFeature;
+            }
         }
+        const plain = std.mem.trimEnd(u8, text[0..end], " \t");
+        const node: Node = switch (classifyScalar(plain)) {
+            .null => .null,
+            .bool => |value| .{ .bool = value },
+            .bool_word => |value| .{ .bool_word = .{ .text = plain, .value = value } },
+            .integer => |value| .{ .integer = value },
+            .float => |float| .{ .float = float },
+            .string => .{ .string = .{ .bytes = plain, .allocated = false } },
+        };
+        return .{ .node = node, .rest = text[plain.len..] };
+    }
 
+    fn parseFlowSequence(self: *Parser, text: []const u8) Error!Scanned {
+        try self.enter();
+        defer self.depth -= 1;
+        const array = try self.newArray();
+
+        var rest = trimStart(text[1..]);
+        while (true) {
+            if (rest.len == 0) return error.InvalidYamlFlowSequence;
+            if (rest[0] == ']') return .{ .node = .{ .array = array }, .rest = rest[1..] };
+            if (rest[0] == ',') return error.InvalidYamlFlowSequence;
+
+            const item = try self.scanValue(rest, .flow);
+            try array.items.append(self.arena, item.node);
+
+            rest = trimStart(item.rest);
+            if (rest.len == 0) return error.InvalidYamlFlowSequence;
+            switch (rest[0]) {
+                ',' => rest = trimStart(rest[1..]),
+                ']' => {},
+                // A pair, as in `[a: 1]`.
+                ':' => return error.UnsupportedYamlFeature,
+                else => return error.InvalidYamlFlowSequence,
+            }
+        }
+    }
+
+    /// The quoted string at the start of `text`, borrowed from the input unless it has an escape.
+    fn parseQuoted(self: *Parser, text: []const u8) Error!struct { token: StringToken, rest: []const u8 } {
+        const quote = text[0];
+        var out: std.ArrayList(u8) = .empty;
+        var index: usize = 1;
+        var chunk_start: usize = 1;
+        while (index < text.len) {
+            const char = text[index];
+            if (quote == '\'' and char == '\'' and index + 1 < text.len and text[index + 1] == '\'') {
+                try out.appendSlice(self.arena, text[chunk_start .. index + 1]);
+                index += 2;
+                chunk_start = index;
+            } else if (char == quote) {
+                var token: StringToken = .{ .bytes = text[1..index], .allocated = false };
+                if (chunk_start != 1) {
+                    try out.appendSlice(self.arena, text[chunk_start..index]);
+                    token = .{ .bytes = out.items, .allocated = true };
+                }
+                return .{ .token = token, .rest = text[index + 1 ..] };
+            } else if (quote == '"' and char == '\\') {
+                try out.appendSlice(self.arena, text[chunk_start..index]);
+                index = try self.appendEscape(&out, text, index + 1);
+                chunk_start = index;
+            } else {
+                index += 1;
+            }
+        }
+        return error.InvalidYamlString;
+    }
+
+    /// Appends what the escape at `text[start]`, after the backslash, stands for, and returns the index after it.
+    fn appendEscape(self: *Parser, out: *std.ArrayList(u8), text: []const u8, start: usize) Error!usize {
+        if (start >= text.len) return error.InvalidYamlEscape;
+        var index = start + 1;
+        const codepoint: u32 = switch (text[start]) {
+            '0' => 0,
+            'a' => 0x07,
+            'b' => 0x08,
+            't', '\t' => '\t',
+            'n' => '\n',
+            'v' => 0x0b,
+            'f' => 0x0c,
+            'r' => '\r',
+            'e' => 0x1b,
+            ' ', '"', '/', '\\' => text[start],
+            'N' => 0x85,
+            '_' => 0xa0,
+            'L' => 0x2028,
+            'P' => 0x2029,
+            'x', 'u', 'U' => |kind| blk: {
+                const digits: usize = switch (kind) {
+                    'x' => 2,
+                    'u' => 4,
+                    else => 8,
+                };
+                if (digits > text.len - index) return error.InvalidYamlEscape;
+                var value: u32 = 0;
+                for (text[index..][0..digits]) |digit| {
+                    value = value << 4 | (std.fmt.charToDigit(digit, 16) catch return error.InvalidYamlEscape);
+                }
+                index += digits;
+                break :blk value;
+            },
+            else => return error.InvalidYamlEscape,
+        };
+        // A surrogate and a value above U+10FFFF are no characters.
+        var utf8: [4]u8 = undefined;
+        const scalar = std.math.cast(u21, codepoint) orelse return error.InvalidYamlEscape;
+        const len = std.unicode.utf8Encode(scalar, &utf8) catch return error.InvalidYamlEscape;
+        try out.appendSlice(self.arena, utf8[0..len]);
+        return index;
+    }
+
+    fn newTable(self: *Parser) Error!*Table {
+        const table = try self.arena.create(Table);
+        table.* = .{};
         return table;
     }
 
-    fn parseMapEntryContent(self: *Parser, allocator: Allocator, table: *Table, indent: usize, content: []const u8) ParseError!void {
-        const separator = findMapSeparator(content) orelse return error.ExpectedMappingSeparator;
-        const raw_key = trimRightSpaces(content[0..separator]);
-        if (raw_key.len == 0) return error.ExpectedMappingKey;
-
-        const key = try self.parseKeyToken(allocator, raw_key);
-        errdefer key.deinit(allocator);
-
-        const rest = trimLeftSpaces(content[separator + 1 ..]);
-        self.line_index += 1;
-
-        var value: Node = .null;
-        errdefer value.deinit(allocator);
-
-        if (rest.len == 0) {
-            if (self.line_index < self.lines.items.len and self.lines.items[self.line_index].indent > indent) {
-                value = try self.parseNode(allocator, self.lines.items[self.line_index].indent);
-            }
-        } else {
-            value = try self.parseInlineValue(allocator, rest);
-        }
-
-        try table.addEntry(allocator, key, value);
-    }
-
-    fn parseInlineValue(self: *Parser, allocator: Allocator, raw: []const u8) ParseError!Node {
-        const text = std.mem.trim(u8, raw, " ");
-        if (text.len == 0) return .null;
-
-        if (text[0] == '[') {
-            return .{ .array = try self.parseFlowList(allocator, text) };
-        }
-
-        if (isQuoted(text)) {
-            return .{ .string = try self.parseQuotedToken(allocator, text) };
-        }
-
-        return switch (classifyScalar(text)) {
-            .null => .null,
-            .bool => |value| .{ .bool = value },
-            .integer => |value| .{ .integer = value },
-            .float => |float| .{ .float = float },
-            .string => .{ .string = self.borrowedToken(text) },
-        };
-    }
-
-    fn parseFlowList(self: *Parser, allocator: Allocator, text: []const u8) ParseError!*ArrayNode {
-        if (text.len < 2 or text[text.len - 1] != ']') return error.InvalidYamlFlowSequence;
-
-        const array = try ArrayNode.create(allocator);
-        errdefer array.deinit(allocator);
-
-        const inner = std.mem.trim(u8, text[1 .. text.len - 1], " ");
-        if (inner.len == 0) return array;
-
-        var start: usize = 0;
-        var depth: usize = 0;
-        var quote: ?u8 = null;
-        var escaped = false;
-
-        for (inner, 0..) |char, i| {
-            if (quote) |q| {
-                if (q == '"' and escaped) {
-                    escaped = false;
-                    continue;
-                }
-                if (q == '"' and char == '\\') {
-                    escaped = true;
-                    continue;
-                }
-                if (char == q) quote = null;
-                continue;
-            }
-
-            switch (char) {
-                '\'', '"' => quote = char,
-                '[' => depth += 1,
-                ']' => {
-                    if (depth == 0) return error.InvalidYamlFlowSequence;
-                    depth -= 1;
-                },
-                ',' => if (depth == 0) {
-                    try array.append(allocator, try self.parseInlineValue(allocator, inner[start..i]));
-                    start = i + 1;
-                },
-                else => {},
-            }
-        }
-
-        try array.append(allocator, try self.parseInlineValue(allocator, inner[start..]));
+    fn newArray(self: *Parser) Error!*Array {
+        const array = try self.arena.create(Array);
+        array.* = .{};
         return array;
     }
 
-    fn parseKeyToken(self: *Parser, allocator: Allocator, raw_key: []const u8) ParseError!StringToken {
-        if (isQuoted(raw_key)) return self.parseQuotedToken(allocator, raw_key);
-        return self.borrowedToken(raw_key);
-    }
-
-    fn parseQuotedToken(self: *Parser, allocator: Allocator, text: []const u8) ParseError!StringToken {
-        if (text.len < 2 or text[text.len - 1] != text[0]) return error.InvalidYamlString;
-
-        const quote = text[0];
-        const inner = text[1 .. text.len - 1];
-
-        if (quote == '\'' and std.mem.indexOfScalar(u8, inner, '\'') == null) {
-            return self.borrowedToken(inner);
-        }
-
-        if (quote == '"' and std.mem.indexOfScalar(u8, inner, '\\') == null) {
-            return self.borrowedToken(inner);
-        }
-
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(allocator);
-
-        if (quote == '\'') {
-            var i: usize = 0;
-            while (i < inner.len) : (i += 1) {
-                if (inner[i] == '\'' and i + 1 < inner.len and inner[i + 1] == '\'') {
-                    try out.append(allocator, '\'');
-                    i += 1;
-                    continue;
+    /// Splits the input into the lines that hold content, without indentation, trailing white space, comment lines and the
+    /// markers of the one document.
+    fn loadLines(self: *Parser) Error!void {
+        const input = self.input;
+        var start: usize = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0;
+        var state: enum { before, started, ended } = .before;
+        while (start < input.len) {
+            var end = start;
+            while (end < input.len) : (end += 1) {
+                switch (input[end]) {
+                    '\n', '\r' => break,
+                    '\t' => {},
+                    0...8, 11, 12, 14...31, 127 => {
+                        self.failure_offset = end;
+                        return error.InvalidYamlCharacter;
+                    },
+                    else => {},
                 }
-                try out.append(allocator, inner[i]);
             }
-        } else {
-            var i: usize = 0;
-            while (i < inner.len) : (i += 1) {
-                if (inner[i] != '\\') {
-                    try out.append(allocator, inner[i]);
-                    continue;
-                }
 
-                i += 1;
-                if (i >= inner.len) return error.InvalidYamlEscape;
-                const escaped: u8 = switch (inner[i]) {
-                    '\\' => '\\',
-                    '"' => '"',
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    else => return error.InvalidYamlEscape,
-                };
-                try out.append(allocator, escaped);
-            }
-        }
-
-        return .{
-            .bytes = try out.toOwnedSlice(allocator),
-            .allocated = true,
-        };
-    }
-
-    fn borrowedToken(self: *Parser, bytes: []const u8) StringToken {
-        _ = self.borrow_strings;
-        return .{
-            .bytes = bytes,
-            .allocated = false,
-        };
-    }
-
-    fn loadLines(self: *Parser, allocator: Allocator) ParseError!void {
-        var start: usize = 0;
-        while (start <= self.input.len) {
-            const end = std.mem.indexOfScalarPos(u8, self.input, start, '\n') orelse self.input.len;
-            var line = self.input[start..end];
-            if (line.len != 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
-            try self.appendLine(allocator, line, start);
-            if (end == self.input.len) break;
+            const line = std.mem.trimEnd(u8, input[start..end], " \t");
+            const line_start = start;
             start = end + 1;
+
+            var indent: usize = 0;
+            while (indent < line.len and line[indent] == ' ') : (indent += 1) {}
+            if (indent == line.len) continue;
+            if (line[indent] == '\t') {
+                self.failure_offset = line_start + indent;
+                return error.InvalidYamlIndentation;
+            }
+            const content = line[indent..];
+            if (content[0] == '#') continue;
+
+            errdefer self.failure_offset = line_start + indent;
+            if (indent == 0) {
+                // A directive.
+                if (content[0] == '%') return error.UnsupportedYamlFeature;
+                if (isMarker(content, "---")) {
+                    // A second document, or content on the marker's line.
+                    if (state != .before or !isComment(content[3..])) return error.UnsupportedYamlFeature;
+                    state = .started;
+                    continue;
+                }
+                if (isMarker(content, "...")) {
+                    if (!isComment(content[3..])) return error.UnsupportedYamlFeature;
+                    state = .ended;
+                    continue;
+                }
+            }
+            if (state == .ended) return error.UnsupportedYamlFeature;
+            state = .started;
+
+            try self.lines.append(self.arena, .{ .indent = indent, .content = content });
         }
-    }
-
-    fn appendLine(self: *Parser, allocator: Allocator, raw_line: []const u8, line_start: usize) ParseError!void {
-        const trimmed_right = trimRightSpaces(raw_line);
-        if (trimmed_right.len == 0) return;
-
-        var indent: usize = 0;
-        while (indent < trimmed_right.len and trimmed_right[indent] == ' ') : (indent += 1) {}
-        if (indent < trimmed_right.len and trimmed_right[indent] == '\t') {
-            self.failure_offset = line_start + indent;
-            return error.InvalidYamlIndentation;
-        }
-
-        const content = trimmed_right[indent..];
-        if (content.len == 0) return;
-        if (content[0] == '#') return;
-        if (std.mem.eql(u8, content, "---") or std.mem.eql(u8, content, "...")) return;
-
-        try self.lines.append(allocator, .{
-            .indent = indent,
-            .content = content,
-        });
     }
 };
+
+/// Refuses a node that starts with an indicator of YAML that this reader does not take. A plain scalar starts with none of
+/// them, apart from `-`, `?` and `:` with no white space after them.
+fn checkStart(text: []const u8) error{ UnsupportedYamlFeature, UnexpectedToken }!void {
+    switch (text[0]) {
+        '&', '*', '!', '|', '>', '%', '@', '`' => return error.UnsupportedYamlFeature,
+        '?' => if (endsToken(text, 1)) return error.UnsupportedYamlFeature,
+        '{' => if (text.len < 2 or text[1] != '}') return error.UnsupportedYamlFeature,
+        ',', ']', '}' => return error.UnexpectedToken,
+        '-' => if (endsToken(text, 1)) return error.UnexpectedToken,
+        else => {},
+    }
+}
+
+fn isSpace(char: u8) bool {
+    return char == ' ' or char == '\t';
+}
+
+/// Whether white space or the end of the line is at `index`.
+fn endsToken(text: []const u8, index: usize) bool {
+    return index >= text.len or isSpace(text[index]);
+}
+
+fn isFlowIndicator(char: u8) bool {
+    return switch (char) {
+        ',', '[', ']', '{', '}' => true,
+        else => false,
+    };
+}
+
+fn isMarker(content: []const u8, marker: *const [3]u8) bool {
+    return std.mem.startsWith(u8, content, marker) and endsToken(content, 3);
+}
+
+fn isComment(rest: []const u8) bool {
+    const text = trimStart(rest);
+    return text.len == 0 or text[0] == '#';
+}
+
+fn trimStart(text: []const u8) []const u8 {
+    return std.mem.trimStart(u8, text, " \t");
+}
 
 fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
     if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
@@ -757,53 +546,19 @@ fn effectiveBorrowStrings(cfg: anytype) bool {
 }
 
 fn isSequenceLine(content: []const u8) bool {
-    return content.len != 0 and content[0] == '-' and (content.len == 1 or content[1] == ' ');
-}
-
-fn findMapSeparator(text: []const u8) ?usize {
-    var bracket_depth: usize = 0;
-    var quote: ?u8 = null;
-    var escaped = false;
-
-    for (text, 0..) |char, i| {
-        if (quote) |q| {
-            if (q == '"' and escaped) {
-                escaped = false;
-                continue;
-            }
-            if (q == '"' and char == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (char == q) quote = null;
-            continue;
-        }
-
-        switch (char) {
-            '\'', '"' => quote = char,
-            '[' => bracket_depth += 1,
-            ']' => {
-                if (bracket_depth != 0) bracket_depth -= 1;
-            },
-            ':' => {
-                if (bracket_depth != 0) continue;
-                if (i + 1 == text.len or text[i + 1] == ' ') return i;
-            },
-            else => {},
-        }
-    }
-
-    return null;
+    return content.len != 0 and content[0] == '-' and endsToken(content, 1);
 }
 
 /// What a plain scalar is: the one rule for the reader and for the writer's quoting (`yaml.zig` `isPlainScalarString`), so a
-/// string that reads back as anything else is quoted. `null`, a bool (`true`, `yes`, `on`, `y` and their opposites in any
-/// case), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include `e` and `E`, which
-/// make a decimal text look like a float), a float (a text with `.`, `e` or `E` that `parseFloat` takes, or one of the YAML 1.2
-/// core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string.
+/// string that reads back as anything else is quoted. `null` (`null`, `Null`, `NULL`, `~` or nothing), a bool (`true` and
+/// `false`, also capitalized and in capitals), a bool word (`y`, `yes`, `on`, `n`, `no`, `off` in any case: a string that a
+/// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
+/// `e` and `E`, which make a decimal text look like a float), a float (a text with `.`, `e` or `E` that `parseFloat` takes,
+/// or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string.
 pub const Scalar = union(enum) {
     null,
     bool: bool,
+    bool_word: bool,
     integer: i128,
     float: Float,
     string,
@@ -812,6 +567,7 @@ pub const Scalar = union(enum) {
 pub fn classifyScalar(text: []const u8) Scalar {
     if (parseNull(text)) return .null;
     if (parseBool(text)) |value| return .{ .bool = value };
+    if (parseBoolWord(text)) |value| return .{ .bool_word = value };
     if (hasHexPrefix(text)) {
         if (std.fmt.parseInt(i128, text, 0)) |value| return .{ .integer = value } else |_| {}
     }
@@ -847,47 +603,28 @@ fn specialFloat(text: []const u8) ?f64 {
 }
 
 fn parseNull(text: []const u8) bool {
-    return std.mem.eql(u8, text, "null") or std.mem.eql(u8, text, "~");
+    return isOneOf(text, &.{ "", "~", "null", "Null", "NULL" });
 }
 
 fn parseBool(text: []const u8) ?bool {
-    if (std.ascii.eqlIgnoreCase(text, "true") or
-        std.ascii.eqlIgnoreCase(text, "yes") or
-        std.ascii.eqlIgnoreCase(text, "on") or
-        std.ascii.eqlIgnoreCase(text, "y"))
-    {
-        return true;
-    }
-
-    if (std.ascii.eqlIgnoreCase(text, "false") or
-        std.ascii.eqlIgnoreCase(text, "no") or
-        std.ascii.eqlIgnoreCase(text, "off") or
-        std.ascii.eqlIgnoreCase(text, "n"))
-    {
-        return false;
-    }
-
+    if (isOneOf(text, &.{ "true", "True", "TRUE" })) return true;
+    if (isOneOf(text, &.{ "false", "False", "FALSE" })) return false;
     return null;
+}
+
+fn parseBoolWord(text: []const u8) ?bool {
+    for ([_][]const u8{ "y", "yes", "on" }) |word| if (std.ascii.eqlIgnoreCase(text, word)) return true;
+    for ([_][]const u8{ "n", "no", "off" }) |word| if (std.ascii.eqlIgnoreCase(text, word)) return false;
+    return null;
+}
+
+fn isOneOf(text: []const u8, words: []const []const u8) bool {
+    for (words) |word| if (std.mem.eql(u8, text, word)) return true;
+    return false;
 }
 
 fn looksLikeFloat(text: []const u8) bool {
     return std.mem.indexOfScalar(u8, text, '.') != null or
         std.mem.indexOfScalar(u8, text, 'e') != null or
         std.mem.indexOfScalar(u8, text, 'E') != null;
-}
-
-fn isQuoted(text: []const u8) bool {
-    return text.len >= 2 and ((text[0] == '"' and text[text.len - 1] == '"') or (text[0] == '\'' and text[text.len - 1] == '\''));
-}
-
-fn trimLeftSpaces(text: []const u8) []const u8 {
-    var start: usize = 0;
-    while (start < text.len and text[start] == ' ') : (start += 1) {}
-    return text[start..];
-}
-
-fn trimRightSpaces(text: []const u8) []const u8 {
-    var end = text.len;
-    while (end != 0 and text[end - 1] == ' ') : (end -= 1) {}
-    return text[0..end];
 }

@@ -94,19 +94,6 @@ parse keep borrowed keys.
 
 **Acceptance.** The `value parse` rows of `bench-json` improve. The value tests pass under the testing allocator.
 
-## (g) A byte order mark
-
-**Problem.** A JSON text that starts with a byte order mark (BOM) is refused (`error.UnexpectedToken`; `README.md:311`).
-RFC 8259 §8.1 lets a parser ignore one. YAML 1.2 requires a reader to accept one, but `src/yaml_read.zig` does not handle
-it (no `0xEF` or `U+FEFF`).
-
-**Proposed design.** Either document that callers strip the BOM, or add `skip_bom` to the JSON read config. Accept a BOM
-in YAML.
-
-**Open questions.** Whether callers ever see a BOM.
-
-**Acceptance.** Tests of a BOM-prefixed JSON text (refused or skipped, as designed) and YAML text (accepted).
-
 ## (h) MessagePack ignores `enum_repr`
 
 **Problem.** `MsgpackDeserializer.readEnumTag` (`src/msgpack.zig:355`) takes a number or a name whatever the enum's
