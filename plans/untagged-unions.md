@@ -256,6 +256,6 @@ and the six `wire.zig` depth mutants that existed are re-pointed to the new text
   `deserializeFieldValue` keeps its signature (`deserializeBoundedOrPlain` is an inline helper of the same body).
 - `json.emitFloat` is not edited. This is a claim by construction; `bench-json`, `bench-cbor` and `bench-wire` (which writes and
   reads a tagged union) decide it.
-- `README.md` and `src/cbor.zig` are inputs of `bench-bulk` (`build.zig`), so its rows can move for that reason alone.
+- `docs/formats.md` and `src/cbor.zig` are inputs of `bench-bulk` (`build.zig`), so its rows can move for that reason alone.
 - Untagged cost: one `peekKind` and a switch per union value, plus one number-token scan in JSON when the union has both an
   integer and a float variant; no allocation for the dispatch.

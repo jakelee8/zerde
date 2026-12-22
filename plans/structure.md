@@ -10,7 +10,7 @@ change to one feature recompiles all of it, and two branches that add tests to i
 
 **Proposed design.**
 
-- First freeze copies of `README.md` and `tests/typed_tests.zig` under `bench/corpus/`, and point the `corpus_prose` and
+- First freeze copies of `docs/formats.md` and `tests/typed_tests.zig` under `bench/corpus/`, and point the `corpus_prose` and
   `corpus_code` benchmark inputs at them (`build.zig:450-452`). The inputs of `bench-bulk` and `bench-wire` then stop
   changing with every edit.
 - Split the file into one file per feature. The files share helpers (`expectJsonError`, `writeCbor`, `Region`,
@@ -59,28 +59,12 @@ Document `zig build test --fuzz` in `CONTRIBUTING.md`.
 
 **Acceptance.** Each oracle has a mutant it kills. A short `--fuzz` run in CI finds nothing on the tip.
 
-## (d) A shorter README
-
-**Problem.** `README.md` is about 700 lines. Its "Current benchmark snapshot" (`README.md:18`) has no date or commit.
-
-**Proposed design.** About 150 lines of README (what the library is, install, a typed read and write, the formats,
-links), and `docs/*.md` for strict CBOR, the resumable read and write, `wire`, and the limits. Date the benchmark
-snapshot with its commit, or replace it with a link to `bench/`.
-
-**Open questions.** Whether the frozen `bench/corpus/` copy of (a) lands first, so the benchmark input does not shrink.
-
-**Acceptance.** Every section of the current README is in the README or a `docs/` page. No link is broken.
-
 ## (e) CI
 
-**Problem.** `.github/workflows/ci.yml` runs the tests in Debug only, does not check formatting, and runs no mutant. It
-runs only `tests/mutants.py --check`, which checks that the patterns are still in the source.
+**Problem.** `.github/workflows/ci.yml` runs no mutant. It runs only `tests/mutants.py --check`, which checks that the
+patterns are still in the source.
 
-**Proposed design.**
-
-- one `zig build test -Doptimize=ReleaseSafe` run on ubuntu;
-- `zig fmt --check src tests bench bin examples build.zig`;
-- a scheduled full `python3 tests/mutants.py` run on a clean checkout, which fails on a survivor.
+**Proposed design.** A scheduled full `python3 tests/mutants.py` run on a clean checkout, which fails on a survivor.
 
 **Open questions.** The time budget of the scheduled mutant run. Each mutant is a full test build.
 

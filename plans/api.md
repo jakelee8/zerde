@@ -55,7 +55,7 @@ layouts in place of the flag. One home for the gather reference. A decision on w
 
 **Open questions.** Whether to keep the old names for one release. The project's convention is a clean cutover.
 
-**Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The README's wire
+**Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The wire
 section names only the new entry points.
 
 ## (d) `typed_resume.zig` and CBOR

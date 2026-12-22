@@ -10213,7 +10213,7 @@ test "a validator under decodeInto runs in the scratch region that regionSizes r
     try long_text.append(allocator, 0xff);
     const profiled = try cborItems(&.{ many.items, chunked.items, long_text.items });
     defer allocator.free(profiled);
-    // The README's validator, which reads the item with a pull reader (an object of some 8 KB), and `cbor.validate`.
+    // The validator of `docs/schema.md`, which reads the item with a pull reader (an object of some 8 KB), and `cbor.validate`.
     try expectValidatedScratch(zerde.cbor, ProfiledRaws, PlainRaws, read, profiled);
     try expectValidatedScratch(zerde.cbor, ValidatedRaws, PlainRaws, read, profiled);
     // Nested maps and a composite key, which `cbor.validate` takes and the pull reader would not.
@@ -10232,7 +10232,7 @@ test "a validator under decodeInto runs in the scratch region that regionSizes r
 
 test "a validator under a JSON decodeInto, and the strings a json.Raw decodes, take the scratch region and nothing of the output" {
     const read = .{ .max_string_len = 64, .max_items = 200 };
-    // Names that need an escape, as many as the 64 bytes hold, in a profile the README validator accepts.
+    // Names that need an escape, as many as the 64 bytes hold, in a profile the validator of `docs/schema.md` accepts.
     const names = "{\"\\n\":1,\"\\t\":2,\"\\r\":3,\"\\b\":4,\"\\f\":5,\"\\\"\":6,\"\\\\\":7,\"\\/\":8,\"a\":9}";
     try std.testing.expect(names.len <= 64);
     const escaped_array = comptime blk: {
@@ -11755,7 +11755,7 @@ test "a head that claims more items than the input holds takes no memory for the
 test "the binary format holds a list of items without size to its input limit" {
     const Nothing = struct {};
     try std.testing.expectEqual(@as(usize, 1000), (try zerde.parseSlice(zerde.bin, []const Nothing, allocator, "\xe8\x07")).len);
-    try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSlice(zerde.bin, []const Nothing, allocator, "\xff\xff\xff\xff\xff\xff\xff\x7f"));
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSlice(zerde.bin, []const Nothing, allocator, "\xff\xff\xff\xff\x0f"));
     try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSliceWith(zerde.bin, []const Nothing, allocator, "\xe8\x07", .{}, .{ .max_input_bytes = 999 }));
 }
 

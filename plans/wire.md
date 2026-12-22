@@ -103,9 +103,9 @@ on (b).
 **Open.** None. The bit-for-bit form is the one the type itself defines. Text output by field name
 (`packed_repr = .fields`) is not included.
 
-**Docs.** README lists `.@"packed"` among the kinds of `reflect.kindOf` (`README.md:319`) and describes the packed
-form. CHANGELOG states that `reflect.Kind` has a new value, which breaks a switch over every value. The README says
-that a write does not check the bits, as a write repeats no read-side check (`README.md:269`): a value built with a set
+**Docs.** `docs/schema.md` lists `.@"packed"` among the kinds of `reflect.kindOf` and describes the packed
+form. CHANGELOG states that `reflect.Kind` has a new value, which breaks a switch over every value. It says
+that a write does not check the bits, as a write repeats no read-side check: a value built with a set
 `_` bit is written as it is and refused when read.
 
 **Acceptance.**
@@ -137,7 +137,7 @@ non-scalar elements in the checked subtree (`fromWire`, `wire.zig:309`). That ca
 
 The rebuild runs after the read has filled the output for that subtree. So the region's peak is what the decode wrote
 plus one rebuild. `computeSizes` (`wire.zig:908-946`) never counts the rebuild. The documented guarantee that a region
-of `regionSizes().output` is enough for any input (`wire.zig:822`, `README.md:406`) is therefore false for a type with
+of `regionSizes().output` is enough for any input (`wire.zig:822`, `docs/streaming.md`) is therefore false for a type with
 `check`. The resumable read calls the same check with the same arena (`src/typed_resume.zig:450`).
 
 **Design.** `computeSizes` gains a term `check`. It is the largest rebuild cost among the types reachable from the root
@@ -158,7 +158,7 @@ resolve and `check` sees them.
 
 Design: for `StreamResumable`, a type reachable from the root that declares `check` is a compile error when its subtree
 holds a text or a byte string that stays in the stream: any text or byte string except a sorted map's key. A `Raw` and a
-sorted map's key do not cause the error. The message and the README give the reason: the check cannot see bytes that
+sorted map's key do not cause the error. The message and `docs/streaming.md` give the reason: the check cannot see bytes that
 are still in the stream. A type whose check reads only scalars, lists, `Raw` items and sorted-map keys keeps working.
 
 **Decided.** Compile error. The alternative was to copy the text of a checked struct
@@ -182,7 +182,7 @@ its `Raw` bytes and keys in `check`. Mutants cover the new term.
 ## (c) `wire.encode` has no arena bound
 
 **Problem.** `wire.encode` (`wire.zig:522-533`) rebuilds the whole value with `fromWire` in its arena and writes it. No
-size function covers that arena (`README.md:407`). The writers allocate nothing else (`CborSerializer`,
+size function covers that arena (`docs/streaming.md`). The writers allocate nothing else (`CborSerializer`,
 `src/cbor.zig:267`, and `JsonSerializer`, `src/json.zig:112-118`, hold no allocator).
 
 A wire value that the caller built is not bounded by any limit. `Memory.resolve` checks a span's region and alignment
@@ -223,7 +223,7 @@ layout with `describe`. That needs no arena, but it repeats the write rules that
   its own container, with the depth error at `max_depth + 1` levels, under a `read_cfg` that sets no `max_items`.
 - `encode` with a `read_cfg` without `max_items`, of a type whose list has no `max_len`, fails to compile.
 - Existing encode tests pass the new parameter.
-- README and CHANGELOG state the new parameter, the size function, and `fromWire`'s new parameter, and say that the
+- The docs and CHANGELOG state the new parameter, the size function, and `fromWire`'s new parameter, and say that the
   limits bound the arena and do not make the output readable under `read_cfg`.
 - Mutants cover each refusal.
 
@@ -235,8 +235,8 @@ layout with `describe`. That needs no arena, but it repeats the write rules that
 - The resumable read calls `validate(allocator, bytes)` (`typed_resume.zig:158`) with the output arena.
   `resumableRegionSizes` has no scratch at all (`wire.zig:833`).
 
-The built-in `cbor.validate` records map keys (`cbor.zig:1695-1703`). The validator that the README describes
-(`README.md:267`) reads the item with `cbor.pullReader(allocator, bytes, .{})`, which creates a `CborDeserializer` in
+The built-in `cbor.validate` records map keys (`cbor.zig:1695-1703`). The validator that the docs describe
+(`docs/schema.md`) reads the item with `cbor.pullReader(allocator, bytes, .{})`, which creates a `CborDeserializer` in
 that allocator (`PullReader.init`, `cbor.zig:2044-2051`). That object is about 7 KB with its 128-entry stack
 (`cbor.zig:536`), so the validator fails on the first `Raw`. `Bounds.validate` is a function pointer (`meta.zig:84`), so
 no size function can derive its cost.
@@ -268,7 +268,7 @@ No size counts those bytes today; the output's 256-byte slack hides a short one.
   - A typed read takes the block from its own allocator, as above.
 - `cbor` and `json` export the scratch their own validators need as comptime functions of a read config:
   `cbor.validateScratch(cfg)` for `cbor.validate`, and `cbor.pullReaderScratch(cfg)` and `json.pullReaderScratch(cfg)`
-  for a validator that reads the item with `pullReader`, as the README describes. A caller can then state
+  for a validator that reads the item with `pullReader`, as the docs describe. A caller can then state
   `validate_bytes` without guessing. These sizes come from the existing list-growth algebra (`growth`,
   `wire.zig:749-795`, which the `.raw` arm already uses at `wire.zig:983`), because a validator grows lists in a fixed
   buffer that can resize only its last allocation. There is no second sizing rule.
@@ -281,10 +281,10 @@ No size counts those bytes today; the output's 256-byte slack hides a short one.
   together they take at most `n` bytes.
 
 **Decided.** Allowed with a declared byte bound. The alternative was a compile error
-for any `validate` there, which keeps the API smaller but drops the README's own example.
+for any `validate` there, which keeps the API smaller but drops the docs' own example.
 
 **Acceptance.**
-- `decodeInto` of a list of `Raw` items, with the README validator and with `cbor.validate`, succeeds in regions of
+- `decodeInto` of a list of `Raw` items, with the validator of `docs/schema.md` and with `cbor.validate`, succeeds in regions of
   `regionSizes()`. Its scratch is at least the observed peak. It fails with `OutOfMemory` at that peak minus one.
 - The same holds through the resumable read with `resumableRegionSizes()`.
 - A validator that allocates more than its `validate_bytes` fails with `OutOfMemory`, not a write past the region.
@@ -293,7 +293,7 @@ for any `validate` there, which keeps the API smaller but drops the README's own
   together fill its bound, each succeed in a scratch of `regionSizes().scratch`, which is at least the observed peak,
   and fail with `OutOfMemory` at that peak minus one.
 - A wire read of a `Raw` with `validate` and no `validate_bytes` fails to compile; a typed read of it compiles.
-- README and CHANGELOG state `validate_bytes`, that a wire read requires it for any `validate` (a breaking change for a
+- The docs and CHANGELOG state `validate_bytes`, that a wire read requires it for any `validate` (a breaking change for a
   wire read whose validator allocates nothing; it states `0`), and the scratch functions `cbor` and `json` export.
 - A mutant covers each new guard.
 

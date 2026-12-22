@@ -1,5 +1,5 @@
 //! Benchmark of `zerde.wire.decode` on real text: a commit of effects whose payloads are the lines of this
-//! repository's own source files and README, in strict CBOR (definite lengths, spans of the input) and in
+//! repository's own source files and benchmark log, in strict CBOR (definite lengths, spans of the input) and in
 //! JSON (escapes and base64 that are rewritten).
 //!
 //! For each read it prints the arena it took when done and at its peak, the bound the schema gives, and ns per
