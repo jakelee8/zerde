@@ -1129,6 +1129,13 @@ MUTANTS = [
     ("msgpack.zig", "return .{ .float = @bitCast(try self.decodeFloat(tag)) };", "_ = try self.decodeFloat(tag);\n                    return .{ .other = self.input[start..self.index] };"),
     ("msgpack.zig", "return .{ .bytes = self.input[self.index - len .. self.index] };", "return .{ .other = self.input[start..self.index] };"),
     ("msgpack.zig", "if (kinds != .eq) return kinds;", "if (kinds != .eq and a != .text and b != .text) return kinds;"),
+    ("bson.zig", "return std.enums.fromInt(BsonType, byte) orelse error.UnsupportedBsonType;", "return std.enums.fromInt(BsonType, byte) orelse .null;"),
+    ("bson.zig", "if (bytes.len < 4 or std.mem.readInt(i32, bytes[0..4], .little) != bytes.len - 4) return error.InvalidBinaryLength;", "if (bytes.len < 4) return error.InvalidBinaryLength;"),
+    ("bson.zig", "return bytes[4..];", "return bytes;"),
+    ("bson.zig", "0x08 => if (try self.readByte() > 0x01) return error.InvalidBooleanValue,", "0x08 => _ = try self.readByte(),"),
+    ("bson.zig", "if (@as(usize, @intCast(len)) > self.input.len - start) return error.UnexpectedEndOfInput;\n", ""),
+    ("bson.zig", "if (comptime std.mem.indexOfScalar(u8, name, 0) != null) @compileError(\"a BSON key cannot hold a NUL byte: \" ++ @typeName(Parent));", ""),
+    ("bson.zig", "const len = std.math.cast(i32, value) orelse return error.LengthMismatch;\n    appendLittleEndian", "const len: i32 = @truncate(@as(i64, @intCast(value)));\n    appendLittleEndian"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

@@ -39,6 +39,7 @@
 - `resumable.Render` refuses a stored simple value that JSON does not have (`undefined`, `f0`, `f8ff`) with `error.UnexpectedToken`. It wrote it as a number.
 - The binary format refuses more than 128 open arrays and pointers together (`error.BinaryNestingTooDeep`), and a varint with a bit above 64 (`error.IntegerOverflow`), which it dropped.
 - MessagePack compares the string and number keys of a skipped map by value, so a repeat in another spelling (`1` and `cc 01`) is `error.DuplicateField`. The byte `c1` is `error.UnexpectedToken`; it was `error.UnsupportedExtensionType`.
+- BSON refuses a skipped boolean byte above 1 (`error.InvalidBooleanValue`) and a binary of subtype 2 whose inner length is not the outer length minus 4 (`error.InvalidBinaryLength`), and reads only the data after that inner length. A field name that holds a NUL byte is a compile error. A member of a type zerde does not map is skipped, so under `deny_unknown_fields` it is `error.UnknownField` where it was `error.UnsupportedBsonType`.
 
 ### Added
 
@@ -163,6 +164,8 @@
 - The binary format wrote `minInt(i64)` and could not read it.
 - On a 32-bit target, the binary format could not write or read an integer above 32 bits.
 - MessagePack could not skip an unknown member that holds an extension value, a timestamp for one.
+- BSON refused an unknown top-level member of a type it does not map, such as the `_id` ObjectId of a MongoDB document or a datetime.
+- A binary of subtype 2 read as its inner length followed by the data.
 
 ## 0.1.0
 

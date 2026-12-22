@@ -333,6 +333,8 @@ MessagePack writes an enum as its number, whatever its `enum_repr`, so that stor
 
 A MessagePack extension value (a timestamp, for one) is skipped when it is in a member that no field declares. A typed or `zerde.value` read of one is `error.UnsupportedExtensionType`.
 
+A BSON typed or `zerde.value` read takes the types double, string, document, array, binary, boolean, null, int32 and int64. A member that no field declares may be of any type the BSON specification defines (an ObjectId or a datetime, for example) and is skipped; a field or `zerde.value` that meets another type gives `error.UnsupportedBsonType`. The keys of an array are not checked.
+
 ### Bounds and `check`
 
 A field can carry bounds in `serde.fields` (type or call site). `.min_len` and `.max_len` bound the length of text, a `ByteString`, a `Raw` item or an array slice. `.min` and `.max` bound an integer. Bounds also apply to the value inside an optional. A length is checked before its memory is allocated wherever the format states it first (a CBOR definite array or string). An indefinite CBOR array or a JSON array is counted as it is read and stops at `max_len`. A violation is `error.LengthOutOfBounds` or `error.ValueOutOfRange`.

@@ -12007,3 +12007,85 @@ test "msgpack compares the keys of a skipped map by value" {
         _ = try zerde.msgpack.parseSlice(T, allocator, input);
     }
 }
+
+/// A BSON document of the elements `body`.
+fn bsonDocument(body: []const u8) ![]u8 {
+    const document = try allocator.alloc(u8, body.len + 5);
+    std.mem.writeInt(i32, document[0..4], @intCast(document.len), .little);
+    @memcpy(document[4..][0..body.len], body);
+    document[document.len - 1] = 0;
+    return document;
+}
+
+test "bson skips an unknown member of any type, and refuses it in a field" {
+    const T = struct { a: i32 };
+    const members = [_][]const u8{
+        "\x07_id\x00" ++ &@as([12]u8, @splat(1)), // ObjectId
+        "\x09at\x00" ++ &@as([8]u8, @splat(2)), // datetime
+        "\x0bre\x00a+\x00i\x00", // regular expression
+        "\x13dec\x00" ++ &@as([16]u8, @splat(3)), // decimal128
+        "\x06u\x00", // undefined
+    };
+    for (members) |member| {
+        const input = try std.mem.concat(allocator, u8, &.{ member, "\x10a\x00\x07\x00\x00\x00" });
+        defer allocator.free(input);
+        const document = try bsonDocument(input);
+        defer allocator.free(document);
+        try std.testing.expectEqual(@as(i32, 7), (try zerde.bson.parseSlice(T, allocator, document)).a);
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.value.parseSlice(zerde.bson, allocator, document));
+
+        // The same element under the name of the field.
+        const name_end = std.mem.indexOfScalarPos(u8, member, 1, 0).?;
+        const declared = try std.mem.concat(allocator, u8, &.{ member[0..1], "a", member[name_end..] });
+        defer allocator.free(declared);
+        const refused = try bsonDocument(declared);
+        defer allocator.free(refused);
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(T, allocator, refused));
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: ?i32 }, allocator, refused));
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: struct {} }, allocator, refused));
+        try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct { a: []const u8 }, allocator, refused));
+    }
+    // A type that the specification does not define.
+    const undefined_type = try bsonDocument("\x55x\x00");
+    defer allocator.free(undefined_type);
+    try std.testing.expectError(error.UnsupportedBsonType, zerde.bson.parseSlice(struct {}, allocator, undefined_type));
+}
+
+test "bson reads the data of a binary of subtype 2" {
+    const T = struct { a: zerde.ByteString };
+    const good = try bsonDocument("\x05a\x00\x06\x00\x00\x00\x02\x02\x00\x00\x00hi");
+    defer allocator.free(good);
+    const read = try zerde.bson.parseSlice(T, allocator, good);
+    defer zerde.free(allocator, read);
+    try std.testing.expectEqualStrings("hi", read.a.bytes);
+
+    for ([_][]const u8{
+        "\x05a\x00\x06\x00\x00\x00\x02\x03\x00\x00\x00hi",
+        "\x05a\x00\x06\x00\x00\x00\x02\x01\x00\x00\x00hi",
+        "\x05a\x00\x02\x00\x00\x00\x02hi",
+    }) |body| {
+        const bad = try bsonDocument(body);
+        defer allocator.free(bad);
+        try std.testing.expectError(error.InvalidBinaryLength, zerde.bson.parseSlice(T, allocator, bad));
+        // Skipped, it is checked all the same.
+        try std.testing.expectError(error.InvalidBinaryLength, zerde.bson.parseSlice(struct {}, allocator, bad));
+    }
+}
+
+test "bson checks a skipped boolean and a length that passes the input" {
+    const bad_bool = try bsonDocument("\x08x\x00\x02");
+    defer allocator.free(bad_bool);
+    try std.testing.expectError(error.InvalidBooleanValue, zerde.bson.parseSlice(struct {}, allocator, bad_bool));
+    const good_bool = try bsonDocument("\x08x\x00\x01");
+    defer allocator.free(good_bool);
+    _ = try zerde.bson.parseSlice(struct {}, allocator, good_bool);
+    // A child document that states more than the input holds.
+    const long = try bsonDocument("\x03x\x00\xff\xff\xff\x7f\x00");
+    defer allocator.free(long);
+    try std.testing.expectError(error.UnexpectedEndOfInput, zerde.bson.parseSlice(struct {}, allocator, long));
+}
+
+test "bson refuses a length that its prefix cannot hold" {
+    var prefix: [4]u8 = undefined;
+    try std.testing.expectError(error.LengthMismatch, zerde.bson.writeInt32Prefix(&prefix, @as(usize, std.math.maxInt(i32)) + 1));
+}
