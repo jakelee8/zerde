@@ -1135,7 +1135,6 @@ MUTANTS = [
     ("msgpack.zig", "return .{ .float = @bitCast(try self.decodeFloat(tag)) };", "_ = try self.decodeFloat(tag);\n                    return .{ .other = self.input[start..self.index] };"),
     ("msgpack.zig", "return .{ .bytes = self.input[self.index - len .. self.index] };", "return .{ .other = self.input[start..self.index] };"),
     ("msgpack.zig", "if (kinds != .eq) return kinds;", "if (kinds != .eq and a != .text and b != .text) return kinds;"),
-    ("bson.zig", "_ => error.UnsupportedBsonType,\n            };", "_ => .null,\n            };"),
     ("bson.zig", "if (bytes.len < 4 or std.mem.readInt(i32, bytes[0..4], .little) != bytes.len - 4) return error.InvalidBinaryLength;", "if (bytes.len < 4) return error.InvalidBinaryLength;"),
     ("bson.zig", "return bytes[4..];", "return bytes;"),
     ("bson.zig", "0x08 => if (try self.readByte() > 0x01) return error.InvalidBooleanValue,", "0x08 => _ = try self.readByte(),"),

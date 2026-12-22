@@ -30,7 +30,7 @@ The current large case produces a canonical parse input of about `102.85 MiB` fo
 
 ## 2026-12-22 - 3e20163
 
-Changes since previous run: the reader checks the input as UTF-8 and runs Zig's tokenizer over it before the parser, which has no limit on its recursion. That pass is the 19% that a parse takes longer. Writes are unchanged.
+Changes since previous run: the reader checks the input as UTF-8 and runs Zig's tokenizer over it before the parser, which has no limit on its recursion. A parse takes 19% longer; a build without that pass was as fast as the base. Writes are unchanged.
 
 Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench zon`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `std.zon` rows are the control.
 

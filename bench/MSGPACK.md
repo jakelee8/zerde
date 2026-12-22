@@ -30,7 +30,7 @@ This run uses the baseline library's MessagePack output as the shared parse inpu
 
 ## 2026-12-22 - 3e20163
 
-Changes since previous run: text is checked as UTF-8 on read and write, a list grows with the input, and a count above the bytes left is refused. Reads kept their time. A write takes 4% to 10% longer, which is the UTF-8 check; `trusted_text` skips it.
+Changes since previous run: text is checked as UTF-8 on read and write, a list grows with the input, and a count above the bytes left is refused. Reads kept their time. A write takes 4% to 10% longer. A build without the UTF-8 check of written text took back 3 to 4 points of that, and `trusted_text` skips the check.
 
 Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench msgpack`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `msgpack.zig` rows are the control.
 

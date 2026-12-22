@@ -30,7 +30,7 @@ The current large case produces a canonical CBOR document of about `76.22 MiB`, 
 
 ## 2026-12-22 - 3e20163
 
-Changes since previous run: a list grows with the input instead of being allocated from its head, a typed write counts the open containers, and the UTF-8 check of text up to 32 bytes reads words instead of bytes (`bulk.validUtf8`). The last one makes reads about 7% faster.
+Changes since previous run: a list grows with the input instead of being allocated from its head, a typed write counts the open containers, and the UTF-8 check of text up to 32 bytes reads words instead of bytes (`bulk.validUtf8`). Reads are about 7% faster; a build without the last change was as fast as the base.
 
 Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench cbor`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `zbor` rows are the control.
 

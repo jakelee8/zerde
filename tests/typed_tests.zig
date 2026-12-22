@@ -3201,8 +3201,8 @@ fn parseCborListOfText(gpa: std.mem.Allocator, input: []const u8) !void {
 }
 
 test "a slice of strings leaks nothing when an allocation fails in the middle" {
-    try std.testing.checkAllAllocationFailures(allocator, parseListOfText, .{"{\"b\":[\"p\",\"q\",\"r\"],\"n\":1}"});
-    try std.testing.checkAllAllocationFailures(allocator, parseCborListOfText, .{&[_]u8{ 0xa2, 0x61, 'b', 0x9f, 0x61, 'p', 0x61, 'q', 0xff, 0x61, 'n', 0x01 }});
+    try std.testing.checkAllAllocationFailures(moving_allocator, parseListOfText, .{"{\"b\":[\"p\",\"q\",\"r\"],\"n\":1}"});
+    try std.testing.checkAllAllocationFailures(moving_allocator, parseCborListOfText, .{&[_]u8{ 0xa2, 0x61, 'b', 0x9f, 0x61, 'p', 0x61, 'q', 0xff, 0x61, 'n', 0x01 }});
 }
 
 test "a decode hook that stops short frees what it built" {
@@ -5516,6 +5516,13 @@ test "YAML reads .inf and .nan as floats, a hex integer with an E as an integer,
         defer allocator.free(text.x);
         try std.testing.expectEqualStrings(word, text.x);
     }
+    // The writer quotes them, since other parsers take them for floats.
+    for ([_][]const u8{ "inf", "NaN", "Infinity" }) |word| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(zerde.yaml, &out.writer, .{ .x = word });
+        try std.testing.expectEqual('"', out.written()["x: ".len]);
+    }
     try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, struct { x: i64 }, allocator, "x: .inf\n"));
     // A hex integer has digits `e` and `E`, which do not make it a float.
     try std.testing.expectEqual(@as(u8, 30), (try zerde.parseSlice(zerde.yaml, struct { x: u8 }, allocator, "x: 0x1E\n")).x);
@@ -5877,8 +5884,8 @@ fn parseUnsortedLabels(failing: std.mem.Allocator, input: []const u8, repeats: b
 }
 
 test "an unsorted sorted map read frees what it read, on a repeat and on every failed allocation" {
-    try std.testing.checkAllAllocationFailures(allocator, parseUnsortedLabels, .{ "{\"labels\":{\"cc\":\"x\",\"\\u0062\":\"y\",\"a\":\"z\"}}", false });
-    try std.testing.checkAllAllocationFailures(allocator, parseUnsortedLabels, .{ "{\"labels\":{\"cc\":\"x\",\"\\u0062\":\"y\",\"\\u0063c\":\"z\"}}", true });
+    try std.testing.checkAllAllocationFailures(moving_allocator, parseUnsortedLabels, .{ "{\"labels\":{\"cc\":\"x\",\"\\u0062\":\"y\",\"a\":\"z\"}}", false });
+    try std.testing.checkAllAllocationFailures(moving_allocator, parseUnsortedLabels, .{ "{\"labels\":{\"cc\":\"x\",\"\\u0062\":\"y\",\"\\u0063c\":\"z\"}}", true });
 }
 
 test "a sorted map's bounds are checked before it is allocated, and its values have their own" {
@@ -11472,9 +11479,9 @@ fn readDefaults(failing: std.mem.Allocator, input: []const u8) !void {
 
 test "a read that fails releases the defaults it filled, and so does each allocation that fails" {
     const items = []const Defaults;
-    try std.testing.checkAllAllocationFailures(allocator, readRefused(zerde.json, items, error.UnexpectedToken, "[{},5]"), .{});
-    try std.testing.checkAllAllocationFailures(allocator, readRefused(zerde.cbor, items, error.UnexpectedType, "\x82\xa0\x05"), .{});
-    try std.testing.checkAllAllocationFailures(allocator, readDefaults, .{"{}"});
+    try std.testing.checkAllAllocationFailures(moving_allocator, readRefused(zerde.json, items, error.UnexpectedToken, "[{},5]"), .{});
+    try std.testing.checkAllAllocationFailures(moving_allocator, readRefused(zerde.cbor, items, error.UnexpectedType, "\x82\xa0\x05"), .{});
+    try std.testing.checkAllAllocationFailures(moving_allocator, readDefaults, .{"{}"});
 }
 
 const TextAndDefault = struct { s: []const u8, d: []const u8 = "default" };
@@ -11522,7 +11529,7 @@ test "a dynamic value releases an item that its list cannot hold" {
             value.deinit(failing);
         }
     }.run;
-    try std.testing.checkAllAllocationFailures(allocator, read, .{});
+    try std.testing.checkAllAllocationFailures(moving_allocator, read, .{});
 }
 
 test "an aliased string or map key with escapes outlives the document it was read from" {
@@ -11659,6 +11666,16 @@ test "an untagged union reads a value without a name into its non-exhaustive enu
 }
 
 // ---- Memory follows the data that arrived ------------------------------------------------------------------------------------
+
+/// The testing allocator, but it never changes a block in place: whether that works depends on addresses, so two runs of one test
+/// can make different numbers of allocations. `checkAllAllocationFailures` needs the same number, and in Zig 0.17.0 it does not
+/// see to that itself.
+const moving_allocator: std.mem.Allocator = .{ .ptr = allocator.ptr, .vtable = &.{
+    .alloc = allocator.vtable.alloc,
+    .resize = std.mem.Allocator.noResize,
+    .remap = std.mem.Allocator.noRemap,
+    .free = allocator.vtable.free,
+} };
 
 /// An allocator that notes the largest single request.
 const PeakAllocator = struct {
@@ -11852,7 +11869,7 @@ test "growing a list loses no item when an allocation fails" {
         try out.writer.writeAll("\x82\xa1s\xa2hi\xa3pad\xc5\x9c\x40");
         try out.writer.splatByteAll('x', 40_000);
     }
-    try std.testing.checkAllAllocationFailures(allocator, read, .{out.written()});
+    try std.testing.checkAllAllocationFailures(moving_allocator, read, .{out.written()});
 }
 
 // ---- Resumable reads and writes: names as they are on the wire, and what JSON cannot render ------------------------------------------
@@ -13129,8 +13146,8 @@ fn readExtrasAndFree(gpa: std.mem.Allocator, text: []const u8) !void {
 
 test "a JSON write into its own memory reports that it ran out as OutOfMemory" {
     const text = "{\"a\":[{\"b\":\"" ++ &@as([300]u8, @splat('x')) ++ "\"}],\"c\":1.5}";
-    try std.testing.checkAllAllocationFailures(allocator, canonicalizeAndFree, .{@as([]const u8, text)});
-    try std.testing.checkAllAllocationFailures(allocator, readExtrasAndFree, .{@as([]const u8, text)});
+    try std.testing.checkAllAllocationFailures(moving_allocator, canonicalizeAndFree, .{@as([]const u8, text)});
+    try std.testing.checkAllAllocationFailures(moving_allocator, readExtrasAndFree, .{@as([]const u8, text)});
 }
 
 test "a JSON write refuses a Raw closed by the wrong bracket" {
@@ -13186,14 +13203,14 @@ fn writeValues(comptime Format: type, gpa: std.mem.Allocator) !void {
 }
 
 test "a value writer that cannot grow its buffers reports OutOfMemory" {
-    try std.testing.checkAllAllocationFailures(allocator, writeHookMap, .{});
+    try std.testing.checkAllAllocationFailures(moving_allocator, writeHookMap, .{});
     inline for (.{ zerde.json, zerde.cbor }) |Format| {
         const Write = struct {
             fn run(gpa: std.mem.Allocator) !void {
                 try writeValues(Format, gpa);
             }
         };
-        try std.testing.checkAllAllocationFailures(allocator, Write.run, .{});
+        try std.testing.checkAllAllocationFailures(moving_allocator, Write.run, .{});
     }
 }
 
@@ -13596,8 +13613,8 @@ fn DocumentEverywhere(comptime Format: type) type {
 test "TOML and YAML documents are freed after a failed allocation" {
     const toml = "\"a\\n\" = \"b\\t\"\nc.d = [[\"e\\n\"], [1]]\n[f.g]\nh = 1\n[[i]]\nj = \"\\u00e9\"\n[[i]]\nk0 = 0\nk1 = 1\nk2 = 2\nk3 = 3\nk4 = 4\nk5 = 5\nk6 = 6\nk7 = 7\nk8 = 8\nk9 = 9\nka = 1\nkb = 2\nkc = 3\nkd = 4\nke = 5\nkf = 6\nkg = 7\n";
     const yaml = "\"a\\n\": \"b\\t\"\nc:\n  d: [[\"e\\n\"], [1]]\n  f:\n  - g: 'h''i'\n    j: {}\n  - - 1\nk0: 0\nk1: 1\nk2: 2\nk3: 3\nk4: 4\nk5: 5\nk6: 6\nk7: 7\nk8: 8\nk9: 9\nka: 1\nkb: 2\nkc: 3\nkd: 4\nke: 5\n";
-    try std.testing.checkAllAllocationFailures(allocator, DocumentEverywhere(zerde.toml).parse, .{@as([]const u8, toml)});
-    try std.testing.checkAllAllocationFailures(allocator, DocumentEverywhere(zerde.yaml).parse, .{@as([]const u8, yaml)});
+    try std.testing.checkAllAllocationFailures(moving_allocator, DocumentEverywhere(zerde.toml).parse, .{@as([]const u8, toml)});
+    try std.testing.checkAllAllocationFailures(moving_allocator, DocumentEverywhere(zerde.yaml).parse, .{@as([]const u8, yaml)});
 }
 
 /// What `value` reads back as from the text that `Format` writes for it.
