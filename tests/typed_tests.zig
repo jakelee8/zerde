@@ -11707,6 +11707,8 @@ fn nestedList(comptime depth: usize) type {
 test "a head that claims more items than the input holds takes no memory for them" {
     const Big = struct { a: [8]u64 };
     const most = 1024 * 1024;
+    // The head is refused, before the item that has the wrong type.
+    try std.testing.expectError(error.UnexpectedEndOfInput, zerde.parseSlice(zerde.cbor, []const bool, allocator, "\x85\x01"));
     {
         var peak: PeakAllocator = .init(allocator);
         try std.testing.expectError(error.UnexpectedEndOfInput, zerde.parseSlice(zerde.msgpack, []const Big, peak.allocator(), "\xdd\xff\xff\xff\xff"));
@@ -11935,9 +11937,9 @@ test "a resumable read takes a config of the named type" {
     const read: zerde.cbor.ReadConfig = .{ .mode = .strict };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    var decoder = zerde.resumable.Decoder([]const u8, .{}, read).init(.{}, arena_state.allocator());
-    _ = try decoder.feed("\x62ab");
-    try std.testing.expectEqualStrings("ab", try decoder.finish());
+    var decoder = zerde.resumable.Decoder([]const []const u8, .{}, read).init(.{}, arena_state.allocator());
+    _ = try decoder.feed("\x81\x62ab");
+    try std.testing.expectEqualStrings("ab", (try decoder.finish())[0]);
 }
 
 // ---- ZON: nesting, text and numbers of untrusted documents -----------------------------------------------------------------------

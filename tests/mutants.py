@@ -1332,6 +1332,10 @@ MUTANTS = [
     ("value.zig", "path: [document.max_nesting - 1][]const u8", "path: [64][]const u8"),
     ("value.zig", "path: [document.max_nesting - 1][]const u8", "path: [document.max_nesting][]const u8"),
     ("meta.zig", "if (typed.hasHook(Reached, hook)) continue;", "if (typed.hasHook(Reached, \"zerdeDecode\") or typed.hasHook(Reached, \"zerdeEncode\")) continue;"),
+    ("bulk.zig", "seen |= std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little);", ""),
+    ("bulk.zig", "while (i + 8 < bytes.len) : (i += 8) seen |=", "while (i + 16 < bytes.len) : (i += 8) seen |="),
+    ("bulk.zig", "std.mem.readInt(u32, bytes[0..4], .little) | std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)", "std.mem.readInt(u32, bytes[0..4], .little)"),
+    ("bulk.zig", "for (bytes) |byte| seen |= byte;", ""),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
