@@ -173,7 +173,7 @@ const Parser = struct {
         const line = self.lines.items[self.line_index];
         if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
 
-        try checkStart(line.content);
+        try checkStart(line.content, .block);
         if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, first) };
 
         const value = try self.parseInlineValue(line.content);
@@ -204,7 +204,7 @@ const Parser = struct {
             if (self.line_index >= self.lines.items.len) break;
             const line = self.lines.items[self.line_index];
             if (line.indent != indent or isSequenceLine(line.content)) break;
-            try checkStart(line.content);
+            try checkStart(line.content, .block);
             entry = try self.splitEntry(line.content) orelse break;
         }
 
@@ -288,8 +288,8 @@ const Parser = struct {
     }
 
     /// The value at the start of `text`, which is not empty.
-    fn scanValue(self: *Parser, text: []const u8, comptime context: enum { block, flow }) Error!Scanned {
-        try checkStart(text);
+    fn scanValue(self: *Parser, text: []const u8, comptime context: Context) Error!Scanned {
+        try checkStart(text, context);
         switch (text[0]) {
             '"', '\'' => {
                 const quoted = try self.parseQuoted(text);
@@ -315,7 +315,7 @@ const Parser = struct {
             if (char != ':') continue;
             if (context == .block) {
                 if (endsToken(text, end + 1)) return error.UnexpectedToken;
-            } else if (endsToken(text, end + 1) or isFlowIndicator(text[end + 1])) {
+            } else if (endsIndicator(text, end + 1, .flow)) {
                 return error.UnsupportedYamlFeature;
             }
         }
@@ -500,15 +500,17 @@ fn findControl(bytes: []const u8, from: usize) usize {
     return index;
 }
 
+const Context = enum { block, flow };
+
 /// Refuses a node that starts with an indicator of YAML that this reader does not take. A plain scalar starts with none of
-/// them, apart from `-`, `?` and `:` with no white space after them.
-fn checkStart(text: []const u8) error{ UnsupportedYamlFeature, UnexpectedToken }!void {
+/// them, apart from a `-`, `?` or `:` for which `endsIndicator` is false.
+fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYamlFeature, UnexpectedToken }!void {
     switch (text[0]) {
         '&', '*', '!', '|', '>', '%', '@', '`' => return error.UnsupportedYamlFeature,
-        '?' => if (endsToken(text, 1)) return error.UnsupportedYamlFeature,
+        '?' => if (endsIndicator(text, 1, context)) return error.UnsupportedYamlFeature,
         '{' => if (text.len < 2 or text[1] != '}') return error.UnsupportedYamlFeature,
         ',', ']', '}' => return error.UnexpectedToken,
-        '-' => if (endsToken(text, 1)) return error.UnexpectedToken,
+        '-' => if (endsIndicator(text, 1, context)) return error.UnexpectedToken,
         else => {},
     }
 }
@@ -520,6 +522,12 @@ fn isSpace(char: u8) bool {
 /// Whether white space or the end of the line is at `index`.
 fn endsToken(text: []const u8, index: usize) bool {
     return index >= text.len or isSpace(text[index]);
+}
+
+/// Whether the `-`, `?` or `:` before `index` is an indicator and no part of a plain scalar: white space or the end of the
+/// line follows it, or in a flow sequence a flow indicator.
+fn endsIndicator(text: []const u8, index: usize, comptime context: Context) bool {
+    return endsToken(text, index) or (context == .flow and isFlowIndicator(text[index]));
 }
 
 fn isFlowIndicator(char: u8) bool {
