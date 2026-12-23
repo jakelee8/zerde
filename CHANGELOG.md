@@ -73,7 +73,9 @@
 - `yaml.ReadConfig.borrow_strings` is removed. `parseSliceAliased` borrows, and a deserializer borrows when its field `can_borrow_strings` is set.
 - A write of a `zerde.Value` uses the encoders of the typed writes. New refusals: an infinity or a NaN in JSON (`error.NonFiniteFloat`), text or a key that is not UTF-8 in any format (`error.InvalidUtf8`), a key with a NUL byte in BSON (`error.InvalidBsonKey`), and an empty key or one with a NUL byte in ZON (`error.InvalidZonKey`). An integer out of range is `error.CborIntegerOutOfRange` and `error.BsonIntegerOutOfRange` where it was `error.IntegerOverflow`. JSON and ZON write a whole float with a point (`2.0`), and a TOML key is bare where TOML allows it.
 - `zerde-transcode` prints `error: NAME` and exits with status 1, with no stack trace, and writes nothing to stdout, when it fails.
-- A TOML write of a `zerde.Value`, `zerde-transcode --to toml` included, refuses table headers of more than 64 MiB of keys, plus 128 bytes for each table and each member (`error.TomlHeadersTooLarge`). A long key over many items gave an output in the square of the value's size.
+- The wire integer of a non-exhaustive enum holds every number of its tag type, so `enum(u16) { ok = 1, _ }` is a `u16` in `wire.Wire(T)`, where it was a `u8`. A number without a name trapped there, or became another value in ReleaseFast. A tag type of more than 64 bits is a compile error on the wire.
+- A deserializer's `captureExtra` takes no allocator.
+- A TOML write of a `zerde.Value`, `zerde-transcode --to toml` included, refuses table headers of more than 64 MiB of keys, plus 128 bytes for each table and each member (`error.TomlHeadersTooLarge`). The bytes are those of the keys before they are quoted and escaped. A long key over many items gave an output in the square of the value's size.
 
 ### Added
 
@@ -224,17 +226,17 @@
 - A TOML write of a `zerde.Value` left out a null and an array that holds an object among other items, without an error. They are `error.TomlNullUnsupported` and `error.TomlInlineTableUnsupported`.
 - A `zerde.Value` write did not compile for a 32-bit target, and one in BSON not for wasm32-freestanding.
 - A CBOR write of the least `i128` in a `zerde.Value` overflowed.
-- `wire.decode` and `wire.toWire` of a non-exhaustive enum value that does not fit the enum's wire integer trapped, or gave another value in ReleaseFast. They are `error.InvalidEnumTag` and `error.InvalidTag`.
+- An `f80` read from JSON, TOML or YAML could be off by one in its last bit, for a number of 20 digits: `std.fmt.parseFloat` rounds those twice.
 - A short number such as `1e-4900` took milliseconds to read as an `f80` or an `f128`, in JSON, TOML and YAML in a field of such a type and in ZON anywhere in the document. It takes microseconds.
 - ZON field names chosen to collide in the hash table of Zig's `ZonGen` made a read quadratic, and a document of invalid words built a list of errors some 88 times its size. The reader checks Zig's syntax tree itself and stops at the first error. A document with more than one error can report another one's location.
 - A ZON number is rounded once, in the type of its field, and a hex number of more digits than an `f128` holds is no longer rounded from too few bits.
-- A lenient CBOR read of maps nested as map keys copied the innermost key some 16,000 times, and `cbor.canonicalizeInto` walked the chunks of a key again in every comparison.
+- A lenient CBOR read of maps nested as map keys copied the innermost key some 16,000 times, and `cbor.canonicalizeInto` walked the chunks of a key again in every comparison. An input with two faults can report the other one: a repeat inside such a key is found once the outermost key is complete, and `canonicalizeInto` can report `error.NoSpaceLeft` before a repeated key in chunks.
 - A JSON or CBOR read of a type with extras inside a decode hook that passes an allocator of its own (`reader.readTyped`) freed memory with the wrong allocator.
 - `resumable.Decoder` wrote a `[N]u8` to its old address when it was moved between two chunks, and allocated the whole length that the head of a string states before any byte of it arrived.
 - A canonical JSON or deterministic CBOR write let an extras entry stand in for a declared optional member that was left out. It is `error.DuplicateField`, as in the other writes.
 - A streaming canonical JSON write (`zerdeEncode`) accepted a repeated empty key.
 - The `check` of a type read by `wire.decode` saw an undefined sentinel in a `[N:s]T` whose element is not `u8`.
-- `Diagnostic.format` trapped on an integer out of the range of a signed type wider than 128 bits.
+- `Diagnostic.format` trapped on an integer out of the range of a signed type wider than 128 bits. For an unsigned type of 128 bits or more it said that a number too large must be at least 0. Both say `value is out of range`.
 - The tree of a TOML or YAML document takes some 80 times the text at most, where it took some 140 times.
 
 ## 0.1.0

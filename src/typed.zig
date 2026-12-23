@@ -2036,7 +2036,7 @@ fn deserializeStruct(
                     if (comptime extras_name != null) {
                         const key = try deserializer.unknownKey(allocator);
                         defer key.deinit(allocator);
-                        try deserializer.captureExtra(allocator, key.bytes);
+                        try deserializer.captureExtra(key.bytes);
                     } else {
                         if (meta.effectiveDenyUnknownFields(T, cfg)) return unknownField(allocator, deserializer, null, diagnostics, track_diagnostics);
                         try deserializer.skipValue(allocator);
@@ -2059,7 +2059,7 @@ fn deserializeStruct(
             try readNamedField(s, T, info, field_index, &seen, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
         } else {
             if (comptime extras_name != null) {
-                try deserializer.captureExtra(allocator, object_field.bytes);
+                try deserializer.captureExtra(object_field.bytes);
             } else {
                 // Unknown-field policy also lives at the typed layer so every format behaves the same way.
                 if (meta.effectiveDenyUnknownFields(T, cfg)) return unknownField(allocator, deserializer, object_field.bytes, diagnostics, track_diagnostics);
@@ -2643,7 +2643,7 @@ fn noteFailure(
             if (comptime describes) d.location.offset = deserializer.valueAt(at).offset;
         },
         error.IntegerOverflow => if (comptime intOf(T)) |I| {
-            d.detail = .{ .value_out_of_range = .{ .min = std.math.cast(i128, std.math.minInt(I)), .max = std.math.cast(i128, std.math.maxInt(I)) } };
+            d.detail = .{ .value_out_of_range = comptime integerRange(I) };
             if (comptime describes) d.location.offset = deserializer.valueAt(at).offset;
         },
         error.InvalidEnumTag => if (comptime describes) {
@@ -2651,6 +2651,13 @@ fn noteFailure(
         },
         else => {},
     }
+}
+
+/// The limits of an integer type for a diagnostic: both, or none when an `i128` does not hold them, since one alone would say that a number
+/// that is too large is too small.
+fn integerRange(comptime I: type) @FieldType(diagnostic_mod.Detail, "value_out_of_range") {
+    const max = std.math.cast(i128, std.math.maxInt(I)) orelse return .{ .min = null, .max = null };
+    return .{ .min = std.math.minInt(I), .max = max };
 }
 
 /// A field with the `.absent` policy refuses null before its value is read, so it names itself in the path here.

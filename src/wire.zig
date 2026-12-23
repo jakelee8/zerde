@@ -134,14 +134,21 @@ fn isSizeless(comptime T: type) bool {
     };
 }
 
-/// The integer an enum is on the wire: the smallest of 8, 16, 32 and 64 bits, signed when a value is
-/// negative, that holds every value. (An enum's own tag type can be `u2`, which an extern struct refuses.) A value without a name, which
-/// only a non-exhaustive enum has, may not fit it, so it is converted with a check.
+/// The integer an enum is on the wire: the smallest of 8, 16, 32 and 64 bits, signed when a value is negative, that holds every value. (An
+/// enum's own tag type can be `u2`, which an extern struct refuses.) Every number of the tag type is a value of a non-exhaustive enum, so no value
+/// that a read gives lacks a place. A tag type whose width depends on the target counts as 64 bits, which keeps the layout the same everywhere.
 fn EnumInt(comptime T: type) type {
     comptime {
+        const info = @typeInfo(T).@"enum";
         var low: i128 = 0;
         var high: i128 = 0;
-        for (@typeInfo(T).@"enum".field_values) |value| {
+        if (info.mode == .nonexhaustive) {
+            const tag = @typeInfo(info.tag_type).int;
+            const bits = if (meta.isTargetSized(info.tag_type)) 64 else tag.bits;
+            if (bits > 64) @compileError("a non-exhaustive enum on the wire needs a tag type of at most 64 bits: " ++ @typeName(T));
+            low = std.math.minInt(@Int(tag.signedness, bits));
+            high = std.math.maxInt(@Int(tag.signedness, bits));
+        } else for (info.field_values) |value| {
             low = @min(low, value);
             high = @max(high, value);
         }
@@ -308,7 +315,7 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
             dest.present = 1;
             try toWireInto(@typeInfo(T).optional.child, copy, allocator, base, present, &dest.value);
         },
-        .@"enum" => dest.* = std.math.cast(Wire(T), @backingInt(value)) orelse return error.InvalidTag,
+        .@"enum" => dest.* = @intCast(@backingInt(value)),
         .@"packed" => dest.* = @intCast(meta.packedToInt(T, value)),
         .@"struct" => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
             try toWireInto(FieldType, copy, allocator, base, @field(value, name), &@field(dest, name));
@@ -614,7 +621,7 @@ pub const WireSink = struct {
     }
 
     pub fn enumOf(_: WireSink, comptime T: type, value: T) !Wire(T) {
-        return std.math.cast(Wire(T), @backingInt(value)) orelse error.InvalidEnumTag;
+        return @intCast(@backingInt(value));
     }
 
     /// Makes `dest` the variant `name` and gives its payload to read into; with `init` false it is that variant already.

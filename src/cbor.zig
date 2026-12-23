@@ -1034,7 +1034,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// Takes the member whose value is next: `key` is its text, and the value is checked and kept
         /// as the bytes it was read from. The lists live as long as the reader, so they are the reader's memory and not that of the
         /// typed read, whose allocator a decode hook may choose.
-        pub fn captureExtra(self: *Self, _: Allocator, key: []const u8) !void {
+        pub fn captureExtra(self: *Self, key: []const u8) !void {
             const start = self.index;
             try self.skipItem(self.stack_len);
             const key_start = self.extra_keys.items.len;

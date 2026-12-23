@@ -858,12 +858,12 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         /// Takes the member whose value is next: `key` is its decoded name, and the value is checked
-        /// and kept as the text it was read from. The lists live as long as the reader, so they are the reader's memory: `allocator` is
-        /// that of one typed read, which a decode hook may choose.
-        pub fn captureExtra(self: *Self, allocator: Allocator, key: []const u8) !void {
+        /// and kept as the text it was read from. The lists live as long as the reader, so they are the reader's memory and not that of
+        /// the typed read, whose allocator a decode hook may choose.
+        pub fn captureExtra(self: *Self, key: []const u8) !void {
             self.parser.skipWhitespace();
             const start = self.parser.index;
-            try self.skipValue(allocator);
+            try self.skipValue(self.allocator);
             const key_start = self.extra_keys.items.len;
             try self.extra_keys.appendSlice(self.allocator, key);
             try self.extras.append(self.allocator, .{ .key_start = key_start, .key_len = key.len, .value_start = start, .value_end = self.parser.index });

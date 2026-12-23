@@ -1,12 +1,12 @@
 //! The float of a decimal text, correctly rounded, for the types wider than a double.
 //!
-//! `std.fmt.parseFloat` converts an `f80` or an `f128` by shifting a decimal of up to 11,564 digits, at most 60 bits at a time: `1e-4900`
-//! takes hundreds of thousands of digit steps for seven bytes. This converts with integers instead: the value is `D * 10^e`, so it is
-//! one product or one division by a power of five, rounded once. A power near the end of the range has some 180 limbs, so the
-//! cost of a short text is thousands of limb products.
+//! `std.fmt.parseFloat` does not serve them. It converts what its short path does not take by shifting a decimal of up to 11,564 digits, at most
+//! 60 bits at a time: `1e-4900` takes hundreds of thousands of digit steps for seven bytes. Its short path rounds twice for an `f80` whose
+//! digits pass 2^64. And it rounds a hex text of more digits than the mantissa holds from too few bits, in every type.
 //!
-//! It also reads the texts in a base that is a power of two, for every float type: `std.fmt.parseFloat` rounds a hex text of more digits
-//! than the mantissa holds from too few bits.
+//! Here a decimal is `D * 10^e`. When a `T` holds both `D` and the power of ten exactly, one product or quotient of two floats is
+//! the nearest `T`. Else it is one product or one division of integers, rounded once. A power near the end of the range has some 180 limbs,
+//! so the cost of a short text is thousands of limb products.
 
 const std = @import("std");
 const big = std.math.big.int;
@@ -54,8 +54,7 @@ pub fn parse(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
 
     const decimal = Decimal.of(unsigned) orelse return @floatCast(try std.fmt.parseFloat(Fixed, text));
     if (decimal.count == 0) return if (negative) -0.0 else 0.0;
-    // Few digits and a small exponent are few steps for `parseFloat` too, which has a short path for most of them.
-    if (decimal.count <= 40 and @abs(decimal.exponent) <= 60) return @floatCast(try std.fmt.parseFloat(Fixed, text));
+    if (exact(Fixed, decimal)) |magnitude| return @floatCast(if (negative) -magnitude else magnitude);
 
     const point = decimal.exponent + @as(i64, @intCast(decimal.count));
     const magnitude: Fixed = if (point > max_point) std.math.inf(Fixed) else if (point < min_point) 0 else convert(Fixed, decimal);
@@ -154,6 +153,33 @@ const Decimal = struct {
         };
     }
 };
+
+/// The powers of ten that a `T` holds exactly: those whose power of five fits its mantissa.
+fn exactPowers(comptime T: type) []const T {
+    comptime {
+        var powers: []const T = &.{1};
+        var five: comptime_int = 5;
+        while (five < 1 << std.math.floatFractionalBits(T) + 1) : (five *= 5) {
+            powers = powers ++ &[_]T{five * (1 << powers.len)};
+        }
+        return powers;
+    }
+}
+
+/// The value when a `T` holds the digits and the power of ten exactly, so that IEEE 754 rounds their product or quotient once.
+fn exact(comptime T: type, decimal: Decimal) ?T {
+    const powers = comptime exactPowers(T);
+    // The most decimal digits of which every integer fits the mantissa.
+    const digits_max = comptime std.math.log10_int(@as(u128, 1) << std.math.floatFractionalBits(T) + 1);
+    if (decimal.count > digits_max or @abs(decimal.exponent) >= powers.len) return null;
+    var digits: u128 = 0;
+    for (decimal.digits) |c| {
+        if (std.ascii.isDigit(c)) digits = digits * 10 + (c - '0');
+    }
+    const whole: T = @floatFromInt(digits);
+    const power = powers[@intCast(@abs(decimal.exponent))];
+    return if (decimal.exponent < 0) whole / power else whole * power;
+}
 
 fn convert(comptime T: type, decimal: Decimal) T {
     var digit_limbs: [max_limbs]Limb = undefined;
@@ -281,17 +307,65 @@ fn round(comptime T: type, mantissa: u128, inexact: bool, exponent: i64) T {
     return std.math.ldexp(@as(T, @floatFromInt(kept + @intFromBool(up))), @intCast(last));
 }
 
-fn expectSame(comptime T: type, text: []const u8) !void {
-    const Bits = @Int(.unsigned, @bitSizeOf(T));
-    const expected = try std.fmt.parseFloat(T, text);
-    const actual = try parse(T, text);
-    if (@as(Bits, @bitCast(expected)) != @as(Bits, @bitCast(actual))) {
-        std.debug.print("{s} {s}: {x} and not {x}\n", .{ @typeName(T), text[0..@min(text.len, 80)], actual, expected });
-        return error.TestExpectedEqual;
+/// `parse(T, text)` is the `T` nearest to the decimal `text`, ties to even: the exact value lies between the midpoints around it. The comparison
+/// is of integers and uses no other conversion.
+fn expectNearest(comptime T: type, text: []const u8) !void {
+    const value = try parse(T, text);
+    errdefer std.debug.print("{s} {s}: {x}\n", .{ @typeName(T), text[0..@min(text.len, 80)], value });
+    const fraction = std.math.floatFractionalBits(T);
+    const lowest = std.math.floatExponentMin(T) - fraction;
+    const start: usize = @intFromBool(text[0] == '-' or text[0] == '+');
+    const decimal = Decimal.of(text[start..]).?;
+    if (decimal.count == 0) return std.testing.expectEqual(@as(T, 0), value);
+    try std.testing.expectEqual(text[0] == '-', std.math.signbit(value));
+
+    // An exponent this far out leaves the range whatever the digits are, and its power of five is too large to compare.
+    if (@abs(decimal.exponent) > 40_000) return std.testing.expectEqual(if (decimal.exponent > 0) std.math.inf(T) else 0, @abs(value));
+
+    if (std.math.isInf(value)) {
+        // At or above the midpoint after the largest finite value.
+        try std.testing.expect(try orderOf(decimal, (@as(u128, 1) << fraction + 2) - 1, std.math.floatExponentMax(T) - fraction - 1) != .lt);
+        return;
     }
+    const split = std.math.frexp(@abs(value));
+    const exponent = if (value == 0) lowest else @max(split.exponent - fraction - 1, lowest);
+    const mantissa: u128 = @intFromFloat(std.math.ldexp(@abs(value), -exponent));
+    const odd = mantissa & 1 == 1;
+    const above = try orderOf(decimal, 2 * mantissa + 1, exponent - 1);
+    try std.testing.expect(if (odd) above == .lt else above != .gt);
+    if (mantissa == 0) return;
+    // Below a power of two the values are twice as close, except at the end of the normal range.
+    const closer = mantissa == @as(u128, 1) << fraction and exponent > lowest;
+    const below = if (closer) try orderOf(decimal, 4 * mantissa - 1, exponent - 2) else try orderOf(decimal, 2 * mantissa - 1, exponent - 1);
+    try std.testing.expect(if (odd) below == .gt else below != .lt);
 }
 
-test "a wide float is what std.fmt.parseFloat gives, at the ends of the range and for every spelling" {
+/// How the exact value of `decimal` compares with `mantissa * 2^exponent`.
+fn orderOf(decimal: Decimal, mantissa: u128, exponent: i32) !std.math.Order {
+    const allocator = std.testing.allocator;
+    var digits: std.ArrayList(u8) = .empty;
+    defer digits.deinit(allocator);
+    for (decimal.digits) |c| if (std.ascii.isDigit(c)) try digits.append(allocator, c);
+    var left: big.Managed = try .init(allocator);
+    defer left.deinit();
+    try left.setString(10, digits.items);
+    var right: big.Managed = try .initSet(allocator, mantissa);
+    defer right.deinit();
+    // Each negative power goes to the other side.
+    var power: big.Managed = try .init(allocator);
+    defer power.deinit();
+    var five: big.Managed = try .initSet(allocator, 5);
+    defer five.deinit();
+    try power.pow(&five, @intCast(@abs(decimal.exponent)));
+    const scaled = if (decimal.exponent < 0) &right else &left;
+    try scaled.mul(scaled, &power);
+    const twos = decimal.exponent - exponent;
+    const shifted = if (twos < 0) &right else &left;
+    try shifted.shiftLeft(shifted, @intCast(@abs(twos)));
+    return left.order(right);
+}
+
+test "a wide float is the nearest one, at the ends of the range and for every spelling" {
     inline for (.{ f80, f128 }) |T| {
         for ([_][]const u8{
             "0",                                                 "-0",                                               "0e9999",                                      "1e-4900",                                                                             "-1e-4900",
@@ -300,16 +374,18 @@ test "a wide float is what std.fmt.parseFloat gives, at the ends of the range an
             "1.82259976594123730126420296680970991e-4951",       "6.47517511943802511092443895822764655e-4966",      "3.23758755971901255546221947911382328e-4966", "3.23758755971901255546221947911382327e-4966",                                         "1e-4966",
             "9.9e-4966",                                         "1e-4967",                                          "1e-99999999999999999999",                     "0.000000000000000000000000000000000000000000000000000000000000000000000000000000001", "1_000_000.000_001e1_00",
             "123456789012345678901234567890123456789012345e200",
-        }) |text| try expectSame(T, text);
+        }) |text| try expectNearest(T, text);
         try std.testing.expectEqual(std.math.inf(T), try parse(T, "inf"));
-        for ([_][]const u8{ "1_000.5", "+1_000.5", "-1.", ".5", "1_0e+1_0", "1_0e-4_9_0_0" }) |text| try expectSame(T, text);
+        // Digits between 2^64 and 2^65, which an `f80` does not hold.
+        for ([_][]const u8{ "312359419379619.32563", "196992588451897.25433e-14", "18446744073709551617", "36893488147419103231e-3" }) |text| try expectNearest(T, text);
+        for ([_][]const u8{ "1_000.5", "+1_000.5", "-1.", ".5", "1_0e+1_0", "1_0e-4_9_0_0" }) |text| try expectNearest(T, text);
         for ([_][]const u8{ "", "-", ".", "e5", "1x", "1e", "1e+", "1.2.3", "0x", "0xg", "0x1.2.3", "0x1p", "0b2", "0o8" }) |text| {
             try std.testing.expectError(error.InvalidCharacter, parse(T, text));
         }
     }
 }
 
-test "a wide float is what std.fmt.parseFloat gives, for random digits, midpoints and their neighbours" {
+test "a wide float is the nearest one, for random digits, midpoints and their neighbours" {
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const random = prng.random();
     var buffer: [17_000]u8 = undefined;
@@ -321,7 +397,15 @@ test "a wide float is what std.fmt.parseFloat gives, for random digits, midpoint
                 try writer.writeByte('0' + random.uintLessThan(u8, 10));
             }
             try writer.print("e{d}", .{random.intRangeAtMost(i32, -5000, 4940)});
-            try expectSame(T, writer.buffered());
+            try expectNearest(T, writer.buffered());
+        }
+        // Digits and exponents around the ends of what `exact` takes.
+        for (0..4000) |_| {
+            var writer: std.Io.Writer = .fixed(&buffer);
+            try writer.writeByte('1' + random.uintLessThan(u8, 9));
+            for (0..random.intRangeAtMost(usize, 15, 36)) |_| try writer.writeByte('0' + random.uintLessThan(u8, 10));
+            try writer.print("e{d}", .{random.intRangeAtMost(i32, -52, 52)});
+            try expectNearest(T, writer.buffered());
         }
         // The exact decimal text of the midpoint after a random value, then the same text just below and just above it.
         for (0..60) |round_index| {
@@ -332,13 +416,13 @@ test "a wide float is what std.fmt.parseFloat gives, for random digits, midpoint
             var writer: std.Io.Writer = .fixed(buffer[0 .. buffer.len - 1]);
             try writeExact(&writer, 2 * mantissa + 1, exponent);
             const middle = writer.buffered();
-            try expectSame(T, middle);
+            try expectNearest(T, middle);
             buffer[middle.len] = '1';
-            try expectSame(T, buffer[0 .. middle.len + 1]);
+            try expectNearest(T, buffer[0 .. middle.len + 1]);
             // The last digit of a midpoint below one is 5, so 4 in its place is just below.
             if (exponent < 0) {
                 buffer[middle.len - 1] -= 1;
-                try expectSame(T, buffer[0..middle.len]);
+                try expectNearest(T, buffer[0..middle.len]);
             }
         }
     }

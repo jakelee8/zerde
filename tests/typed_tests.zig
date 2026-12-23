@@ -14274,19 +14274,29 @@ test "ZON reads an integer in every base into integer and float fields of every 
 const OpenCode = enum(u16) { ok = 1, _ };
 const OpenSigned = enum(i32) { ok = 1, _ };
 
-test "a value of a non-exhaustive enum that its wire integer does not hold is an error on the wire" {
+test "every value of a non-exhaustive enum has a place on the wire, named or not" {
+    try std.testing.expectEqual(u16, wire.Wire(OpenCode));
+    try std.testing.expectEqual(i32, wire.Wire(OpenSigned));
+    try std.testing.expectEqual(u8, wire.Wire(enum(u3) { a, _ }));
+    try std.testing.expectEqual(u64, wire.Wire(enum(usize) { a, _ }));
+    try std.testing.expectEqual(i64, wire.Wire(enum(isize) { a, _ }));
+    try std.testing.expectEqual(u8, wire.Wire(enum(u16) { a, b = 255 }));
     var buffer: [64]u8 align(16) = undefined;
+    const base = @intFromPtr(&buffer);
+    const memory: wire.Memory = .{ .base = base, .regions = &.{&buffer} };
     inline for (.{ OpenCode, OpenSigned }) |E| {
         const T = struct { code: E };
-        const by_number = .{ .enum_repr = .integer };
-        var arena = std.heap.FixedBufferAllocator.init(&buffer);
-        const base = @intFromPtr(&buffer);
-        try std.testing.expectEqual(@as(u8, 255), (try wire.decode(zerde.json, T, &arena, base, "{\"code\":255}", by_number, .{})).code);
-        try std.testing.expectError(error.InvalidEnumTag, wire.decode(zerde.json, T, &arena, base, "{\"code\":257}", by_number, .{}));
-        try std.testing.expectError(error.InvalidTag, wire.toWire(T, arena.allocator(), base, .{ .code = @fromBackingInt(257) }));
+        const Tag = @typeInfo(E).@"enum".tag_type;
+        inline for (.{ std.math.minInt(Tag), 1, 257, std.math.maxInt(Tag) }) |number| {
+            var arena = std.heap.FixedBufferAllocator.init(&buffer);
+            const json = std.fmt.comptimePrint("{{\"code\":{d}}}", .{number});
+            const got = try wire.decode(zerde.json, T, &arena, base, json, .{ .enum_repr = .integer }, .{});
+            try std.testing.expectEqual(@as(Tag, number), got.code);
+            const back = try wire.fromWire(T, null, arena.allocator(), memory, got);
+            try std.testing.expectEqual(@as(Tag, number), @backingInt(back.code));
+            try std.testing.expectEqual(got, try wire.toWire(T, arena.allocator(), base, back));
+        }
     }
-    var arena = std.heap.FixedBufferAllocator.init(&buffer);
-    try std.testing.expectError(error.InvalidEnumTag, wire.decode(zerde.cbor, struct { code: OpenSigned }, &arena, @intFromPtr(&buffer), &.{ 0xa1, 0x64, 'c', 'o', 'd', 'e', 0x20 }, .{}, .{}));
 }
 
 test "a check under a wire read sees the sentinel of an array" {
@@ -14534,13 +14544,19 @@ test "a long dotted TOML path takes the memory of one place for each table" {
     try std.testing.expect(counting.peak < 110 * input.items.len);
 }
 
-test "a diagnostic for an integer wider than i128 has no limits to name" {
+test "a diagnostic for an integer type that i128 does not hold names no limit" {
+    inline for (.{ u128, u200, i256 }) |T| try expectRangeText(T, "value is out of range");
+    try expectRangeText(u64, "value must be within [0, 18446744073709551615]");
+    try expectRangeText(i128, "value must be within [-170141183460469231731687303715884105728, 170141183460469231731687303715884105727]");
+}
+
+fn expectRangeText(comptime T: type, expected: []const u8) !void {
     var diagnostic: zerde.Diagnostic = .{};
-    try std.testing.expectError(error.IntegerOverflow, zerde.parseSliceWithDiagnostics(zerde.json, struct { n: i256 }, allocator, "{\"n\":1e80}", &diagnostic, .{}, .{}));
+    try std.testing.expectError(error.IntegerOverflow, zerde.parseSliceWithDiagnostics(zerde.json, struct { n: T }, allocator, "{\"n\":1e80}", &diagnostic, .{}, .{}));
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try diagnostic.format(&out.writer, error.IntegerOverflow);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "value is out of range") != null);
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), expected));
 }
 
 test "a streaming canonical JSON write refuses a repeated empty key" {
