@@ -102,7 +102,7 @@ repository. The cause is not known, and nobody has measured it since.
 
 **Proposed design.** Profile the skip, then make it no slower than a typed read of the same value.
 
-**Not chosen: a first pass that finds the strings and the structure, as simdjson does.** Nobody has built or measured one. Three measures of the same probe
+**Not chosen: a first pass that finds the strings and the structure, as simdjson does.** Nobody has built or measured one. Three measures on the same document
 say what it could remove from the parse, and none is a ceiling: 5.5% for the scan of every string on its own, some 9 of 116 ms for the width of the scan, and 20%
 for all string and key functions, which also copy and compare. An index of the whole document takes up to 4 bytes for each input byte, which would
 add a term to the region sizes of `wire`. An index of a window of the input has a fixed size, but the resumable reader must then handle positions that
