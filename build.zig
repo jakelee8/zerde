@@ -349,41 +349,22 @@ pub fn build(b: *std.Build) void {
         suite.addPart(name, &compile_fail.step);
     }
 
-    // The arena bound is computed at comptime in the target's own `usize`, so it is compiled for wasm32 too.
-    const wasm_bound = b.addObject(.{
-        .name = "wasm-bound",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/wasm_bound.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-        }),
-    });
-    suite.addPart("wasm_bound", &wasm_bound.step);
-
-    // `json.verifyCanonical` allocates nothing, so a freestanding host with no heap can call it.
-    const wasm_verify = b.addObject(.{
-        .name = "wasm-verify",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/wasm_verify.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-        }),
-    });
-    suite.addPart("wasm_verify", &wasm_verify.step);
-
-    // A dynamic `Value` in every format, and a typed BSON write, on a host without threads.
-    const wasm_value = b.addObject(.{
-        .name = "wasm-value",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/wasm_value.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-        }),
-    });
-    suite.addPart("wasm_value", &wasm_value.step);
+    // Sources that are only compiled for wasm32. `wasm_bound`: the arena bound is computed at comptime in the target's own `usize`.
+    // `wasm_verify`: `json.verifyCanonical` allocates nothing, so a freestanding host with no heap can call it. `wasm_value`: a dynamic
+    // `Value` in every format, and a typed BSON write, on a host without threads.
+    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    inline for (.{ "wasm_bound", "wasm_verify", "wasm_value" }) |name| {
+        const object = b.addObject(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/" ++ name ++ ".zig"),
+                .target = wasm_target,
+                .optimize = .ReleaseSmall,
+                .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
+            }),
+        });
+        suite.addPart(name, &object.step);
+    }
 
     const examples_step = b.step("examples", "Compile native and WASM examples");
     inline for (.{

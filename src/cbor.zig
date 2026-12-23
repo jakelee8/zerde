@@ -1441,10 +1441,10 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return std.mem.lessThan(u8, ctx.bytes[a.start..a.key_end], ctx.bytes[b.start..b.key_end]);
                 }
             };
-            const in_order = std.sort.isSorted(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);
-            if (!in_order) std.sort.pdq(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);
+            const keys = self.key_bytes.items;
+            const in_order = std.sort.isSorted(CanonicalEntry, entries.items, Sort{ .bytes = keys }, Sort.less);
+            if (!in_order) std.sort.pdq(CanonicalEntry, entries.items, Sort{ .bytes = keys }, Sort.less);
             if (entries.items.len > 1) for (entries.items[0 .. entries.items.len - 1], entries.items[1..]) |a, b| {
-                const keys = self.key_bytes.items;
                 if (std.mem.eql(u8, keys[a.start..a.key_end], keys[b.start..b.key_end])) return error.DuplicateField;
             };
 
@@ -1953,8 +1953,8 @@ const not_joined = std.math.maxInt(u32);
 
 /// `canonicalize` into the caller's memory, with no allocator: the deterministic form of the one well-formed item
 /// in `bytes` is written to the front of `dst` and returned. It is never longer than `bytes`, so a `dst` of that
-/// length is enough (`error.NoSpaceLeft` otherwise). The bytes of `dst` after the result may change too. `scratch` holds an index of the entries of the maps being
-/// written, 8 bytes each, which is how a map is put in key order without copying its entries: they are
+/// length is enough (`error.NoSpaceLeft` otherwise). The bytes of `dst` after the result may change too.
+/// `scratch` holds an index of the entries of the maps being written, 8 bytes each, which is how a map is put in key order without copying its entries: they are
 /// written once, in order, from the input. `canonicalScratchSize(n)` is enough for `n` entries open at once, and
 /// `error.OutOfMemory` says it was not. The nesting bound is `max_nesting`.
 ///

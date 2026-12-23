@@ -27,7 +27,6 @@ import argparse
 import hashlib
 import json
 import os
-import queue
 import re
 import shutil
 import signal
@@ -63,7 +62,7 @@ MUTANTS = [
     ("cbor.zig", "const value: i128 = if (header.major == 0) header.value else -@as(i128, header.value) - 1;", "const value: i128 = if (header.major == 0) header.value else header.value;"),
     ("cbor.zig", "return if (wide == 0) 0 else @bitCast(wide);", "return @bitCast(wide);"),
     ("cbor.zig", "return (@as(u64, 0x7ff) << 52) | (significand << (52 - sig_bits));", "return 0x7ff8_0000_0000_0000;"),
-    ("cbor.zig", "std.sort.pdq(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);", ""),
+    ("cbor.zig", "std.sort.pdq(CanonicalEntry, entries.items, Sort{ .bytes = keys }, Sort.less);", ""),
     ("cbor.zig", "if (header.indefinite) {\n                        while (try moreItems(self.input, &self.index)) : (count += 1) try self.canonicalItem();\n                    } else {", "if (false) {\n                    } else {"),
     ("cbor.zig", "if (header.value != self_described_tag) try self.appendHead(6, header.value);\n                header = try parseHeader", "header = try parseHeader"),
     ("cbor.zig", "while (header.major == 6) {\n                if (self.canon_det) return error.UnexpectedTag;", "if (header.major == 6) {\n                if (self.canon_det) return error.UnexpectedTag;"),
@@ -1368,7 +1367,7 @@ MUTANTS = [
     ("typed.zig", "                        if (comptime merge_extras) {\n                            const key", "                        if (comptime merge_extras) if (!omitted) {\n                            const key"),
     ("cbor.zig", "                    self.in_key = true;\n                    defer self.in_key = false;\n", ""),
     ("cbor.zig", "                    defer self.in_key = false;\n", ""),
-    ("cbor.zig", "            const in_order = std.sort.isSorted(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);", "            const in_order = true;"),
+    ("cbor.zig", "            const in_order = std.sort.isSorted(CanonicalEntry, entries.items, Sort{ .bytes = keys }, Sort.less);", "            const in_order = true;"),
     ("cbor.zig", "        const joined = entry.joined != not_joined;", "        const joined = false;"),
     ("cbor.zig", "        self.out += offset;\n        var cursor = at;", "        var cursor = at;"),
     ("typed_resume.zig", "len else sizing.firstItems(len, 1, null, 1));", "len else len);"),
@@ -1452,27 +1451,26 @@ class Run:
 
     def __init__(self, indexes):
         self.lock = threading.Lock()
-        self.stopped = threading.Event()
+        self.stopped = False
         self.processes = set()
-        self.indexes = queue.SimpleQueue()
-        for index in indexes:
-            self.indexes.put(index)
+        self.indexes = iter(indexes)
         self.hints = json.load(open(HINTS)) if os.path.exists(HINTS) else {}
         self.found = {}
         self.confirmed = 0
         self.failure = None
-        self.files = [f for f in git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0") if os.path.isfile(f)]
+        listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
+        self.files = [f for f in listed.stdout.split("\0") if os.path.isfile(f)]
+
+    def next_index(self):
+        with self.lock:
+            return next(self.indexes, None)
 
     def stop(self, failure=None):
         with self.lock:
             self.failure = self.failure or failure
-            self.stopped.set()
+            self.stopped = True
             for process in self.processes:
                 kill(process)
-
-
-def git(*args):
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
 def kill(process):
@@ -1483,9 +1481,9 @@ def kill(process):
 
 
 class Worker(threading.Thread):
-    def __init__(self, run, number):
+    def __init__(self, shared, number):
         super().__init__()
-        self.run_state = run
+        self.shared = shared
         self.dir = os.path.join(WORK, str(number))
         self.caches = 0
         self.limit = None
@@ -1497,52 +1495,51 @@ class Worker(threading.Thread):
         except Stopped:
             pass
         except Exception as err:
-            self.run_state.stop(f"{type(err).__name__}: {err}")
+            self.shared.stop(f"{type(err).__name__}: {err}")
         if self.verdicts:
-            with self.run_state.lock:
+            with self.shared.lock:
                 print("no verdict:", *(index for index, _, _ in self.verdicts), flush=True)
 
     def work(self):
-        for file in self.run_state.files:
-            target = os.path.join(self.dir, file)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.copy(file, target)
-        if os.path.isdir("zig-pkg"):
-            os.symlink(os.path.join(ROOT, "zig-pkg"), os.path.join(self.dir, "zig-pkg"))
+        self.copy_checkout()
         status, listing = self.zig("-l")
         if status != 0:
             raise RuntimeError(listing)
         self.steps = set(re.findall(r"^  (\S+)", listing, re.M))
         self.control()
-        while True:
-            try:
-                index = self.run_state.indexes.get_nowait()
-            except queue.Empty:
-                break
+        while (index := self.shared.next_index()) is not None:
             self.verdicts.append(self.judge(index))
             if len(self.verdicts) == CONTROL_EVERY:
                 self.control()
         if self.verdicts:
             self.control()
 
+    def copy_checkout(self):
+        for file in self.shared.files:
+            target = os.path.join(self.dir, file)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy(file, target)
+        if os.path.isdir("zig-pkg"):
+            os.symlink(os.path.join(ROOT, "zig-pkg"), os.path.join(self.dir, "zig-pkg"))
+
     def zig(self, *args):
         """The exit status and the output of a `zig build`. One without an end is stopped at the limit and has failed."""
-        run = self.run_state
+        shared = self.shared
         command = ["nice", "-n", "19", "zig", "build", *args, "-j2", "--cache-dir", self.cache()]
-        with run.lock:
-            if run.stopped.is_set():
+        with shared.lock:
+            if shared.stopped:
                 raise Stopped
             # A process group of its own, so that a stop ends the test binaries too.
             process = subprocess.Popen(command, cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=limit_memory)
-            run.processes.add(process)
+            shared.processes.add(process)
         try:
             output, _ = process.communicate(timeout=self.limit)
         except subprocess.TimeoutExpired:
             kill(process)
             output, _ = process.communicate()
-        with run.lock:
-            run.processes.discard(process)
-            if run.stopped.is_set():
+        with shared.lock:
+            shared.processes.discard(process)
+            if shared.stopped:
                 raise Stopped
         return process.returncode, output
 
@@ -1556,20 +1553,21 @@ class Worker(threading.Thread):
         started = time.monotonic()
         status, output = self.zig("test")
         if status != 0:
-            self.run_state.stop(f"the source without a mutant fails:\n{output[-4000:]}")
+            self.shared.stop(f"the source without a mutant fails:\n{output[-4000:]}")
             raise Stopped
         if self.limit is None:
             self.limit = 3 * (time.monotonic() - started)
         shutil.rmtree(old, ignore_errors=True)
-        with self.run_state.lock:
+        with self.shared.lock:
             for index, line, hint in self.verdicts:
                 print(line, flush=True)
                 if hint:
-                    self.run_state.found[hint_key(MUTANTS[index])] = hint
-            self.run_state.confirmed += len(self.verdicts)
+                    self.shared.found[hint_key(MUTANTS[index])] = hint
+            self.shared.confirmed += len(self.verdicts)
         self.verdicts = []
 
     def judge(self, index):
+        """The index, the line to print and the hint of one mutant."""
         name, old, new = MUTANTS[index]
         path = os.path.join(self.dir, "src", name)
         with open(path) as file:
@@ -1578,26 +1576,25 @@ class Worker(threading.Thread):
             return index, f"{index} {name}: PATTERN NOT FOUND", None
         with open(path, "w") as file:
             file.write(text.replace(old, new, 1))
-        verdict, hint = "SURVIVED", None
-        for step, test in self.steps_for(MUTANTS[index]):
+        verdict, hint = self.verdict(self.shared.hints.get(hint_key(MUTANTS[index])))
+        with open(path, "w") as file:
+            file.write(text)
+        return index, f"{index} {name}: {verdict} | {old[:56]!r}", hint
+
+    def verdict(self, hint):
+        """The verdict on the source as it is now, and the hint that a kill gives. `hint` is that of an earlier run."""
+        steps = [("test-typed_tests", None), ("test", None)]
+        if hint and hint[0] in self.steps:
+            steps.insert(0, hint)
+        for step, test in steps:
             args = [step] if test is None else [step, f"-Dtest-filter={test}"]
             if self.zig(*args)[0] == 0:
                 continue
             status, output = self.zig(*args)
             if status != 0:
-                hint = hint_of(output, self.steps)
-                verdict = f"KILLED by {step}" + (f" {hint[1] or hint[0]!r}" if hint else "")
-                break
-        with open(path, "w") as file:
-            file.write(text)
-        return index, f"{index} {name}: {verdict} | {old[:56]!r}", hint
-
-    def steps_for(self, mutant):
-        hint = self.run_state.hints.get(hint_key(mutant))
-        if hint and hint[0] in self.steps:
-            yield hint
-        yield "test-typed_tests", None
-        yield "test", None
+                found = hint_of(output, self.steps)
+                return f"KILLED by {step}" + (f" {found[1] or found[0]!r}" if found else ""), found
+        return "SURVIVED", None
 
 
 def check():
@@ -1616,11 +1613,9 @@ def write_hints(run):
     """The hints of the mutants that exist, one on each line."""
     known = {**run.hints, **run.found}
     lines = [f"  {json.dumps(key)}: {json.dumps(known[key])}" for key in sorted({hint_key(m) for m in MUTANTS} & known.keys())]
-    text = "{\n" + ",\n".join(lines) + "\n}\n"
-    if not os.path.exists(HINTS) or open(HINTS).read() != text:
-        with open(HINTS, "w") as file:
-            file.write(text)
-        print(f"wrote {HINTS}")
+    with open(HINTS, "w") as file:
+        file.write("{\n" + ",\n".join(lines) + "\n}\n")
+    print(f"wrote {HINTS}")
 
 
 def main():

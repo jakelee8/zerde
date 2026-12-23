@@ -411,8 +411,8 @@ fn writeToml(writer: *std.Io.Writer, value: Value) !void {
     try state.writeTableBody(value.object);
 }
 
-/// The bytes of keys, before quotes and escapes, that the table headers of one TOML output may hold: this many, and `toml_header_bytes_each` more for each table and
-/// each member. Every item of an array of tables repeats the whole path of its table, so a long key over many items gives output in
+/// The bytes of keys, before quotes and escapes, that the table headers of one TOML output may hold: this many, and
+/// `toml_header_bytes_each` more for each table and each member. Every item of an array of tables repeats the whole path of its table, so a long key over many items gives output in
 /// the square of the value's size, and TOML has no shorter form that the TOML reader takes.
 const toml_header_bytes = 64 * 1024 * 1024;
 const toml_header_bytes_each = 128;
