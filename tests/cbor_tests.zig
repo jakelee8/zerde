@@ -18,7 +18,7 @@ const FramedJson = support.FramedJson;
 const WithExtras = support.WithExtras;
 const expectProfile = support.expectProfile;
 
-// ---- 9. any well-formed input is read; output stays deterministic ------------------------------------
+// ---- any well-formed input is read; output stays deterministic ------------------------------------
 
 const Mixed = struct { big: u8, text: []const u8, ratio: f32, list: []const u16 };
 

@@ -124,9 +124,25 @@ const Suite = struct {
     step: *std.Build.Step,
     filters: []const []const u8,
 
-    /// The most memory that one compile takes, in any mode. A file of tests that needs more fails to build: split it. The build runs only as many
-    /// compiles at once as fit the memory of the host, or `--maxrss`.
+    /// The memory to count for one compile, in any mode. The build runs only as many compiles at once as fit the memory of the host, or
+    /// `--maxrss`. A compile that takes more prints an error, but does not fail.
     const compile_rss = 1536 * 1024 * 1024;
+
+    /// The most bytes of a file of tests, which keeps its compile within `compile_rss`: the memory grows with the tests.
+    const file_max = 48 * 1024;
+
+    /// The tests of `tests/NAME.zig`. The build fails when the file is too large.
+    fn addTestFile(suite: Suite, name: []const u8, module: *std.Build.Module) void {
+        const b = suite.b;
+        const path = b.fmt("tests/{s}.zig", .{name});
+        b.dependOnFileMetadata(b.path(path));
+        const file = b.root.joinString(b.allocator, path) catch @panic("OOM");
+        const stat = std.Io.Dir.cwd().statFile(b.graph.io, file, .{}) catch @panic("a file of tests is missing");
+        if (stat.size > file_max) {
+            return suite.addPart(name, &b.addFail(b.fmt("{s} has {d} bytes, more than {d}: split it by feature", .{ path, stat.size, file_max })).step);
+        }
+        suite.addTests(name, module);
+    }
 
     /// Zig only collects tests from the test root's own module, so every module that declares tests is a part.
     fn addTests(suite: Suite, name: []const u8, module: *std.Build.Module) void {
@@ -229,7 +245,7 @@ pub fn build(b: *std.Build) void {
         suite.addTests(format ++ "_corpus", generated_mod);
     }
 
-    // Each file is one compile, whose memory grows with its tests (`Suite.compile_rss`). The files compile and run in parallel, and the tests of one
+    // Each file is one compile, whose memory grows with its tests (`Suite.file_max`). The files compile and run in parallel, and the tests of one
     // file run in sequence, so the slow ones are in files of their own.
     inline for (.{
         "binary_tests",
@@ -265,6 +281,7 @@ pub fn build(b: *std.Build) void {
         "text_tests",
         "types_tests",
         "untagged_tests",
+        "untagged_wire_tests",
         "values_tests",
         "wire_encode_tests",
         "wire_layout_tests",
@@ -280,7 +297,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zerde", .module = tests_root_mod },
             },
         });
-        suite.addTests(name, test_mod);
+        suite.addTestFile(name, test_mod);
     }
 
     // A source that must not compile, and the end of the error line that names the rule (the compiler's check is that a line ends
@@ -460,8 +477,8 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zig_yaml", .module = zig_yaml_mod },
                 // Real text for the string benchmarks: source with many quotes, newlines and backslashes, and prose. They are copies of files of this
                 // repository (`309d39d`) that do not change with them, so rows compare.
-                .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/code.zig") }) },
-                .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/more_code.zig") }) },
+                .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/code.txt") }) },
+                .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/more_code.txt") }) },
                 .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/prose.md") }) },
                 // The wire benchmark's corpus is files that do not change with the code it measures, so rows compare.
                 .{ .name = "wire_corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/common.zig") }) },

@@ -21,7 +21,7 @@ const WithExtrasJson = support.WithExtrasJson;
 const wire = support.wire;
 const Region = support.Region;
 
-// ---- 8. deterministic key order for integer and mixed keys --------------------------------------
+// ---- deterministic key order for integer and mixed keys --------------------------------------
 
 test "deterministic CBOR sorts integer and text keys by their encoded bytes" {
     const value = Keyed{ .f = 6, .e = 5, .d = 4, .c = 3, .b = 2, .a = 1 };

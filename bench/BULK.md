@@ -16,6 +16,9 @@ This file logs the word-at-a-time string scans in `zerde.bulk` against the stand
 61 bytes) and `multibyte` (the euro sign repeated). Three operations: UTF-8 validation, escaping as the
 characters of a JSON string, and finding the next byte that a JSON string cannot hold as is.
 
+Three inputs of real text, `code 1`, `code 2` and `prose`, are the fixed copies in `bench/corpus/` of `tests/typed_tests.zig`, `src/cbor.zig` and
+`docs/formats.md` at `309d39d`. An entry of an earlier commit measured the files as they were then, so its rows for these inputs do not compare.
+
 ## 2026-11-25 - 4542079
 
 Changes since previous run: on targets with 64-byte vectors, the string scan takes two 32-byte steps before it switches to 64-byte steps.

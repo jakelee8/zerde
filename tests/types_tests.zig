@@ -33,7 +33,7 @@ fn jsonRoundTrip(comptime T: type, value: T, comptime serde_cfg: anytype, compti
 
 const Linked = struct { next: ?*const Linked = null };
 
-// ---- 1. variable-length byte strings ---------------------------------------------------------
+// ---- variable-length byte strings ---------------------------------------------------------
 
 test "ByteString is a CBOR byte string, not text" {
     const blob = Blob{ .id = 1, .data = .{ .bytes = "\xff\x00" } };
@@ -127,7 +127,7 @@ test "ByteString parsed with an aliased slice borrows the input" {
     try std.testing.expect(@intFromPtr(blob.data.bytes.ptr) >= @intFromPtr(&input) and @intFromPtr(blob.data.bytes.ptr) < @intFromPtr(&input) + input.len);
 }
 
-// ---- 2. tagged unions, absent versus null ----------------------------------------------------
+// ---- tagged unions, absent versus null ----------------------------------------------------
 
 test "a union is its name, or a one-entry map of name and payload" {
     try expectCborBytes(&.{ 0x65, 'e', 'm', 'p', 't', 'y' }, Shape.empty, .{}, .{});
@@ -231,7 +231,7 @@ test "a nested optional field tells an absent field from null" {
     }
 }
 
-// ---- 3. strict integers ----------------------------------------------------------------------
+// ---- strict integers ----------------------------------------------------------------------
 
 test "an integer field refuses a float in CBOR, MessagePack, BSON, YAML and TOML, whole or not" {
     try expectCborError(u8, error.UnexpectedType, &.{ 0xf9, 0x3c, 0x00 }); // 1.0 as half
@@ -269,7 +269,7 @@ test "msgpack refuses a float for an integer field" {
     try std.testing.expectError(error.UnexpectedType, zerde.msgpack.parseSlice(u8, allocator, out.written()));
 }
 
-// ---- 4. strings and byte strings are distinct --------------------------------------------------
+// ---- strings and byte strings are distinct --------------------------------------------------
 
 test "chunked strings of the right type are read; mixed or nested chunks are refused" {
     const chunked = try zerde.cbor.parseSlice(zerde.ByteString, allocator, &.{ 0x5f, 0x41, 0x01, 0x42, 0x02, 0x03, 0xff });
@@ -286,7 +286,7 @@ test "chunked strings of the right type are read; mixed or nested chunks are ref
     try expectCborError([]const u8, error.UnexpectedEndOfInput, &.{ 0x7f, 0x61, 'a' });
 }
 
-// ---- 5. invalid UTF-8 is refused ---------------------------------------------------------------
+// ---- invalid UTF-8 is refused ---------------------------------------------------------------
 
 test "CBOR text must be UTF-8, in a field, a key, a chunk and a skipped value" {
     try expectCborError(Name, error.InvalidUtf8, &.{ 0xa1, 0x64, 'n', 'a', 'm', 'e', 0x62, 0xc3, 0x28 });
@@ -311,7 +311,7 @@ test "JSON strings must be UTF-8, on every path" {
     try std.testing.expectEqualStrings("h\xc3\xa9llo \xc3\xa9", ok.name);
 }
 
-// ---- 6. number ranges ------------------------------------------------------------------------
+// ---- number ranges ------------------------------------------------------------------------
 
 const Single = struct { v: f32 };
 
@@ -361,7 +361,7 @@ test "CBOR refuses a finite double too large for a narrower float field" {
     try std.testing.expectError(error.FloatOutOfRange, zerde.cbor.parseSlice(f16, allocator, &.{ 0x1a, 0x00, 0x01, 0x11, 0x70 }));
 }
 
-// ---- 7. bounded nesting ----------------------------------------------------------------------
+// ---- bounded nesting ----------------------------------------------------------------------
 
 test "CBOR bounds the nesting of a skipped value" {
     // The map is one level, so 127 more is the most that fits in 128.

@@ -9,9 +9,9 @@ an end counts: the guard is structural. A mutant that survives is a guard withou
     python3 tests/mutants.py --jobs 3     # three at a time
     python3 tests/mutants.py --check      # every pattern is still in the source (run it after editing src/)
 
-Each worker changes a copy of the checkout under tmp/mutants/, so the checkout can be edited during a run. A job takes
-some 1 GB, but a mutant can remove the bound that keeps a read's memory small, and its test then takes up to MEMORY_LIMIT. This caps a run on a systemd
-host:
+Each worker changes a copy of the checkout under tmp/mutants/, so the checkout can be edited during a run. A job has
+two processes at once. Each takes some 300 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT, so a job needs at most 4 GiB. This
+caps a run of one job on a systemd host:
 
     systemd-run --user --pty --same-dir -q -p MemoryMax=5G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
 
@@ -1421,7 +1421,7 @@ MUTANTS = [
 
 # The most address space that a process of a mutant's run may take. A mutant can remove the bound that keeps a read's memory
 # small, and its test would then take all the memory of the host.
-MEMORY_LIMIT = 4 * 1024**3
+MEMORY_LIMIT = 2 * 1024**3
 CONTROL_EVERY = 25
 HINTS = os.path.join("tests", "mutant_kills.json")
 WORK = os.path.join(ROOT, "tmp", "mutants")

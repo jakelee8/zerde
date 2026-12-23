@@ -27,14 +27,17 @@ Each part of it has a step of its own: `test-NAME` for a file `tests/NAME.zig`, 
 `test-compile-fail-NAME` for a source in `tests/compile_fail`. `zig build -l` lists them. `-Dtest-filter=TEXT` runs only the tests whose name contains the text:
 
 ```sh
-zig build test-wire_tests -Dtest-filter="a wire read"
+zig build test-wire_layout_tests -Dtest-filter="a wire read"
 ```
 
-Each file of tests is one compile, which may take at most 1.5 GiB of memory in any mode (`Suite.compile_rss` in `build.zig`). When a file needs more, split it by
-feature: each file covers one, which its first line names. Zig runs only as many at once as fit the memory of the host. On a host that does other work too, bound them:
+A filter that no name contains runs nothing and passes.
+
+Each file of tests is one compile, and its memory grows with its tests. So the build fails when a file has more than 48 KiB: split it by feature. Each file covers
+one, which its first line names. Zig runs only as many compiles at once as fit the memory of the host, and counts 1.5 GiB for each. On a host that does other
+work too, bound them, here to two at once:
 
 ```sh
-zig build test --maxrss 3000000000
+zig build test --maxrss 3300000000
 ```
 
 The parts run in parallel, and the tests of one part in sequence. Put a test that takes more than a second in Debug into one of the `tests/slow_*.zig`
