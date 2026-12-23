@@ -250,6 +250,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/stream_check_map.zig", "and this one's struct holds some: stream_check_map.Checked" },
         .{ "tests/compile_fail/stream_check_depth.zig", "and this one's struct holds some: stream_check_depth.Inner" },
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },
+        .{ "tests/compile_fail/wire_wide_open_enum.zig", "a non-exhaustive enum on the wire needs a tag type of at most 64 bits: wire_wide_open_enum.Wide" },
         .{ "tests/compile_fail/wire_validate_bytes.zig", "so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)" },
         .{ "tests/compile_fail/toml_list_of_struct_lists.zig", "TOML has no form here for a list of lists of structs: toml_list_of_struct_lists.Grid" },
         .{ "tests/compile_fail/allowed_tags_tuple.zig", "so write it as `&.{...}`: allowed_tags" },

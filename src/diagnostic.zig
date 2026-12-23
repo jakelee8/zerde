@@ -182,6 +182,8 @@ pub const Diagnostic = struct {
 };
 
 fn writeRange(writer: *std.Io.Writer, comptime what: []const u8, min: anytype, max: @TypeOf(min)) !void {
+    // An integer type with a limit that `i128` does not hold.
+    if (min == null and max == null) return writer.writeAll(what ++ " is out of range");
     if (min == null) return writer.print(what ++ " must be at most {d}", .{max.?});
     if (max == null) return writer.print(what ++ " must be at least {d}", .{min.?});
     try writer.print(what ++ " must be within [{d}, {d}]", .{ min.?, max.? });

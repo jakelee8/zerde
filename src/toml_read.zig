@@ -22,6 +22,8 @@ pub const ParseError = anyerror;
 
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
+    /// The most data items in the whole input, tables and arrays included; keys and values each counted. The read builds a tree of them.
+    max_items: usize = std.math.maxInt(usize),
 };
 
 pub const TomlDeserializer = document.Deserializer(struct {
@@ -40,12 +42,12 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     errdefer allocator.free(input);
-    return TomlDeserializer.init(allocator, input, true, null);
+    return TomlDeserializer.init(allocator, input, true, effectiveMaxItems(cfg), null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return TomlDeserializer.init(allocator, input, false, null);
+    return TomlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), null);
 }
 
 /// Like `sliceDeserializer`, but records the failing input offset in `diagnostic` when the document does not parse.
@@ -56,7 +58,7 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return TomlDeserializer.init(allocator, input, false, diagnostic);
+    return TomlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), diagnostic);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -132,6 +134,7 @@ const Parser = struct {
         InvalidTomlState,
         UnsupportedTomlFeature,
         TomlNestingTooDeep,
+        TooManyItems,
     };
 
     fn parseDocument(self: *Parser) Error!*Table {
@@ -200,11 +203,11 @@ const Parser = struct {
             else => return error.UnexpectedType,
         } else blk: {
             const array = try self.storage.newArray();
-            try table.add(self.storage.allocator, leaf, .{ .array = array });
+            try self.storage.addEntry(table, leaf, .{ .array = array });
             break :blk array;
         };
         const child = try self.newTable(.explicit);
-        try array.items.append(self.storage.allocator, .{ .table = child });
+        try self.storage.addItem(array, .{ .table = child });
         return child;
     }
 
@@ -224,7 +227,7 @@ const Parser = struct {
             } else try self.addTable(table, segment, .dotted);
         }
         const value = try self.parseValue();
-        try table.add(self.storage.allocator, path[path.len - 1], value);
+        try self.storage.addEntry(table, path[path.len - 1], value);
     }
 
     fn newTable(self: *Parser, state: @FieldType(Table, "state")) Error!*Table {
@@ -235,7 +238,7 @@ const Parser = struct {
 
     fn addTable(self: *Parser, parent: *Table, key: StringToken, state: @FieldType(Table, "state")) Error!*Table {
         const table = try self.newTable(state);
-        try parent.add(self.storage.allocator, key, .{ .table = table });
+        try self.storage.addEntry(parent, key, .{ .table = table });
         return table;
     }
 
@@ -322,7 +325,7 @@ const Parser = struct {
         }
 
         while (true) {
-            try array.items.append(self.storage.allocator, try self.parseValue());
+            try self.storage.addItem(array, try self.parseValue());
 
             try self.skipTrivia();
             const next = self.consume() orelse return error.UnexpectedEndOfInput;
@@ -566,6 +569,11 @@ const Parser = struct {
         return self.index >= self.input.len;
     }
 };
+
+fn effectiveMaxItems(comptime cfg: anytype) usize {
+    if (comptime meta.hasField(@TypeOf(cfg), "max_items")) return @field(cfg, "max_items");
+    return (ReadConfig{}).max_items;
+}
 
 fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
     if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");

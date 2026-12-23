@@ -138,7 +138,7 @@ pub fn sameDecimalValue(a: []const u8, b: []const u8) bool {
 }
 
 /// The value of an exponent's text, `[+-]?digits` with `_` skipped, saturated at 2^50.
-fn saturatingExponent(text: []const u8) i64 {
+pub fn saturatingExponent(text: []const u8) i64 {
     const cap = 1 << 50;
     var at: usize = 0;
     var negative = false;

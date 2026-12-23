@@ -5,7 +5,7 @@
 //! and format-to-format conversion when no Zig schema is available up front.
 //!
 //! A read refuses an object or map that names a key twice, in every format and at any depth, skipped values included:
-//! `error.DuplicateField`, except ZON, which reports `error.ParseZon` from the Zig parser. A JSON name is compared as
+//! `error.DuplicateField`, except ZON, which reports `error.ParseZon`. A JSON name is compared as
 //! decoded text (`a` and `\u0061` are one name).
 
 const std = @import("std");
@@ -411,13 +411,24 @@ fn writeToml(writer: *std.Io.Writer, value: Value) !void {
     try state.writeTableBody(value.object);
 }
 
+/// The bytes of keys, before quotes and escapes, that the table headers of one TOML output may hold: this many, and `toml_header_bytes_each` more for each table and
+/// each member. Every item of an array of tables repeats the whole path of its table, so a long key over many items gives output in
+/// the square of the value's size, and TOML has no shorter form that the TOML reader takes.
+const toml_header_bytes = 64 * 1024 * 1024;
+const toml_header_bytes_each = 128;
+
 const TomlWriterState = struct {
     writer: *std.Io.Writer,
+    header_room: u64 = toml_header_bytes,
     path: [document.max_nesting - 1][]const u8 = undefined, // the root is a container too
     path_len: usize = 0,
     wrote_anything: bool = false,
 
     fn writeTableHeader(self: *TomlWriterState, array_of_tables: bool) !void {
+        self.header_room += toml_header_bytes_each;
+        for (self.path[0..self.path_len]) |segment| {
+            self.header_room = std.math.sub(u64, self.header_room, segment.len) catch return error.TomlHeadersTooLarge;
+        }
         if (self.wrote_anything) try self.writer.writeByte('\n');
         try self.writer.writeAll(if (array_of_tables) "[[" else "[");
         for (self.path[0..self.path_len], 0..) |segment, index| {
@@ -429,6 +440,7 @@ const TomlWriterState = struct {
     }
 
     fn writeTableBody(self: *TomlWriterState, entries: []const Entry) !void {
+        self.header_room += toml_header_bytes_each * @as(u64, entries.len);
         // Every member is a table, an array of tables or a value, so none is left out: a value that TOML cannot hold is an error.
         for (entries) |entry| {
             if (entry.value == .object or isTomlArrayOfTables(entry.value)) continue;
