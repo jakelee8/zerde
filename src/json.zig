@@ -12,6 +12,7 @@ const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
 const number_text = @import("number_text.zig");
+const wide_float = @import("wide_float.zig");
 const repeat = @import("repeat.zig");
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -540,8 +541,8 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
-            self.extras.deinit(allocator);
-            self.extra_keys.deinit(allocator);
+            self.extras.deinit(self.allocator);
+            self.extra_keys.deinit(self.allocator);
             self.repeats.deinit(self.allocator);
             if (self.owns_input) allocator.free(@constCast(self.input));
         }
@@ -857,14 +858,15 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         /// Takes the member whose value is next: `key` is its decoded name, and the value is checked
-        /// and kept as the text it was read from.
+        /// and kept as the text it was read from. The lists live as long as the reader, so they are the reader's memory: `allocator` is
+        /// that of one typed read, which a decode hook may choose.
         pub fn captureExtra(self: *Self, allocator: Allocator, key: []const u8) !void {
             self.parser.skipWhitespace();
             const start = self.parser.index;
             try self.skipValue(allocator);
             const key_start = self.extra_keys.items.len;
-            try self.extra_keys.appendSlice(allocator, key);
-            try self.extras.append(allocator, .{ .key_start = key_start, .key_len = key.len, .value_start = start, .value_end = self.parser.index });
+            try self.extra_keys.appendSlice(self.allocator, key);
+            try self.extras.append(self.allocator, .{ .key_start = key_start, .key_len = key.len, .value_start = start, .value_end = self.parser.index });
         }
 
         /// Ends the extras since `mark` as one object, its members in input order and each value as
@@ -1301,7 +1303,7 @@ pub const Encoder = struct {
     fn acceptKey(self: *Encoder, frame: anytype, key: []const u8) !void {
         const start = frame.keys + frame.prev_len;
         if (key.len > key_capacity - start) return error.KeyTooLong;
-        if (frame.prev_len != 0) switch (meta.utf16Order(self.key_buf[frame.keys..][0..frame.prev_len], key)) {
+        if (!frame.first) switch (meta.utf16Order(self.key_buf[frame.keys..][0..frame.prev_len], key)) {
             .lt => {},
             .eq => return error.DuplicateField,
             .gt => return error.NonCanonicalJson,
@@ -1974,7 +1976,7 @@ fn canonicalFloatText(buffer: *[float_text_max]u8, value: anytype) error{ NonFin
     const text = canonicalNumberText(buffer, wide);
     // A reader takes an `f80` or an `f128` from the text itself, not through `f64`, so the text must give this value back as that type.
     if (comptime T != comptime_float and @bitSizeOf(T) > 64) {
-        const back = std.fmt.parseFloat(T, text) catch return error.InexactNumber;
+        const back = wide_float.parse(T, text) catch return error.InexactNumber;
         if (back != value) return error.InexactNumber;
     }
     return text;
@@ -2395,7 +2397,7 @@ fn rawKeyIs(raw: []const u8, name: []const u8) bool {
 /// JSON has no way to write and no field means, so it is `error.FloatOutOfRange`. One too small
 /// rounds to zero or a subnormal, a loss of precision RFC 8259 §6 leaves to the implementation.
 fn parseFiniteFloat(comptime T: type, slice: []const u8) error{ InvalidNumber, FloatOutOfRange }!T {
-    const value = std.fmt.parseFloat(T, slice) catch return error.InvalidNumber;
+    const value = wide_float.parse(T, slice) catch return error.InvalidNumber;
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;
 }

@@ -657,6 +657,7 @@ test {
     _ = @import("typed.zig");
     _ = @import("reflect.zig");
     _ = @import("bulk.zig");
+    _ = @import("wide_float.zig");
     _ = @import("value.zig");
     _ = @import("cbor.zig");
     _ = @import("json.zig");

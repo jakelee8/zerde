@@ -604,6 +604,10 @@ pub fn CborDeserializer(comptime Config: type) type {
         key_bytes: std.ArrayList(u8) = .empty,
         /// A strict read sets this when it reads a float zero, which a key that holds one is refused for (`recordKeyItem`).
         zero_float: bool = false,
+        /// A lenient read is inside a map key that is a container. The outermost one is recorded in canonical form, and making it
+        /// finds the repeats in the maps inside, so the keys in it are checked and not recorded: recording each level again would
+        /// cost the square of the depth.
+        in_key: bool = false,
 
         const Self = @This();
 
@@ -665,8 +669,8 @@ pub fn CborDeserializer(comptime Config: type) type {
         pub fn deinit(self: *Self, allocator: Allocator) void {
             self.keys.deinit(allocator);
             self.key_bytes.deinit(allocator);
-            self.extras.deinit(allocator);
-            self.extra_keys.deinit(allocator);
+            self.extras.deinit(self.allocator);
+            self.extra_keys.deinit(self.allocator);
             if (self.owns_input) allocator.free(@constCast(self.input));
         }
 
@@ -1028,13 +1032,14 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         /// Takes the member whose value is next: `key` is its text, and the value is checked and kept
-        /// as the bytes it was read from.
-        pub fn captureExtra(self: *Self, allocator: Allocator, key: []const u8) !void {
+        /// as the bytes it was read from. The lists live as long as the reader, so they are the reader's memory and not that of the
+        /// typed read, whose allocator a decode hook may choose.
+        pub fn captureExtra(self: *Self, _: Allocator, key: []const u8) !void {
             const start = self.index;
             try self.skipItem(self.stack_len);
             const key_start = self.extra_keys.items.len;
-            try self.extra_keys.appendSlice(allocator, key);
-            try self.extras.append(allocator, .{ .key_start = key_start, .key_len = key.len, .value_start = start, .value_end = self.index });
+            try self.extra_keys.appendSlice(self.allocator, key);
+            try self.extras.append(self.allocator, .{ .key_start = key_start, .key_len = key.len, .value_start = start, .value_end = self.index });
         }
 
         /// Ends the extras since `mark` as one definite map, its keys in ascending order of their
@@ -1327,6 +1332,18 @@ pub fn CborDeserializer(comptime Config: type) type {
                 }
                 return;
             }
+            if (self.in_key) {
+                switch (header.major) {
+                    0, 1, 7 => {},
+                    2, 3 => try self.skipString(header),
+                    else => {
+                        self.index = start;
+                        self.uncountItem();
+                        try self.skipItem(depth);
+                    },
+                }
+                return;
+            }
             const record: KeyRecord = switch (header.major) {
                 0 => .{ .kind = .uint, .a = header.value },
                 1 => .{ .kind = .nint, .a = header.value },
@@ -1343,6 +1360,8 @@ pub fn CborDeserializer(comptime Config: type) type {
                     // skipItem reads the head again and counts it again.
                     self.index = start;
                     self.uncountItem();
+                    self.in_key = true;
+                    defer self.in_key = false;
                     try self.skipItem(depth);
                     const end = self.index;
                     self.index = start;
@@ -1422,11 +1441,14 @@ pub fn CborDeserializer(comptime Config: type) type {
                     return std.mem.lessThan(u8, ctx.bytes[a.start..a.key_end], ctx.bytes[b.start..b.key_end]);
                 }
             };
-            std.sort.pdq(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);
+            const in_order = std.sort.isSorted(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);
+            if (!in_order) std.sort.pdq(CanonicalEntry, entries.items, Sort{ .bytes = self.key_bytes.items }, Sort.less);
             if (entries.items.len > 1) for (entries.items[0 .. entries.items.len - 1], entries.items[1..]) |a, b| {
                 const keys = self.key_bytes.items;
                 if (std.mem.eql(u8, keys[a.start..a.key_end], keys[b.start..b.key_end])) return error.DuplicateField;
             };
+
+            if (in_order) return self.insertHead(start, 5, entries.items.len);
 
             var sorted: std.ArrayList(u8) = .empty;
             defer sorted.deinit(self.allocator);
@@ -1849,8 +1871,10 @@ pub fn validate(allocator: Allocator, bytes: []const u8) !void {
 }
 
 /// The most a lenient read keeps of a fixed buffer while it checks one item of `n` bytes: the records of its map keys, at most `n / 2` of
-/// them, and, for a key that is itself an array or map, its canonical bytes, once more at each of `levels` levels of nesting that holds it
-/// (a level takes at least four bytes). The records and the bytes share the `n` bytes, so the most of the two. A strict read keeps neither.
+/// them, and, for a key that is itself an array or map, its canonical bytes. The bytes are counted once for each of `levels` levels of
+/// nesting (a level takes at least four bytes). That is more than a read takes, which makes only the outermost such key canonical: the
+/// rest covers the entries that sorting the maps in it holds. The records and the bytes share the `n` bytes, so the most of the two. A
+/// strict read keeps neither.
 pub fn itemScratch(comptime n: u64, comptime levels: u64) u64 {
     return @max(sizing.growth(n / 2 + 8, @sizeOf(KeyRecord), @alignOf(KeyRecord)), sizing.growth(n * levels, 1, 1));
 }
@@ -1920,12 +1944,16 @@ pub fn canonicalScratchSize(comptime max_entries: usize) usize {
     return max_entries * @sizeOf(MapEntry) + @alignOf(MapEntry) - 1;
 }
 
-/// Where a map entry is in the input: its key, and its value, which follows the key.
-const MapEntry = struct { key: u32, value: u32 };
+/// A map entry: where its key is in the input, with the value after it, and for a key in chunks where its joined form is in the free
+/// part of the output (`CanonicalWriter.joinKey`), else `not_joined`.
+const MapEntry = struct { key: u32, joined: u32 = not_joined };
+
+/// No offset: a joined key has at least one byte and the input is at most `maxInt(u32)` long.
+const not_joined = std.math.maxInt(u32);
 
 /// `canonicalize` into the caller's memory, with no allocator: the deterministic form of the one well-formed item
 /// in `bytes` is written to the front of `dst` and returned. It is never longer than `bytes`, so a `dst` of that
-/// length is enough (`error.NoSpaceLeft` otherwise). `scratch` holds an index of the entries of the maps being
+/// length is enough (`error.NoSpaceLeft` otherwise). The bytes of `dst` after the result may change too. `scratch` holds an index of the entries of the maps being
 /// written, 8 bytes each, which is how a map is put in key order without copying its entries: they are
 /// written once, in order, from the input. `canonicalScratchSize(n)` is enough for `n` entries open at once, and
 /// `error.OutOfMemory` says it was not. The nesting bound is `max_nesting`.
@@ -2040,6 +2068,8 @@ const CanonicalWriter = struct {
         var count: u64 = 0;
         const definite = !header.indefinite;
         const expected = if (definite) try boundedItems(self.input, index.*, header.value, 2) else 0;
+        // The bytes of joined keys after `out`, which the entries are written over once they are sorted.
+        var joined_len: usize = 0;
         while (if (definite) count < expected else try moreItems(self.input, index)) : (count += 1) {
             const key = index.*;
             var cursor = key;
@@ -2055,16 +2085,19 @@ const CanonicalWriter = struct {
                 else => {},
             }
             try checkItem(self.input, index, depth + 1, false, false, &zero, .write);
-            const value = index.*;
             try checkItem(self.input, index, depth + 1, false, false, &zero, .write);
             if (self.top == self.entries.len) return error.OutOfMemory;
-            self.entries[self.top] = .{ .key = @intCast(key), .value = @intCast(value) };
+            self.entries[self.top] = .{ .key = @intCast(key) };
+            if (key_head.indefinite) {
+                self.entries[self.top].joined = @intCast(joined_len);
+                joined_len = try self.joinKey(key, joined_len);
+            }
             self.top += 1;
         }
         const mine = self.entries[base..self.top];
         std.sort.pdq(MapEntry, mine, self, entryLess);
         for (mine[@min(1, mine.len)..], 0..) |entry, at| {
-            if (try self.keyOrder(mine[at].key, entry.key) == .eq) return error.DuplicateField;
+            if (try self.keyOrder(mine[at], entry) == .eq) return error.DuplicateField;
         }
 
         try self.putHead(5, mine.len);
@@ -2072,48 +2105,57 @@ const CanonicalWriter = struct {
         for (mine) |entry| {
             var at: usize = entry.key;
             try self.item(&at, depth + 1);
-            at = entry.value;
             try self.item(&at, depth + 1);
         }
         index.* = end;
     }
 
-    fn entryLess(self: *CanonicalWriter, a: MapEntry, b: MapEntry) bool {
-        // The keys were checked when they were indexed, so the order of two cannot fail.
-        return (self.keyOrder(a.key, b.key) catch unreachable) == .lt;
+    /// Writes the canonical form of the key in chunks at `at` to the free part of the output, `offset` bytes after `out`, and returns the
+    /// offset after it. A comparison then costs the key's content and not its chunks, of which any number can be empty. The
+    /// map's own output holds these bytes too, so an output that can take the map can take them.
+    fn joinKey(self: *CanonicalWriter, at: usize, offset: usize) !usize {
+        const out = self.out;
+        defer self.out = out;
+        self.out += offset;
+        var cursor = at;
+        const header = try parseHeader(self.input, &cursor);
+        try self.putHead(header.major, try self.measure(&cursor, header));
+        try self.copyString(&cursor, header);
+        return self.out - out;
     }
 
-    /// The order of the canonical forms of the scalar keys at two input positions, compared as bytes: the head,
-    /// which says the type and the length, and then the content of a string, which may be in chunks.
-    fn keyOrder(self: *CanonicalWriter, a: u32, b: u32) !std.math.Order {
+    fn entryLess(self: *CanonicalWriter, a: MapEntry, b: MapEntry) bool {
+        // The keys were checked when they were indexed, so the order of two cannot fail.
+        return (self.keyOrder(a, b) catch unreachable) == .lt;
+    }
+
+    /// The order of the canonical forms of two scalar keys, compared as bytes: the head, which says the type and the length, and then
+    /// the content of a string.
+    fn keyOrder(self: *CanonicalWriter, a: MapEntry, b: MapEntry) !std.math.Order {
         const x = try self.keyImage(a);
         const y = try self.keyImage(b);
         const heads = std.mem.order(u8, x.head[0..x.head_len], y.head[0..y.head_len]);
         if (heads != .eq) return heads;
-        return self.contentOrder(x, y);
+        return std.mem.order(u8, x.content, y.content);
     }
 
     const KeyImage = struct {
         head: [9]u8 = undefined,
         head_len: usize = 0,
-        /// Where the content is: the bytes of a definite string, else the first chunk head of a chunked one.
-        content: usize = 0,
-        content_len: usize = 0,
-        chunked: bool = false,
+        content: []const u8 = &.{},
     };
 
-    fn keyImage(self: *CanonicalWriter, at: usize) !KeyImage {
-        var cursor = at;
-        const header = try parseHeader(self.input, &cursor);
+    fn keyImage(self: *CanonicalWriter, entry: MapEntry) !KeyImage {
+        const joined = entry.joined != not_joined;
+        const source = if (joined) self.dst[self.out..] else self.input;
+        var cursor: usize = if (joined) entry.joined else entry.key;
+        const header = try parseHeader(source, &cursor);
         var image: KeyImage = .{};
         switch (header.major) {
             0, 1 => image.head_len = writeHead(&image.head, header.major, header.value),
             2, 3 => {
-                const total = try self.measure(&cursor, header);
-                image.head_len = writeHead(&image.head, header.major, total);
-                image.content = cursor;
-                image.content_len = @intCast(total);
-                image.chunked = header.indefinite;
+                image.head_len = writeHead(&image.head, header.major, header.value);
+                image.content = source[cursor..][0..@intCast(header.value)];
             },
             7 => switch (header.ai) {
                 25, 26, 27 => {
@@ -2126,23 +2168,6 @@ const CanonicalWriter = struct {
             else => return error.UnexpectedType,
         }
         return image;
-    }
-
-    fn contentOrder(self: *CanonicalWriter, x: KeyImage, y: KeyImage) !std.math.Order {
-        var left: ChunkCursor = .{ .input = self.input, .at = x.content, .chunked = x.chunked };
-        var right: ChunkCursor = .{ .input = self.input, .at = y.content, .chunked = y.chunked };
-        var remaining = x.content_len;
-        while (remaining != 0) {
-            const a = try left.piece(remaining);
-            const b = try right.piece(remaining);
-            const take = @min(a.len, b.len);
-            const order = std.mem.order(u8, a[0..take], b[0..take]);
-            if (order != .eq) return order;
-            left.advance(take);
-            right.advance(take);
-            remaining -= take;
-        }
-        return .eq;
     }
 
     /// The length of the string whose head is `header`, which is the sum of its chunks if it has any.
@@ -2181,29 +2206,6 @@ const CanonicalWriter = struct {
             try self.put(raw);
             index.* += raw.len;
         }
-    }
-};
-
-/// The bytes of a string's content, which may be in chunks, read piece by piece.
-const ChunkCursor = struct {
-    input: []const u8,
-    at: usize,
-    chunked: bool,
-    left: usize = 0,
-
-    /// The next bytes, at most `most` of them.
-    fn piece(self: *ChunkCursor, most: usize) ![]const u8 {
-        if (!self.chunked) return self.input[self.at..][0..most];
-        while (self.left == 0) {
-            const chunk = try parseHeader(self.input, &self.at);
-            self.left = @intCast(chunk.value);
-        }
-        return self.input[self.at..][0..self.left];
-    }
-
-    fn advance(self: *ChunkCursor, count: usize) void {
-        self.at += count;
-        if (self.chunked) self.left -= count;
     }
 };
 

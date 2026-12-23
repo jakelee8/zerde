@@ -1,21 +1,22 @@
 //! ZON read-side parser and typed deserializer bridge.
 //!
-//! This backend leans on Zig's own ZON front-end to parse text into `Zoir`,
-//! then exposes the same pull-deserializer protocol the typed layer already
-//! understands. Unlike the binary backends, this path cannot alias final string
+//! This backend leans on Zig's own parser for the syntax tree (`Ast`), checks that the tree is ZON (`validate`), and walks
+//! it with the pull-deserializer protocol the typed layer already understands. It does not use `std.zig.ZonGen`, whose cost an
+//! input can choose: that interns every name in a hash table without a secret seed, converts every float to an `f128`, and lists
+//! every error. Here names are compared, a number is converted when a field reads it, and the first error ends the read. Unlike the binary backends, this path cannot alias final string
 //! fields directly back into the caller's input slice because Zig's parser needs
 //! a sentinel-terminated buffer and string literal decoding may allocate.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Ast = std.zig.Ast;
-const Zoir = std.zig.Zoir;
 const ZonGen = std.zig.ZonGen;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const number_text = @import("number_text.zig");
 const bulk = @import("bulk.zig");
+const wide_float = @import("wide_float.zig");
 
 const Number = typed.Number;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
@@ -31,20 +32,45 @@ pub const ReadConfig = struct {
 /// The most containers open at once, and the most tokens foreign to ZON a document may hold (`checkTokens`).
 const max_nesting = 128;
 
-/// The longest number literal in bytes: Zig's parser takes time in the square of an integer's length. The largest `f128` has
-/// 4,933 digits.
+/// The longest number literal in bytes. The largest `f128` has 4,933 digits. A read scans a literal more than once, and the decimal
+/// digits of one that a wide float field reads cost the square of their count.
 const max_number_len = 16 * 1024;
 
-const Frame = union(enum) {
-    array: struct {
-        range: Zoir.Node.Index.Range,
-        index: usize,
-    },
-    object: struct {
-        names: []const Zoir.NullTerminatedString,
-        vals: Zoir.Node.Index.Range,
-        index: usize,
-    },
+/// A struct of up to this many fields compares its names in pairs, a larger one sorts them.
+const pairwise_names = 16;
+
+/// An open container and how many of its items have been read.
+const Frame = struct { node: Ast.Node.Index, index: usize = 0, array: bool };
+
+/// What a node of a validated tree is. A number is its literal, without the sign.
+const Item = union(enum) {
+    null,
+    bool: bool,
+    int: Literal,
+    float: Literal,
+    char: u21,
+    inf: bool,
+    nan,
+    string,
+    name,
+    array,
+    /// `.{}`, which is also an empty array.
+    empty,
+    object,
+};
+
+const Literal = struct { negative: bool, text: []const u8 };
+
+/// A name written with an escape: its token, and where its text is in `names`.
+const DecodedName = struct { token: Ast.TokenIndex, start: u32, len: u32 };
+
+const FieldName = struct {
+    text: []const u8,
+    token: Ast.TokenIndex,
+
+    fn less(_: void, a: FieldName, b: FieldName) bool {
+        return std.mem.lessThan(u8, a.text, b.text);
+    }
 };
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !ZonDeserializer(@TypeOf(cfg)) {
@@ -100,8 +126,13 @@ pub fn ZonDeserializer(comptime Config: type) type {
         input: [:0]const u8,
         cfg: Config,
         ast: ?Ast = null,
-        zoir: ?Zoir = null,
-        current: ?Zoir.Node.Index = null,
+        /// Whether the tree in `ast` is ZON. When it is not, `last_error_location` says where.
+        valid: bool = false,
+        /// The node being read, the root when null.
+        current: ?Ast.Node.Index = null,
+        /// The text of the names written with an escape, and where each is, in the order of their tokens.
+        names: std.ArrayList(u8) = .empty,
+        decoded: std.ArrayList(DecodedName) = .empty,
         stack: [max_nesting]Frame = undefined,
         stack_len: usize = 0,
         last_error_location: ?diagnostic_mod.Location = null,
@@ -118,7 +149,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
             _ = allocator;
-            if (self.zoir) |zoir| zoir.deinit(self.allocator);
+            self.names.deinit(self.allocator);
+            self.decoded.deinit(self.allocator);
             if (self.ast) |*ast| ast.deinit(self.allocator);
             self.allocator.free(self.input);
         }
@@ -136,9 +168,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
             if (self.last_error_location) |location| return location;
 
             if (self.ast) |ast| {
-                const node = self.currentNodeIndex();
-                const token = ast.nodeMainToken(node.getAstNode(&self.zoir.?));
-                return locationFromAstToken(ast, token, 0);
+                return locationFromAstToken(ast, ast.nodeMainToken(self.currentNode()), 0);
             }
 
             return .{};
@@ -146,126 +176,84 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         pub fn peekKind(self: *Self) !ValueKind {
             try self.ensureParsed();
-            return switch (self.currentNode()) {
+            return switch (self.currentItem()) {
                 .null => .null,
-                .true, .false => .bool,
-                .int_literal, .float_literal, .char_literal, .pos_inf, .neg_inf, .nan => .number,
-                .string_literal, .enum_literal => .string,
-                .array_literal => .array,
-                .struct_literal, .empty_literal => .object,
+                .bool => .bool,
+                .int, .float, .char, .inf, .nan => .number,
+                .string, .name => .string,
+                .array => .array,
+                .object, .empty => .object,
             };
         }
 
         pub fn readNull(self: *Self) !void {
             try self.ensureParsed();
-            switch (self.currentNode()) {
-                .null => {},
-                else => return self.failCurrent(error.UnexpectedType),
-            }
+            if (self.currentItem() != .null) return self.failCurrent(error.UnexpectedType);
         }
 
         pub fn readBool(self: *Self) !bool {
             try self.ensureParsed();
-            return switch (self.currentNode()) {
-                .true => true,
-                .false => false,
-                else => return self.failCurrent(error.UnexpectedType),
+            return switch (self.currentItem()) {
+                .bool => |value| value,
+                else => self.failCurrent(error.UnexpectedType),
             };
         }
 
         pub fn readNumber(self: *Self) !Number {
             try self.ensureParsed();
-            return switch (self.currentNode()) {
-                .int_literal => |value| switch (value) {
-                    .small => |small| .{ .integer = small },
-                    .big => |big| blk: {
-                        if (!big.fits(i128)) return self.failCurrent(error.IntegerOverflow);
-                        break :blk .{ .integer = try big.toInt(i128) };
-                    },
-                },
-                .float_literal => |value| blk: {
-                    const narrowed: f64 = @floatCast(value);
-                    // An infinity is the identifier `inf`, never a literal.
-                    if (std.math.isInf(narrowed)) return self.failCurrent(error.FloatOutOfRange);
-                    break :blk .{ .float = narrowed };
-                },
-                .pos_inf => .{ .float = std.math.inf(f64) },
-                .neg_inf => .{ .float = -std.math.inf(f64) },
-                .nan => .{ .float = std.math.nan(f64) },
-                .char_literal => |value| .{ .integer = value },
-                else => return self.failCurrent(error.UnexpectedType),
+            return switch (self.currentItem()) {
+                .int, .char => .{ .integer = try self.readInt(i128) },
+                .float, .inf, .nan => .{ .float = try self.readFloat(f64) },
+                else => self.failCurrent(error.UnexpectedType),
             };
         }
 
         pub fn readInt(self: *Self, comptime T: type) !T {
             try self.ensureParsed();
-            return switch (self.currentNode()) {
-                .int_literal => |value| switch (value) {
-                    .small => |small| std.math.cast(T, small) orelse return self.failCurrent(error.IntegerOverflow),
-                    .big => |big| big.toInt(T) catch return self.failCurrent(error.IntegerOverflow),
-                },
+            return switch (self.currentItem()) {
+                .int => |literal| integerOf(T, literal) catch |err| self.failCurrent(err),
                 // A whole float literal is an integer, decided on the text of the literal (see `integerFromFloatLiteral`).
-                .float_literal => self.integerFromFloatLiteral(T) catch |err| return self.failCurrent(err),
-                .char_literal => |value| std.math.cast(T, value) orelse return self.failCurrent(error.IntegerOverflow),
-                else => return self.failCurrent(error.UnexpectedType),
+                .float => |literal| integerFromFloatLiteral(T, literal) catch |err| self.failCurrent(err),
+                .char => |value| std.math.cast(T, value) orelse self.failCurrent(error.IntegerOverflow),
+                else => self.failCurrent(error.UnexpectedType),
             };
         }
 
+        /// A number in the type of the field, rounded once. An infinity is the word `inf`, so a literal that gives one is too large.
         pub fn readFloat(self: *Self, comptime T: type) !T {
             try self.ensureParsed();
-            return switch (self.currentNode()) {
-                .int_literal => |value| switch (value) {
-                    .small => |small| typed.narrowFloat(T, @as(f64, @floatFromInt(small))) catch |err| return self.failCurrent(err),
-                    .big => |big| blk: {
-                        const wide = big.toFloat(T, .nearest_even)[0];
-                        // An integer is finite, so an infinity is a value too large for `T`.
-                        if (std.math.isInf(wide)) return self.failCurrent(error.FloatOutOfRange);
-                        break :blk wide;
-                    },
+            const value: T = switch (self.currentItem()) {
+                .int => |literal| try self.floatOfInteger(T, literal),
+                .float => |literal| blk: {
+                    const magnitude = wide_float.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber);
+                    break :blk if (literal.negative) -magnitude else magnitude;
                 },
-                .float_literal => |value| blk: {
-                    // An infinity is the identifier `inf` (`.pos_inf`), never a literal: an infinite `f128` is a number beyond its range.
-                    if (std.math.isInf(value)) return self.failCurrent(error.FloatOutOfRange);
-                    break :blk typed.narrowFloatFrom(T, value) catch |err| return self.failCurrent(err);
-                },
-                .pos_inf => std.math.inf(T),
-                .neg_inf => -std.math.inf(T),
-                .nan => std.math.nan(T),
-                .char_literal => |value| @as(T, @floatFromInt(value)),
+                .inf => |negative| return if (negative) -std.math.inf(T) else std.math.inf(T),
+                .nan => return std.math.nan(T),
+                .char => |value| @floatFromInt(value),
                 else => return self.failCurrent(error.UnexpectedType),
             };
+            if (std.math.isInf(value)) return self.failCurrent(error.FloatOutOfRange);
+            return value;
         }
 
-        /// The integer that the current float literal has as its exact value, from the text of the literal: the token of
-        /// the number, or of its operand when it is negated (`-1e2` is a negation node). A decimal literal goes to
-        /// `number_text.integerFromDecimal`, a hex float to `integerFromHexFloat`, so no value is rounded, and a literal with
-        /// a fraction left is `error.UnexpectedType`, one out of range `error.IntegerOverflow`.
-        fn integerFromFloatLiteral(self: *Self, comptime T: type) !T {
-            const Int = switch (@typeInfo(T)) {
-                .int => T,
-                else => return error.UnsupportedType,
+        fn floatOfInteger(self: *Self, comptime T: type, literal: Literal) !T {
+            const magnitude: T = switch (std.zig.parseNumberLiteral(literal.text)) {
+                // An `f128` holds every `u64`, so this rounds once.
+                .int => |value| @floatCast(@as(f128, @floatFromInt(value))),
+                .big_int => wide_float.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber),
+                .float, .failure => unreachable, // `itemOf` makes these no integer
             };
-            const ast = self.ast.?;
-            var node = self.currentNodeIndex().getAstNode(&self.zoir.?);
-            var negative = false;
-            if (ast.nodeTag(node) == .negation) {
-                negative = true;
-                node = ast.nodeData(node).node;
-            }
-            const text = ast.tokenSlice(ast.nodeMainToken(node));
-            if (text.len > 1 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) {
-                return number_text.integerFromHexFloat(Int, negative, text);
-            }
-            return number_text.integerFromDecimal(Int, negative, text);
+            return if (literal.negative) -magnitude else magnitude;
         }
 
         pub fn readEnumTag(self: *Self, comptime T: type) !T {
             try self.ensureParsed();
-            return switch (self.currentNode()) {
-                .enum_literal => |field_name| std.meta.stringToEnum(T, field_name.get(&self.zoir.?)) orelse return self.failCurrent(error.InvalidEnumTag),
-                .int_literal, .float_literal, .char_literal => std.enums.fromInt(T, try self.readInt(@typeInfo(T).@"enum".tag_type)) orelse
+            return switch (self.currentItem()) {
+                .name => std.meta.stringToEnum(T, self.currentName()) orelse return self.failCurrent(error.InvalidEnumTag),
+                .int, .float, .char => std.enums.fromInt(T, try self.readInt(@typeInfo(T).@"enum".tag_type)) orelse
                     return self.failCurrent(error.InvalidEnumTag),
-                .string_literal => blk: {
+                .string => blk: {
                     const cap = comptime typed.longestEnumName(@typeInfo(T).@"enum");
                     var buffer: [cap]u8 = undefined;
                     break :blk switch (try self.readStringShort(cap, &buffer)) {
@@ -289,12 +277,9 @@ pub fn ZonDeserializer(comptime Config: type) type {
         pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
             try self.ensureParsed();
-            return switch (self.currentNode()) {
-                .string_literal => try self.parseStringToken(self.currentNodeIndex()),
-                .enum_literal => |field_name| .{
-                    .bytes = field_name.get(&self.zoir.?),
-                    .allocated = false,
-                },
+            return switch (self.currentItem()) {
+                .string => try self.parseStringToken(self.currentNode()),
+                .name => .{ .bytes = self.currentName(), .allocated = false },
                 else => return self.failCurrent(error.UnexpectedType),
             };
         }
@@ -305,13 +290,12 @@ pub fn ZonDeserializer(comptime Config: type) type {
         /// declared name, so it is not checked for that.
         pub fn readStringShort(self: *Self, comptime cap: usize, buffer: *[cap]u8) !typed.ShortText {
             try self.ensureParsed();
-            const node = switch (self.currentNode()) {
-                .string_literal => self.currentNodeIndex(),
-                .enum_literal => |field_name| return .{ .text = field_name.get(&self.zoir.?) },
+            const ast_node = switch (self.currentItem()) {
+                .string => self.currentNode(),
+                .name => return .{ .text = self.currentName() },
                 else => return self.failCurrent(error.UnexpectedType),
             };
             const ast = self.ast.?;
-            const ast_node = node.getAstNode(&self.zoir.?);
             var fixed: std.Io.Writer = .fixed(buffer);
             const parsed = ZonGen.parseStrLit(&ast, ast_node, &fixed);
             if (parsed) |result| {
@@ -337,67 +321,45 @@ pub fn ZonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArray(self: *Self) !void {
-            try self.ensureParsed();
-            switch (self.currentNode()) {
-                .array_literal => |range| try self.push(.{
-                    .array = .{
-                        .range = range,
-                        .index = 0,
-                    },
-                }),
-                .empty_literal => try self.push(.{
-                    .array = .{
-                        .range = .{ .start = self.currentNodeIndex(), .len = 0 },
-                        .index = 0,
-                    },
-                }),
-                else => return self.failCurrent(error.UnexpectedType),
-            }
+            _ = try self.beginArrayLen();
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
-            try self.beginArray();
-            return switch (self.currentFrame().*) {
-                .array => |array_frame| array_frame.range.len,
-                else => return error.InvalidZonState,
-            };
+            try self.ensureParsed();
+            const node = self.currentNode();
+            switch (self.currentItem()) {
+                .array, .empty => try self.push(.{ .node = node, .array = true }),
+                else => return self.failCurrent(error.UnexpectedType),
+            }
+            var buffer: [2]Ast.Node.Index = undefined;
+            return children(&self.ast.?, &buffer, node).len;
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
-            const frame = switch (self.currentFrame().*) {
-                .array => |*array_frame| array_frame,
-                else => return error.InvalidZonState,
-            };
-
-            if (frame.index >= frame.range.len) {
-                _ = self.pop();
-                return false;
-            }
-
-            self.current = frame.range.at(@intCast(frame.index));
-            frame.index += 1;
-            return true;
+            return self.nextChild(true);
         }
 
         pub fn beginObject(self: *Self) !void {
             try self.ensureParsed();
-            switch (self.currentNode()) {
-                .struct_literal => |fields| try self.push(.{
-                    .object = .{
-                        .names = fields.names,
-                        .vals = fields.vals,
-                        .index = 0,
-                    },
-                }),
-                .empty_literal => try self.push(.{
-                    .object = .{
-                        .names = &.{},
-                        .vals = .{ .start = self.currentNodeIndex(), .len = 0 },
-                        .index = 0,
-                    },
-                }),
+            switch (self.currentItem()) {
+                .object, .empty => try self.push(.{ .node = self.currentNode(), .array = false }),
                 else => return self.failCurrent(error.UnexpectedType),
             }
+        }
+
+        /// Moves to the next item of the innermost container, or closes it when it has none.
+        fn nextChild(self: *Self, array: bool) !bool {
+            const frame = self.currentFrame();
+            if (frame.array != array) return error.InvalidZonState;
+            var buffer: [2]Ast.Node.Index = undefined;
+            const items = children(&self.ast.?, &buffer, frame.node);
+            if (frame.index >= items.len) {
+                _ = self.pop();
+                return false;
+            }
+            self.current = items[frame.index];
+            frame.index += 1;
+            return true;
         }
 
         pub fn nextObjectField(self: *Self, allocator: Allocator) !?StringToken {
@@ -409,20 +371,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         /// The next field name of the object being read, decoded; null closes the object.
         fn nextName(self: *Self) !?[]const u8 {
-            const frame = switch (self.currentFrame().*) {
-                .object => |*object_frame| object_frame,
-                else => return error.InvalidZonState,
-            };
-
-            if (frame.index >= frame.vals.len) {
-                _ = self.pop();
-                return null;
-            }
-
-            const field_index = frame.index;
-            frame.index += 1;
-            self.current = frame.vals.at(@intCast(field_index));
-            return frame.names[field_index].get(&self.zoir.?);
+            if (!try self.nextChild(false)) return null;
+            return self.nameText(fieldToken(&self.ast.?, self.currentNode()));
         }
 
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !ObjectFieldLookup {
@@ -438,26 +388,142 @@ pub fn ZonDeserializer(comptime Config: type) type {
         }
 
         fn ensureParsed(self: *Self) !void {
-            if (self.zoir != null) {
-                if (self.zoir.?.hasCompileErrors()) return error.ParseZon;
-                return;
-            }
+            if (self.valid) return;
+            if (self.ast != null) return error.ParseZon;
 
             if (!bulk.validUtf8(self.input)) return error.InvalidUtf8;
             try self.checkTokens();
-            var ast = try std.zig.Ast.parse(self.allocator, self.input, .{ .mode = .zon });
-            const zoir = ZonGen.generate(self.allocator, ast, .{ .parse_str_lits = false }) catch |err| {
-                ast.deinit(self.allocator);
-                return err;
+            self.ast = try Ast.parse(self.allocator, self.input, .{ .mode = .zon, .recover = false });
+            const ast = &self.ast.?;
+            if (ast.errors.len != 0) return self.refuse(ast.errors[0].token, ast.errorOffset(ast.errors[0]));
+
+            try self.decodeNames();
+            var field_names: std.ArrayList(FieldName) = .empty;
+            defer field_names.deinit(self.allocator);
+            try self.validate(ast.rootDecls()[0], &field_names);
+            self.valid = true;
+        }
+
+        /// The document is not ZON at `offset` bytes into `token`.
+        fn refuse(self: *Self, token: Ast.TokenIndex, offset: usize) error{ParseZon} {
+            self.last_error_location = locationFromAstToken(self.ast.?, token, offset);
+            return error.ParseZon;
+        }
+
+        /// Checks every `@"..."` name and keeps the text of those with an escape.
+        fn decodeNames(self: *Self) !void {
+            const ast = &self.ast.?;
+            for (ast.tokens.items(.tag), ast.tokens.items(.start), 0..) |tag, start, index| {
+                if (tag != .identifier or self.input[start] != '@') continue;
+                const token: Ast.TokenIndex = @intCast(index);
+                const quoted = ast.tokenSlice(token)[1..];
+                const at = self.names.items.len;
+                var writer: std.Io.Writer.Allocating = .fromArrayList(self.allocator, &self.names);
+                const result = std.zig.string_literal.parseWrite(&writer.writer, quoted);
+                self.names = writer.toArrayList();
+                switch (result catch return error.OutOfMemory) {
+                    .success => {},
+                    .failure => |err| return self.refuse(token, 1 + err.offset()),
+                }
+                const text = self.names.items[at..];
+                if (text.len == 0 or std.mem.findScalar(u8, text, 0) != null) return self.refuse(token, 0);
+                if (std.mem.findScalar(u8, quoted, '\\') == null) {
+                    self.names.shrinkRetainingCapacity(at);
+                } else {
+                    try self.decoded.append(self.allocator, .{ .token = token, .start = @intCast(at), .len = @intCast(text.len) });
+                }
+            }
+        }
+
+        /// The text of the name `token`, which `decodeNames` has checked.
+        fn nameText(self: *const Self, token: Ast.TokenIndex) []const u8 {
+            const slice = self.ast.?.tokenSlice(token);
+            if (slice[0] != '@') return slice;
+            const Search = struct {
+                fn order(wanted: Ast.TokenIndex, name: DecodedName) std.math.Order {
+                    return std.math.order(wanted, name.token);
+                }
             };
+            const found = std.sort.binarySearch(DecodedName, self.decoded.items, token, Search.order) orelse return slice[2 .. slice.len - 1];
+            const name = self.decoded.items[found];
+            return self.names.items[name.start..][0..name.len];
+        }
 
-            // From here `deinit` owns both; an errdefer would free them a second time.
-            self.ast = ast;
-            self.zoir = zoir;
+        /// Refuses the node and what it holds unless it is ZON: Zig's parser takes any expression where a value is due. A string
+        /// literal is checked when it is read. The depth is within `max_nesting` (`checkTokens`). `field_names` is scratch.
+        fn validate(self: *Self, node: Ast.Node.Index, field_names: *std.ArrayList(FieldName)) error{ ParseZon, OutOfMemory }!void {
+            const ast = &self.ast.?;
+            const token = ast.nodeMainToken(node);
+            switch (ast.nodeTag(node)) {
+                .string_literal, .multiline_string_literal, .enum_literal => {},
+                .number_literal => try self.checkNumber(token, false),
+                .char_literal => switch (std.zig.parseCharLiteral(ast.tokenSlice(token))) {
+                    .success => {},
+                    .failure => |err| return self.refuse(token, err.offset()),
+                },
+                .identifier => if (word(ast.tokenSlice(token)) == null) return self.refuse(token, 0),
+                .negation => {
+                    const operand = ast.nodeData(node).node;
+                    const operand_token = ast.nodeMainToken(operand);
+                    switch (ast.nodeTag(operand)) {
+                        .number_literal => try self.checkNumber(operand_token, true),
+                        .identifier => if (!std.mem.eql(u8, ast.tokenSlice(operand_token), "inf")) return self.refuse(token, 0),
+                        else => return self.refuse(token, 0),
+                    }
+                },
+                .array_init_dot_two, .array_init_dot_two_comma, .array_init_dot, .array_init_dot_comma => {
+                    var buffer: [2]Ast.Node.Index = undefined;
+                    for (children(ast, &buffer, node)) |item| try self.validate(item, field_names);
+                },
+                .struct_init_dot_two, .struct_init_dot_two_comma, .struct_init_dot, .struct_init_dot_comma => {
+                    var buffer: [2]Ast.Node.Index = undefined;
+                    const fields = children(ast, &buffer, node);
+                    try self.checkRepeats(fields, field_names);
+                    for (fields) |field| try self.validate(field, field_names);
+                },
+                .array_init_one, .array_init_one_comma, .array_init, .array_init_comma, .struct_init_one, .struct_init_one_comma, .struct_init, .struct_init_comma => {
+                    // The type before the brace is what is not ZON.
+                    var buffer: [2]Ast.Node.Index = undefined;
+                    const type_node = if (ast.fullStructInit(&buffer, node)) |full| full.ast.type_expr else ast.fullArrayInit(&buffer, node).?.ast.type_expr;
+                    return self.refuse(ast.nodeMainToken(type_node.unwrap().?), 0);
+                },
+                else => return self.refuse(token, 0),
+            }
+        }
 
-            if (zoir.hasCompileErrors()) {
-                self.last_error_location = firstCompileErrorLocation(ast, zoir);
-                return error.ParseZon;
+        fn checkNumber(self: *Self, token: Ast.TokenIndex, negative: bool) error{ParseZon}!void {
+            switch (std.zig.parseNumberLiteral(self.ast.?.tokenSlice(token))) {
+                // `-0` could be meant as the integer or as the float `-0.0`.
+                .int => |value| if (negative and value == 0) return self.refuse(token, 0),
+                .big_int, .float => {},
+                .failure => |err| return self.refuse(token, switch (err) {
+                    inline else => |detail| switch (@TypeOf(detail)) {
+                        void => 0,
+                        usize => detail,
+                        else => detail.i,
+                    },
+                }),
+            }
+        }
+
+        /// Refuses a struct that names a field twice. The names are compared, with no hash: names that collide in one are easy to
+        /// write.
+        fn checkRepeats(self: *Self, fields: []const Ast.Node.Index, names: *std.ArrayList(FieldName)) error{ ParseZon, OutOfMemory }!void {
+            const ast = &self.ast.?;
+            names.clearRetainingCapacity();
+            try names.ensureTotalCapacity(self.allocator, fields.len);
+            for (fields) |field| {
+                const token = fieldToken(ast, field);
+                const name: FieldName = .{ .text = self.nameText(token), .token = token };
+                if (fields.len <= pairwise_names) {
+                    for (names.items) |earlier| if (std.mem.eql(u8, earlier.text, name.text)) return self.refuse(earlier.token, 0);
+                }
+                names.appendAssumeCapacity(name);
+            }
+            if (fields.len <= pairwise_names) return;
+            std.sort.pdq(FieldName, names.items, {}, FieldName.less);
+            for (names.items[1..], names.items[0 .. names.items.len - 1]) |a, b| {
+                if (std.mem.eql(u8, a.text, b.text)) return self.refuse(@min(a.token, b.token), 0);
             }
         }
 
@@ -504,9 +570,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
             }
         }
 
-        fn parseStringToken(self: *Self, node: Zoir.Node.Index) !StringToken {
+        fn parseStringToken(self: *Self, ast_node: Ast.Node.Index) !StringToken {
             const ast = self.ast.?;
-            const ast_node = node.getAstNode(&self.zoir.?);
             var out: std.Io.Writer.Allocating = .init(self.allocator);
             errdefer out.deinit();
 
@@ -520,12 +585,17 @@ pub fn ZonDeserializer(comptime Config: type) type {
             };
         }
 
-        fn currentNodeIndex(self: *Self) Zoir.Node.Index {
-            return self.current orelse .root;
+        fn currentNode(self: *Self) Ast.Node.Index {
+            return self.current orelse self.ast.?.rootDecls()[0];
         }
 
-        fn currentNode(self: *Self) Zoir.Node {
-            return self.currentNodeIndex().get(&self.zoir.?);
+        fn currentItem(self: *Self) Item {
+            return itemOf(&self.ast.?, self.currentNode());
+        }
+
+        /// The text of the enum literal being read.
+        fn currentName(self: *Self) []const u8 {
+            return self.nameText(self.ast.?.nodeMainToken(self.currentNode()));
         }
 
         fn currentFrame(self: *Self) *Frame {
@@ -555,16 +625,86 @@ fn effectiveMaxInputBytes(cfg: anytype) usize {
     return 128 * 1024 * 1024;
 }
 
-fn firstCompileErrorLocation(ast: Ast, zoir: Zoir) diagnostic_mod.Location {
-    if (zoir.compile_errors.len == 0) return .{};
-    const compile_err = zoir.compile_errors[0];
+/// The items of an array or the values of a struct's fields, in `buffer` when there are at most two.
+fn children(ast: *const Ast, buffer: *[2]Ast.Node.Index, node: Ast.Node.Index) []const Ast.Node.Index {
+    if (ast.fullStructInit(buffer, node)) |full| return full.ast.fields;
+    return ast.fullArrayInit(buffer, node).?.ast.elements;
+}
 
-    if (compile_err.token.unwrap()) |token| {
-        return locationFromAstToken(ast, token, @intCast(compile_err.node_or_offset));
+/// The name token of the struct field whose value is `value`: `.name = value`.
+fn fieldToken(ast: *const Ast, value: Ast.Node.Index) Ast.TokenIndex {
+    return ast.firstToken(value) - 2;
+}
+
+/// The five words of ZON that are values.
+fn word(text: []const u8) ?Item {
+    const words = std.StaticStringMap(Item).initComptime(.{
+        .{ "null", .null },
+        .{ "true", Item{ .bool = true } },
+        .{ "false", Item{ .bool = false } },
+        .{ "inf", Item{ .inf = false } },
+        .{ "nan", .nan },
+    });
+    return words.get(text);
+}
+
+/// What `node` is, in a tree that `validate` accepted.
+fn itemOf(ast: *const Ast, node: Ast.Node.Index) Item {
+    const text = ast.tokenSlice(ast.nodeMainToken(node));
+    return switch (ast.nodeTag(node)) {
+        .string_literal, .multiline_string_literal => .string,
+        .enum_literal => .name,
+        .number_literal => numberOf(false, text),
+        .char_literal => .{ .char = std.zig.parseCharLiteral(text).success },
+        .identifier => word(text).?,
+        .negation => blk: {
+            const operand = ast.nodeData(node).node;
+            if (ast.nodeTag(operand) == .identifier) break :blk .{ .inf = true };
+            break :blk numberOf(true, ast.tokenSlice(ast.nodeMainToken(operand)));
+        },
+        .struct_init_dot_two, .struct_init_dot_two_comma, .struct_init_dot, .struct_init_dot_comma => blk: {
+            var buffer: [2]Ast.Node.Index = undefined;
+            break :blk if (children(ast, &buffer, node).len == 0) .empty else .object;
+        },
+        else => .array,
+    };
+}
+
+fn numberOf(negative: bool, text: []const u8) Item {
+    const literal: Literal = .{ .negative = negative, .text = text };
+    return if (std.zig.parseNumberLiteral(text) == .float) .{ .float = literal } else .{ .int = literal };
+}
+
+fn integerOf(comptime T: type, literal: Literal) !T {
+    switch (std.zig.parseNumberLiteral(literal.text)) {
+        .int => |magnitude| {
+            const value: i65 = magnitude;
+            return std.math.cast(T, if (literal.negative) -value else value) orelse error.IntegerOverflow;
+        },
+        .big_int => |base| {
+            if (base == .decimal) return number_text.integerFromDecimal(T, literal.negative, literal.text);
+            // One bit more than `T`: the magnitude of the smallest signed value fits.
+            const Magnitude = @Int(.unsigned, @typeInfo(T).int.bits + 1);
+            const magnitude = std.fmt.parseInt(Magnitude, literal.text[2..], @backingInt(base)) catch |err| return switch (err) {
+                error.Overflow => error.IntegerOverflow,
+                error.InvalidCharacter => error.InvalidNumber,
+            };
+            const value: @Int(.signed, @typeInfo(T).int.bits + 2) = magnitude;
+            return std.math.cast(T, if (literal.negative) -value else value) orelse error.IntegerOverflow;
+        },
+        .float, .failure => unreachable, // `itemOf` makes these no integer
     }
+}
 
-    const node: Ast.Node.Index = @fromBackingInt(@intCast(compile_err.node_or_offset));
-    return locationFromAstToken(ast, ast.nodeMainToken(node), 0);
+/// The integer that a float literal has as its exact value, from its text. A decimal literal goes to
+/// `number_text.integerFromDecimal`, a hex float to `integerFromHexFloat`, so no value is rounded, and a literal with
+/// a fraction left is `error.UnexpectedType`, one out of range `error.IntegerOverflow`.
+fn integerFromFloatLiteral(comptime T: type, literal: Literal) !T {
+    const text = literal.text;
+    if (text.len > 1 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) {
+        return number_text.integerFromHexFloat(T, literal.negative, text);
+    }
+    return number_text.integerFromDecimal(T, literal.negative, text);
 }
 
 fn locationFromAstToken(ast: Ast, token: Ast.TokenIndex, extra_column_offset: usize) diagnostic_mod.Location {

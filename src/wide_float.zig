@@ -1,0 +1,418 @@
+//! The float of a decimal text, correctly rounded, for the types wider than a double.
+//!
+//! `std.fmt.parseFloat` converts an `f80` or an `f128` by shifting a decimal of up to 11,564 digits, at most 60 bits at a time: `1e-4900`
+//! takes hundreds of thousands of digit steps for seven bytes. This converts with integers instead: the value is `D * 10^e`, so it is
+//! one product or one division by a power of five, rounded once. A power near the end of the range has some 180 limbs, so the
+//! cost of a short text is thousands of limb products.
+//!
+//! It also reads the texts in a base that is a power of two, for every float type: `std.fmt.parseFloat` rounds a hex text of more digits
+//! than the mantissa holds from too few bits.
+
+const std = @import("std");
+const big = std.math.big.int;
+const Limb = std.math.big.Limb;
+const number_text = @import("number_text.zig");
+
+/// The digits that can decide how a text rounds: the longest midpoint between two `f128` has fewer. Digits after them only say that
+/// the value lies above the digits kept.
+const max_digits = 11564;
+
+/// The decimal exponents of `0.1 <= d < 1` in `d * 10^point` outside which every `f80` and `f128` is infinite or zero.
+const max_point = 4933;
+const min_point = -4965;
+
+/// One digit more than `max_digits` for the mark of the digits left out.
+const max_power = max_digits + 1 - min_point;
+
+/// The bits of the largest integer here: `max_digits + 1` digits, or `5^max_power`, with room for a quotient's bits.
+const max_bits = (max_digits + 1) * 3322 / 1000 + 1 + 128;
+const limb_bits = @bitSizeOf(Limb);
+const max_limbs = max_bits / limb_bits + 2;
+
+/// `text` as a `T`: an optional sign, then a decimal number (digits with `_` between them, at most one point, an optional exponent), or a
+/// number with the prefix `0x`, `0o` or `0b` (with a point and a binary exponent after `p`), or a word that `std.fmt.parseFloat` takes. A
+/// value too large for `T` is infinite and one too small is zero.
+pub fn parse(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
+    // `parseFloat` takes a float type of a stated size, which `c_longdouble` is not.
+    const Fixed = std.meta.Float(@bitSizeOf(T));
+    const negative = text.len != 0 and text[0] == '-';
+    const start: usize = @intFromBool(text.len != 0 and (text[0] == '-' or text[0] == '+'));
+    const unsigned = text[start..];
+    if (unsigned.len > 2 and unsigned[0] == '0') {
+        const digit_bits: ?u3 = switch (unsigned[1]) {
+            'x', 'X' => 4,
+            'o' => 3,
+            'b' => 1,
+            else => null,
+        };
+        if (digit_bits) |bits| {
+            const magnitude = try parseBinary(Fixed, unsigned[2..], bits);
+            return @floatCast(if (negative) -magnitude else magnitude);
+        }
+    }
+    if (comptime @bitSizeOf(T) <= 64) return @floatCast(try std.fmt.parseFloat(Fixed, text));
+
+    const decimal = Decimal.of(unsigned) orelse return @floatCast(try std.fmt.parseFloat(Fixed, text));
+    if (decimal.count == 0) return if (negative) -0.0 else 0.0;
+    // Few digits and a small exponent are few steps for `parseFloat` too, which has a short path for most of them.
+    if (decimal.count <= 40 and @abs(decimal.exponent) <= 60) return @floatCast(try std.fmt.parseFloat(Fixed, text));
+
+    const point = decimal.exponent + @as(i64, @intCast(decimal.count));
+    const magnitude: Fixed = if (point > max_point) std.math.inf(Fixed) else if (point < min_point) 0 else convert(Fixed, decimal);
+    return @floatCast(if (negative) -magnitude else magnitude);
+}
+
+/// The number whose digits of `digit_bits` bits each are in `text`, with a binary exponent after `p`.
+fn parseBinary(comptime T: type, text: []const u8, digit_bits: u3) std.fmt.ParseFloatError!T {
+    var mantissa: u128 = 0;
+    var inexact = false;
+    var exponent: i64 = 0;
+    var in_fraction = false;
+    var any = false;
+    var at: usize = 0;
+    while (at < text.len and text[at] != 'p' and text[at] != 'P') : (at += 1) {
+        if (text[at] == '_') continue;
+        if (text[at] == '.') {
+            if (in_fraction) return error.InvalidCharacter;
+            in_fraction = true;
+            continue;
+        }
+        const digit = try std.fmt.charToDigit(text[at], @as(u8, 1) << digit_bits);
+        any = true;
+        if (in_fraction) exponent -= digit_bits;
+        if (mantissa >> 120 == 0) {
+            mantissa = mantissa << digit_bits | digit;
+        } else {
+            // More bits than any float holds: the digit only says whether the value lies above them.
+            inexact = inexact or digit != 0;
+            exponent += digit_bits;
+        }
+    }
+    if (!any) return error.InvalidCharacter;
+    if (at < text.len) {
+        if (!validExponent(text[at + 1 ..])) return error.InvalidCharacter;
+        exponent += number_text.saturatingExponent(text[at + 1 ..]);
+    }
+    if (mantissa == 0 or exponent < -20_000) return 0;
+    if (exponent > 20_000) return std.math.inf(T);
+    return round(T, mantissa, inexact, exponent);
+}
+
+/// Whether `text` is an optional sign and digits, which may have `_` between them.
+fn validExponent(text: []const u8) bool {
+    const digits = if (text.len != 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
+    if (digits.len == 0) return false;
+    for (digits) |c| if (c != '_' and !std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+/// The significant digits of a decimal text, without the zeros at both ends, and the exponent of the last one.
+const Decimal = struct {
+    /// The text from the first significant digit to the last, with any point and `_` between them.
+    digits: []const u8,
+    count: usize,
+    exponent: i64,
+
+    /// Null for a text that is no decimal number, such as `inf`.
+    fn of(text: []const u8) ?Decimal {
+        if (text.len == 0 or text[text.len - 1] == '_') return null;
+        var any = false;
+        var first: ?usize = null;
+        var last: usize = 0;
+        var count: usize = 0;
+        var pending_zeros: usize = 0;
+        var fraction_digits: i64 = 0;
+        var in_fraction = false;
+        var at: usize = 0;
+        while (at < text.len) : (at += 1) switch (text[at]) {
+            '0'...'9' => |c| {
+                any = true;
+                if (in_fraction) fraction_digits += 1;
+                if (c == '0') {
+                    if (first != null) pending_zeros += 1;
+                    continue;
+                }
+                if (first == null) first = at;
+                last = at;
+                count += pending_zeros + 1;
+                pending_zeros = 0;
+            },
+            '_' => {},
+            '.' => {
+                if (in_fraction) return null;
+                in_fraction = true;
+            },
+            'e', 'E' => break,
+            else => return null,
+        };
+        if (!any or (at < text.len and !validExponent(text[at + 1 ..]))) return null;
+        const exponent = if (at < text.len) number_text.saturatingExponent(text[at + 1 ..]) else 0;
+        return .{
+            .digits = if (first) |start| text[start .. last + 1] else &.{},
+            .count = count,
+            .exponent = exponent - fraction_digits + @as(i64, @intCast(pending_zeros)),
+        };
+    }
+};
+
+fn convert(comptime T: type, decimal: Decimal) T {
+    var digit_limbs: [max_limbs]Limb = undefined;
+    const kept = @min(decimal.count, max_digits);
+    const marked = decimal.count > max_digits;
+    const digits = digitsInteger(&digit_limbs, decimal.digits, kept, marked);
+    const exponent = decimal.exponent + @as(i64, @intCast(decimal.count - kept)) - @intFromBool(marked);
+
+    var power_limbs: [2][max_limbs]Limb = undefined;
+    const power = powerOfFive(&power_limbs[0], &power_limbs[1], @intCast(@abs(exponent)));
+
+    var value_limbs: [max_limbs]Limb = undefined;
+    var value: big.Mutable = .{ .limbs = &value_limbs, .len = 1, .positive = true };
+    // A quotient or a product cut to this many bits still has a rounding bit, and what is cut off is said by `inexact`.
+    const wanted = std.math.floatMantissaBits(T) + 4;
+    if (exponent >= 0) {
+        value.mulNoAlias(digits, power, null);
+        const bits = value.toConst().bitCountAbs();
+        const cut = bits -| wanted;
+        const inexact = trailingZeros(value.toConst()) < cut;
+        value.shiftRight(value.toConst(), cut);
+        return round(T, value.toConst().toInt(u128) catch unreachable, inexact, exponent + @as(i64, @intCast(cut)));
+    }
+
+    const shift = @as(i64, @intCast(power.bitCountAbs() + wanted)) - @as(i64, @intCast(digits.bitCountAbs()));
+    var inexact = false;
+    if (shift >= 0) {
+        value.shiftLeft(digits, @intCast(shift));
+    } else {
+        inexact = trailingZeros(digits) < -shift;
+        value.shiftRight(digits, @intCast(-shift));
+    }
+    var quotient_limbs: [max_limbs]Limb = undefined;
+    var quotient: big.Mutable = .{ .limbs = &quotient_limbs, .len = 1, .positive = true };
+    var rest_limbs: [max_limbs]Limb = undefined;
+    var rest: big.Mutable = .{ .limbs = &rest_limbs, .len = 1, .positive = true };
+    var work: [2 * max_limbs + 4]Limb = undefined;
+    quotient.divTrunc(&rest, value.toConst(), power, &work);
+    inexact = inexact or !rest.toConst().eqlZero();
+    return round(T, quotient.toConst().toInt(u128) catch unreachable, inexact, exponent - shift);
+}
+
+/// The first `count` digits of `text` as an integer, with a digit 1 after them when `marked`.
+fn digitsInteger(limbs: *[max_limbs]Limb, text: []const u8, count: usize, marked: bool) big.Const {
+    const chunk_digits = if (limb_bits == 64) 19 else 9;
+    var len: usize = 0;
+    var chunk: Limb = 0;
+    var scale: Limb = 1;
+    var in_chunk: usize = 0;
+    var taken: usize = 0;
+    var at: usize = 0;
+    const total = count + @intFromBool(marked);
+    while (taken < total) {
+        const digit: Limb = if (taken == count) 1 else digit: {
+            defer at += 1;
+            if (!std.ascii.isDigit(text[at])) continue;
+            break :digit text[at] - '0';
+        };
+        taken += 1;
+        chunk = chunk * 10 + digit;
+        scale *= 10;
+        in_chunk += 1;
+        if (in_chunk < chunk_digits and taken < total) continue;
+        len = multiplyAdd(limbs, len, scale, chunk);
+        chunk = 0;
+        scale = 1;
+        in_chunk = 0;
+    }
+    return .{ .limbs = limbs[0..len], .positive = true };
+}
+
+/// `5^exponent` in one of the two buffers, by repeated squaring. `big.Mutable.pow` asks for a third more room than the result takes.
+fn powerOfFive(first: *[max_limbs]Limb, second: *[max_limbs]Limb, exponent: u15) big.Const {
+    var from = first;
+    var to = second;
+    from[0] = 1;
+    var len: usize = 1;
+    var bit = 15 - @as(usize, @clz(exponent));
+    while (bit != 0) {
+        bit -= 1;
+        var square: big.Mutable = .{ .limbs = to[0 .. 2 * len + 1], .len = 1, .positive = true };
+        square.sqrNoAlias(.{ .limbs = from[0..len], .positive = true }, null);
+        len = square.len;
+        std.mem.swap(*[max_limbs]Limb, &from, &to);
+        if (exponent >> @intCast(bit) & 1 == 1) len = multiplyAdd(from, len, 5, 0);
+    }
+    return .{ .limbs = from[0..len], .positive = true };
+}
+
+/// Makes the integer in `limbs[0..len]` `factor` times itself plus `term`, and returns its new length.
+fn multiplyAdd(limbs: *[max_limbs]Limb, len: usize, factor: Limb, term: Limb) usize {
+    const Double = @Int(.unsigned, 2 * limb_bits);
+    var carry = term;
+    for (limbs[0..len]) |*limb| {
+        const product = @as(Double, limb.*) * factor + carry;
+        limb.* = @truncate(product);
+        carry = @intCast(product >> limb_bits);
+    }
+    if (carry == 0) return len;
+    limbs[len] = carry;
+    return len + 1;
+}
+
+fn trailingZeros(value: big.Const) usize {
+    for (value.limbs, 0..) |limb, index| {
+        if (limb != 0) return index * limb_bits + @ctz(limb);
+    }
+    return 0;
+}
+
+/// `(mantissa + d) * 2^exponent`, where `0 < d < 1` when `inexact` and else `d = 0`, rounded to the nearest `T`, ties to even. An inexact
+/// mantissa has more bits than a `T` holds.
+fn round(comptime T: type, mantissa: u128, inexact: bool, exponent: i64) T {
+    const bits: i64 = 128 - @as(i64, @clz(mantissa));
+    // The exponent of the last bit of the result, which stays put below the normal range.
+    const precision = std.math.floatFractionalBits(T);
+    const last = @max(exponent + bits - 1, std.math.floatExponentMin(T)) - precision;
+    const cut = last - exponent;
+    if (cut <= 0) return std.math.ldexp(@as(T, @floatFromInt(mantissa)), @intCast(exponent));
+    if (cut > bits) return 0;
+    const kept: u128 = if (cut == 128) 0 else mantissa >> @intCast(cut);
+    const half = mantissa >> @intCast(cut - 1) & 1 == 1;
+    const below = inexact or @ctz(mantissa) < cut - 1;
+    const up = half and (below or kept & 1 == 1);
+    return std.math.ldexp(@as(T, @floatFromInt(kept + @intFromBool(up))), @intCast(last));
+}
+
+fn expectSame(comptime T: type, text: []const u8) !void {
+    const Bits = @Int(.unsigned, @bitSizeOf(T));
+    const expected = try std.fmt.parseFloat(T, text);
+    const actual = try parse(T, text);
+    if (@as(Bits, @bitCast(expected)) != @as(Bits, @bitCast(actual))) {
+        std.debug.print("{s} {s}: {x} and not {x}\n", .{ @typeName(T), text[0..@min(text.len, 80)], actual, expected });
+        return error.TestExpectedEqual;
+    }
+}
+
+test "a wide float is what std.fmt.parseFloat gives, at the ends of the range and for every spelling" {
+    inline for (.{ f80, f128 }) |T| {
+        for ([_][]const u8{
+            "0",                                                 "-0",                                               "0e9999",                                      "1e-4900",                                                                             "-1e-4900",
+            "+1e4900",                                           "1e4932",                                           "1.18973149535723176508575932662800702e4932",  "1.2e4932",                                                                            "1e4933",
+            "1.18973149535723176502126385303097021e4932",        "1.18973149535723176505351158982948866812506e4932", "3.3621031431120935062626778173217526e-4932",  "1e99999999999999999999",                                                              "3.64519953188247460252840593361941982e-4951",
+            "1.82259976594123730126420296680970991e-4951",       "6.47517511943802511092443895822764655e-4966",      "3.23758755971901255546221947911382328e-4966", "3.23758755971901255546221947911382327e-4966",                                         "1e-4966",
+            "9.9e-4966",                                         "1e-4967",                                          "1e-99999999999999999999",                     "0.000000000000000000000000000000000000000000000000000000000000000000000000000000001", "1_000_000.000_001e1_00",
+            "123456789012345678901234567890123456789012345e200",
+        }) |text| try expectSame(T, text);
+        try std.testing.expectEqual(std.math.inf(T), try parse(T, "inf"));
+        for ([_][]const u8{ "1_000.5", "+1_000.5", "-1.", ".5", "1_0e+1_0", "1_0e-4_9_0_0" }) |text| try expectSame(T, text);
+        for ([_][]const u8{ "", "-", ".", "e5", "1x", "1e", "1e+", "1.2.3", "0x", "0xg", "0x1.2.3", "0x1p", "0b2", "0o8" }) |text| {
+            try std.testing.expectError(error.InvalidCharacter, parse(T, text));
+        }
+    }
+}
+
+test "a wide float is what std.fmt.parseFloat gives, for random digits, midpoints and their neighbours" {
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var buffer: [17_000]u8 = undefined;
+    inline for (.{ f80, f128 }) |T| {
+        for (0..400) |_| {
+            var writer: std.Io.Writer = .fixed(&buffer);
+            for (0..random.intRangeAtMost(usize, 1, if (random.uintLessThan(u8, 20) == 0) 2000 else 60)) |index| {
+                if (index == 1) try writer.writeByte('.');
+                try writer.writeByte('0' + random.uintLessThan(u8, 10));
+            }
+            try writer.print("e{d}", .{random.intRangeAtMost(i32, -5000, 4940)});
+            try expectSame(T, writer.buffered());
+        }
+        // The exact decimal text of the midpoint after a random value, then the same text just below and just above it.
+        for (0..60) |round_index| {
+            const fraction = std.math.floatFractionalBits(T);
+            const mantissa: u128 = (@as(u128, 1) << fraction) | random.uintLessThan(u128, @as(u128, 1) << fraction);
+            const limit: i32 = if (round_index % 6 == 0) std.math.floatExponentMin(T) - fraction - 1 else -200;
+            const exponent = random.intRangeAtMost(i32, limit, if (round_index % 6 == 0) limit + 40 else 200);
+            var writer: std.Io.Writer = .fixed(buffer[0 .. buffer.len - 1]);
+            try writeExact(&writer, 2 * mantissa + 1, exponent);
+            const middle = writer.buffered();
+            try expectSame(T, middle);
+            buffer[middle.len] = '1';
+            try expectSame(T, buffer[0 .. middle.len + 1]);
+            // The last digit of a midpoint below one is 5, so 4 in its place is just below.
+            if (exponent < 0) {
+                buffer[middle.len - 1] -= 1;
+                try expectSame(T, buffer[0..middle.len]);
+            }
+        }
+    }
+}
+
+/// `mantissa * 2^exponent` in all its digits, with a point.
+fn writeExact(writer: *std.Io.Writer, mantissa: u128, exponent: i32) !void {
+    const allocator = std.testing.allocator;
+    var value: big.Managed = try .initSet(allocator, mantissa);
+    defer value.deinit();
+    if (exponent >= 0) {
+        try value.shiftLeft(&value, @intCast(exponent));
+        const text = try value.toString(allocator, 10, .lower);
+        defer allocator.free(text);
+        return writer.print("{s}.0", .{text});
+    }
+    // `m / 2^k` is `m * 5^k / 10^k`.
+    const places: u32 = @intCast(-exponent);
+    var five: big.Managed = try .initSet(allocator, 5);
+    defer five.deinit();
+    var power: big.Managed = try .init(allocator);
+    defer power.deinit();
+    try power.pow(&five, places);
+    var product: big.Managed = try .init(allocator);
+    defer product.deinit();
+    try product.mul(&value, &power);
+    const text = try product.toString(allocator, 10, .lower);
+    defer allocator.free(text);
+    const whole = text.len -| places;
+    try writer.print("{s}.", .{if (whole == 0) "0" else text[0..whole]});
+    try writer.splatByteAll('0', places -| text.len);
+    try writer.writeAll(text[whole..]);
+}
+
+test "a wide float drops only digits that cannot change it" {
+    // More digits than are kept, zeros and then a last one that decides a tie: 2^113 + 1 is halfway between two `f128`.
+    var text: [max_digits + 40]u8 = undefined;
+    const tie = "10384593717069655257060992658440193";
+    @memset(&text, '0');
+    @memcpy(text[0..tie.len], tie);
+    text[tie.len] = '.';
+    try std.testing.expectEqual(@as(f128, 0x1p113), try parse(f128, &text));
+    text[text.len - 1] = '1';
+    try std.testing.expectEqual(@as(f128, 0x1p113) + 2, try parse(f128, &text));
+}
+
+test "a number in a base that is a power of two is rounded once, in every float type" {
+    inline for (.{ f16, f32, f64, f80, f128 }) |T| {
+        inline for (.{
+            .{ "0x10", 16 },      .{ "0o17", 15 },        .{ "0b101", 5 },         .{ "-0x1_0", -16 }, .{ "0x1.8p3", 12 },
+            .{ "0X.8P-1", 0.25 }, .{ "0x0p99999999", 0 }, .{ "0x1p-99999999", 0 },
+        }) |case| try std.testing.expectEqual(@as(T, case[1]), try parse(T, case[0]));
+        try std.testing.expectEqual(std.math.inf(T), try parse(T, "0x1p99999"));
+        // Below, at and above the middle between zero and the smallest value.
+        const smallest = std.math.floatTrueMin(T);
+        const middle = std.math.floatExponentMin(T) - std.math.floatFractionalBits(T) - 1;
+        var buffer: [80]u8 = undefined;
+        try std.testing.expectEqual(@as(T, 0), try parse(T, try std.fmt.bufPrint(&buffer, "0x1p{d}", .{middle})));
+        try std.testing.expectEqual(smallest, try parse(T, try std.fmt.bufPrint(&buffer, "0x1.00000000000000000000000000000000000001p{d}", .{middle})));
+        try std.testing.expectEqual(2 * smallest, try parse(T, try std.fmt.bufPrint(&buffer, "0x3p{d}", .{middle})));
+    }
+    // More digits than a mantissa holds, against the integer of the same digits.
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var value: big.Managed = try .init(std.testing.allocator);
+    defer value.deinit();
+    for (0..2000) |_| {
+        var buffer: [66]u8 = undefined;
+        const len = 2 + random.intRangeAtMost(usize, 1, 64);
+        @memcpy(buffer[0..2], "0x");
+        for (buffer[2..len]) |*digit| digit.* = std.fmt.digitToChar(random.uintLessThan(u8, if (random.boolean()) 16 else 1), .lower);
+        try value.setString(16, buffer[2..len]);
+        inline for (.{ f64, f80, f128 }) |T| {
+            try std.testing.expectEqual(value.toConst().toFloat(T, .nearest_even)[0], try parse(T, buffer[0..len]));
+        }
+    }
+}

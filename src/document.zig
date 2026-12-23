@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
 const bulk = @import("bulk.zig");
+const wide_float = @import("wide_float.zig");
 
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -113,7 +114,7 @@ pub const Table = struct {
         return null;
     }
 
-    pub fn add(self: *Table, allocator: Allocator, key: StringToken, value: Node) error{ DuplicateField, OutOfMemory }!void {
+    fn add(self: *Table, allocator: Allocator, key: StringToken, value: Node) error{ DuplicateField, OutOfMemory }!void {
         if (self.find(key.bytes) != null) return error.DuplicateField;
         try self.entries.append(allocator, .{ .key = key, .value = value });
         const count = self.entries.items.len;
@@ -133,6 +134,8 @@ pub const Table = struct {
 /// The memory of one document.
 pub const Storage = struct {
     allocator: Allocator,
+    /// What is left of the read config's `max_items`, which counts as CBOR and JSON do: every value, and every key of a table.
+    items_left: usize = std.math.maxInt(usize),
     tables: ?*Table = null,
     arrays: ?*Array = null,
     strings: std.ArrayList([]u8) = .empty,
@@ -149,6 +152,26 @@ pub const Storage = struct {
         array.* = .{ .older = self.arrays };
         self.arrays = array;
         return array;
+    }
+
+    /// Adds a member to a table of this document.
+    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, OutOfMemory }!void {
+        try self.count(2);
+        // Most tables of a long dotted path have one member, so the first takes the room of one.
+        if (table.entries.capacity == 0) try table.entries.ensureTotalCapacityPrecise(self.allocator, 1);
+        try table.add(self.allocator, key, value);
+    }
+
+    /// Adds an item to an array of this document.
+    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, OutOfMemory }!void {
+        try self.count(1);
+        if (array.items.capacity == 0) try array.items.ensureTotalCapacityPrecise(self.allocator, 1);
+        try array.items.append(self.allocator, item);
+    }
+
+    fn count(self: *Storage, items: usize) error{TooManyItems}!void {
+        if (self.items_left < items) return error.TooManyItems;
+        self.items_left -= items;
     }
 
     /// Takes over the bytes of `builder`, a string that is not in the input.
@@ -210,9 +233,10 @@ pub fn Deserializer(comptime Dialect: type) type {
             allocator: Allocator,
             input: []const u8,
             owns_input: bool,
+            max_items: usize,
             diagnostic: ?*diagnostic_mod.Diagnostic,
         ) !Self {
-            var storage: Storage = .{ .allocator = allocator };
+            var storage: Storage = .{ .allocator = allocator, .items_left = max_items };
             errdefer storage.deinit();
             var offset: ?usize = null;
             errdefer if (diagnostic) |d| {
@@ -222,6 +246,7 @@ pub fn Deserializer(comptime Dialect: type) type {
                 offset = invalidUtf8Offset(input);
                 return error.InvalidUtf8;
             }
+            try storage.count(1); // the root
             const parsed = try Dialect.parse(&storage, input, &offset);
             return .{
                 .storage = storage,
@@ -407,10 +432,7 @@ fn finiteFloat(comptime T: type, value: T) !T {
 
 /// The number that `text`, a float the parser accepted, is as a `T` wider than a double.
 fn wideFloat(comptime T: type, text: []const u8) !T {
-    // `parseFloat` takes a float type of a stated size, which `c_longdouble` is not.
-    const value = std.fmt.parseFloat(if (@bitSizeOf(T) == 80) f80 else f128, text) catch return error.InvalidNumber;
-    if (std.math.isInf(value)) return error.FloatOutOfRange;
-    return @floatCast(value);
+    return finiteFloat(T, wide_float.parse(T, text) catch return error.InvalidNumber);
 }
 
 /// Where the first byte that is not UTF-8 is, for the diagnostics of a text that is refused.

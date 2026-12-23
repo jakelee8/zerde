@@ -135,7 +135,8 @@ fn isSizeless(comptime T: type) bool {
 }
 
 /// The integer an enum is on the wire: the smallest of 8, 16, 32 and 64 bits, signed when a value is
-/// negative, that holds every value. (An enum's own tag type can be `u2`, which an extern struct refuses.)
+/// negative, that holds every value. (An enum's own tag type can be `u2`, which an extern struct refuses.) A value without a name, which
+/// only a non-exhaustive enum has, may not fit it, so it is converted with a check.
 fn EnumInt(comptime T: type) type {
     comptime {
         var low: i128 = 0;
@@ -307,7 +308,7 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
             dest.present = 1;
             try toWireInto(@typeInfo(T).optional.child, copy, allocator, base, present, &dest.value);
         },
-        .@"enum" => dest.* = @intCast(@backingInt(value)),
+        .@"enum" => dest.* = std.math.cast(Wire(T), @backingInt(value)) orelse return error.InvalidTag,
         .@"packed" => dest.* = @intCast(meta.packedToInt(T, value)),
         .@"struct" => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
             try toWireInto(FieldType, copy, allocator, base, @field(value, name), &@field(dest, name));
@@ -416,6 +417,7 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
             try enter(limited, counts);
             defer leave(counts);
             var out: T = undefined;
+            typed.setSentinel(T, &out);
             for (wire, &out) |item, *slot| slot.* = try rebuild(@typeInfo(T).array.child, limited, .{}, counts, allocator, memory, item);
             break :blk out;
         },
@@ -612,7 +614,7 @@ pub const WireSink = struct {
     }
 
     pub fn enumOf(_: WireSink, comptime T: type, value: T) !Wire(T) {
-        return @intCast(@backingInt(value));
+        return std.math.cast(Wire(T), @backingInt(value)) orelse error.InvalidEnumTag;
     }
 
     /// Makes `dest` the variant `name` and gives its payload to read into; with `init` false it is that variant already.

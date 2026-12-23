@@ -56,10 +56,10 @@ pub fn State(comptime frames: usize, comptime key_cap: usize, comptime depth: us
     };
 }
 
-/// Copies the rest of the string in progress that the chunk has into `leaf.buf`, `error.NeedMore` while it is not all there.
-fn fill(deserializer: anytype, leaf: *typed.ReadLeaf) !void {
-    while (leaf.at < leaf.len) {
-        const n = deserializer.takePart(leaf.buf[leaf.at..leaf.len]);
+/// Copies what the chunk has of the string in progress into `buf`, from `leaf.at` on, `error.NeedMore` while `buf` is not full.
+fn fill(deserializer: anytype, leaf: *typed.ReadLeaf, buf: []u8) !void {
+    while (leaf.at < buf.len) {
+        const n = deserializer.takePart(buf[leaf.at..]);
         if (n == 0) return error.NeedMore;
         leaf.at += n;
     }
@@ -79,7 +79,7 @@ pub fn textInto(
     rc: anytype,
 ) anyerror!void {
     if (comptime !@TypeOf(rc.*).positions) {
-        const bytes = try text(major, allocator, deserializer, bounds, rc);
+        const bytes = try text(@TypeOf(s), major, allocator, deserializer, bounds, rc);
         dest.* = if (comptime major == 2) try s.bytesOf(T, bytes) else try s.text(T, bytes);
         return;
     }
@@ -105,19 +105,25 @@ pub fn textInto(
     dest.* = try s.span(T, start, len);
 }
 
-/// A text string (`major` 3) or a byte string (2), copied as it arrives into one allocation of exactly its length,
-/// which is allocated once the head is read and its length is within `bounds` and `max_string_len`. Text is checked
-/// as UTF-8 once it is whole.
-pub fn text(comptime major: u8, allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds, rc: anytype) anyerror![]const u8 {
+/// A text string (`major` 3) or a byte string (2), copied as it arrives into one allocation, which ends as exactly its length. The
+/// length must be within `bounds` and `max_string_len`. It is a claim, so the first allocation is at most 64 KiB (`sizing.firstItems`) and
+/// doubles as the bytes arrive, except for a `Sink` of fixed regions, whose sizes count one exact allocation. Text is checked as
+/// UTF-8 once it is whole.
+pub fn text(comptime Sink: type, comptime major: u8, allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds, rc: anytype) anyerror![]const u8 {
     const leaf = &rc.leaf;
     if (!leaf.started) {
         const len = try deserializer.beginString(major, bounds.max_len);
-        leaf.buf = try allocator.alloc(u8, len);
+        leaf.buf = try allocator.alloc(u8, if (comptime @hasDecl(Sink, "fixed_regions")) len else sizing.firstItems(len, 1, null, 1));
         leaf.len = len;
         leaf.at = 0;
         leaf.started = true;
     }
-    try fill(deserializer, leaf);
+    while (true) {
+        try fill(deserializer, leaf, leaf.buf);
+        if (leaf.buf.len == leaf.len) break;
+        // The buffer is full: the string has brought as many bytes as the next one adds.
+        try typed.growList(u8, allocator, &leaf.buf, leaf.at, leaf.len);
+    }
     const bytes = leaf.buf;
     leaf.* = .{};
     if (major == 3 and !deserializer.trustedText() and !bulk.validUtf8(bytes)) return error.InvalidUtf8;
@@ -125,18 +131,16 @@ pub fn text(comptime major: u8, allocator: Allocator, deserializer: anytype, com
     return bytes;
 }
 
-/// A fixed-length byte string read into the array itself.
+/// A fixed-length byte string read into the array itself, which each call names: a decoder may move between two chunks.
 pub fn byteArray(comptime N: usize, dest: *[N]u8, deserializer: anytype, rc: anytype) anyerror!void {
     const leaf = &rc.leaf;
     if (!leaf.started) {
         const len = try deserializer.beginString(2, std.math.maxInt(usize));
         if (len != N) return error.LengthMismatch;
-        leaf.buf = dest;
-        leaf.len = N;
         leaf.at = 0;
         leaf.started = true;
     }
-    try fill(deserializer, leaf);
+    try fill(deserializer, leaf, dest);
     leaf.* = .{};
 }
 
@@ -570,7 +574,7 @@ pub fn sortedMap(
         const entries = try levelItems(Item, allocator, level);
         if (level.phase == 1) {
             if (!rc.leaf.started) try deserializer.checkKey();
-            const key = try text(3, allocator, deserializer, .{}, rc);
+            const key = try text(@TypeOf(s), 3, allocator, deserializer, .{}, rc);
             if (level.index > 0) try sorted.checkNext(level.prev, key);
             level.prev = key;
             entries[level.index].key = try s.text([]const u8, key);

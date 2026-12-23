@@ -693,19 +693,21 @@ fn serializeValue(
                     if (SerializerType.includeStructField(T, field_type, pass)) {
                         const field_value = @field(value, field_name);
                         // Omission is decided by the typed layer so formats do not duplicate that policy.
-                        if (!omitField(T, field_name, field_type, cfg, field_value)) {
+                        const omitted = omitField(T, field_name, field_type, cfg, field_value);
+                        // Also before an omitted member: an extra may not stand in for it.
+                        if (comptime merge_extras) {
+                            const key = comptime meta.effectiveFieldKey(T, field_name, cfg);
+                            if (comptime extras_order == .utf16) {
+                                try serializer.emitExtrasBeforeName(&extras, comptime key.text);
+                            } else {
+                                try serializer.emitExtrasBefore(&extras, comptime Format.encodeKey(key));
+                            }
+                        }
+                        if (!omitted) {
                             const mine = written;
                             written += 1;
                             if (!resumable or mine >= level.index) {
                                 if (level.phase == 0) {
-                                    if (comptime merge_extras) {
-                                        const key = comptime meta.effectiveFieldKey(T, field_name, cfg);
-                                        if (comptime extras_order == .utf16) {
-                                            try serializer.emitExtrasBeforeName(&extras, comptime key.text);
-                                        } else {
-                                            try serializer.emitExtrasBefore(&extras, comptime Format.encodeKey(key));
-                                        }
-                                    }
                                     try reserveRoom(rc, keyRoom(comptime meta.effectiveFieldKey(T, field_name, cfg)));
                                     level.flag = switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
                                         .text => |emitted_name| if (@hasDecl(SerializerType, "beginStructFieldValue"))
@@ -1546,7 +1548,7 @@ pub fn narrowFloat(comptime T: type, wide: f64) Error!T {
     return narrowFloatFrom(T, wide);
 }
 
-/// `narrowFloat` for a source of any float width (ZON holds its literals as `f128`).
+/// `narrowFloat` for a source of any float width.
 pub fn narrowFloatFrom(comptime T: type, wide: anytype) Error!T {
     const narrowed: T = @floatCast(wide);
     if (std.math.isInf(narrowed) and !std.math.isInf(wide)) return error.FloatOutOfRange;

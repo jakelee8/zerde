@@ -3,8 +3,6 @@
 
 const std = @import("std");
 const Ast = std.zig.Ast;
-const Zoir = std.zig.Zoir;
-const ZonGen = std.zig.ZonGen;
 
 const allocator = std.testing.allocator;
 
@@ -15,32 +13,45 @@ test "std.fmt.parseInt takes no fraction and no exponent, so a float token is ne
     }
 }
 
-fn zoirOf(source: [:0]const u8) !struct { ast: Ast, zoir: Zoir } {
+fn rootTag(source: [:0]const u8) !Ast.Node.Tag {
     var ast = try Ast.parse(allocator, source, .{ .mode = .zon });
-    errdefer ast.deinit(allocator);
-    const zoir = try ZonGen.generate(allocator, ast, .{ .parse_str_lits = false });
-    return .{ .ast = ast, .zoir = zoir };
+    defer ast.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 0), ast.errors.len);
+    return ast.nodeTag(ast.rootDecls()[0]);
 }
 
-test "a ZON infinity or NaN is an identifier node, never a float literal" {
+test "the values of ZON are these nodes of Zig's syntax tree" {
     inline for (.{
-        .{ "inf", .pos_inf },
-        .{ "-inf", .neg_inf },
-        .{ "nan", .nan },
-    }) |case| {
-        var parsed = try zoirOf(case[0]);
-        defer parsed.ast.deinit(allocator);
-        defer parsed.zoir.deinit(allocator);
-        const node = Zoir.Node.Index.root.get(&parsed.zoir);
-        try std.testing.expectEqual(@as(std.meta.Tag(Zoir.Node), case[1]), std.meta.activeTag(node));
-    }
+        .{ "inf", .identifier },
+        .{ "@\"inf\"", .identifier },
+        .{ "-inf", .negation },
+        .{ "-1", .negation },
+        .{ "1e5000", .number_literal },
+        .{ "'a'", .char_literal },
+        .{ "\"a\"", .string_literal },
+        .{ "\\\\a\n", .multiline_string_literal },
+        .{ ".a", .enum_literal },
+        .{ ".{}", .struct_init_dot_two },
+        .{ ".{ 1, 2 }", .array_init_dot_two },
+        .{ ".{ 1, 2, 3 }", .array_init_dot },
+        .{ ".{ .a = 1, .b = 2, }", .struct_init_dot_two_comma },
+        .{ ".{ .a = 1, .b = 2, .c = 3 }", .struct_init_dot },
+    }) |case| try std.testing.expectEqual(@as(Ast.Node.Tag, case[1]), try rootTag(case[0]));
 }
 
-test "a ZON float literal beyond the range of f128 is a float literal that holds infinity" {
-    var parsed = try zoirOf("1e5000");
-    defer parsed.ast.deinit(allocator);
-    defer parsed.zoir.deinit(allocator);
-    const node = Zoir.Node.Index.root.get(&parsed.zoir);
-    try std.testing.expect(node == .float_literal);
-    try std.testing.expect(std.math.isInf(node.float_literal));
+test "the name of a struct field is the token two before its value" {
+    var ast = try Ast.parse(allocator, ".{ .a = -1, .@\"b c\" = .{ .d = .e } }", .{ .mode = .zon });
+    defer ast.deinit(allocator);
+    var buffer: [2]Ast.Node.Index = undefined;
+    const fields = ast.fullStructInit(&buffer, ast.rootDecls()[0]).?.ast.fields;
+    try std.testing.expectEqualStrings("a", ast.tokenSlice(ast.firstToken(fields[0]) - 2));
+    try std.testing.expectEqualStrings("@\"b c\"", ast.tokenSlice(ast.firstToken(fields[1]) - 2));
+}
+
+test "a ZON number literal is an integer or a float by its text" {
+    try std.testing.expectEqual(@as(u64, 16), std.zig.parseNumberLiteral("0x1_0").int);
+    try std.testing.expect(std.zig.parseNumberLiteral("99999999999999999999") == .big_int);
+    try std.testing.expect(std.zig.parseNumberLiteral("1e5000") == .float);
+    try std.testing.expect(std.zig.parseNumberLiteral("0x1p4") == .float);
+    try std.testing.expect(std.zig.parseNumberLiteral("01") == .failure);
 }

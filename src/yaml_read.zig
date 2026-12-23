@@ -22,6 +22,8 @@ pub const ParseError = anyerror;
 
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
+    /// The most data items in the whole input, mappings and sequences included; keys and values each counted. The read builds a tree of them.
+    max_items: usize = std.math.maxInt(usize),
 };
 
 const Line = struct {
@@ -54,19 +56,19 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return YamlDeserializer.init(allocator, input, false, diagnostic);
+    return YamlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), diagnostic);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     errdefer allocator.free(input);
-    return YamlDeserializer.init(allocator, input, true, null);
+    return YamlDeserializer.init(allocator, input, true, effectiveMaxItems(cfg), null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return YamlDeserializer.init(allocator, input, false, null);
+    return YamlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), null);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -152,6 +154,7 @@ const Parser = struct {
         UnsupportedYamlFeature,
         YamlNestingTooDeep,
         InvalidNumber,
+        TooManyItems,
     };
 
     /// Input offset of the line being parsed, or the end of input once all lines are consumed.
@@ -195,7 +198,7 @@ const Parser = struct {
         while (true) {
             const key_line = self.line_index;
             const value = try self.parseEntryValue(indent, entry.rest);
-            table.add(self.storage.allocator, entry.key, value) catch |err| {
+            self.storage.addEntry(table, entry.key, value) catch |err| {
                 // The error is at the repeated key, not behind its value.
                 self.line_index = key_line;
                 return err;
@@ -249,7 +252,7 @@ const Parser = struct {
                 self.lines.items[self.line_index] = .{ .indent = indent + line.content.len - rest.len, .content = rest };
                 value = try self.parseNode();
             }
-            try array.items.append(self.storage.allocator, value);
+            try self.storage.addItem(array, value);
         }
 
         return array;
@@ -344,7 +347,7 @@ const Parser = struct {
             if (rest[0] == ',') return error.InvalidYamlFlowSequence;
 
             const item = try self.scanValue(rest, .flow);
-            try array.items.append(self.storage.allocator, item.node);
+            try self.storage.addItem(array, item.node);
 
             rest = trimStart(item.rest);
             if (rest.len == 0) return error.InvalidYamlFlowSequence;
@@ -548,6 +551,11 @@ fn isComment(rest: []const u8) bool {
 
 fn trimStart(text: []const u8) []const u8 {
     return std.mem.trimStart(u8, text, " \t");
+}
+
+fn effectiveMaxItems(comptime cfg: anytype) usize {
+    if (comptime meta.hasField(@TypeOf(cfg), "max_items")) return @field(cfg, "max_items");
+    return (ReadConfig{}).max_items;
 }
 
 fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
