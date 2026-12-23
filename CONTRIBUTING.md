@@ -32,9 +32,9 @@ zig build test-wire_layout_tests -Dtest-filter="a wire read"
 
 A filter that no name contains runs nothing and passes.
 
-Each file of tests is one compile, and its memory grows with its tests. So the build fails when a file has more than 48 KiB: split it by feature. Each file covers
-one, which its first line names. Zig runs only as many compiles at once as fit the memory of the host, and counts 1.5 GiB for each. On a host that does other
-work too, bound them, here to two at once:
+Each file of tests covers one feature, which its first line names, and the build fails when a file has more than 48 KiB: split it. Each file is one compile. Its
+memory depends on the types that its tests use, so Zig counts 1.5 GiB for each and runs only as many at once as fit the memory of the host. A compile that
+takes more prints an error and does not fail: split its file too. On a host that does other work, bound the compiles, here to two at once:
 
 ```sh
 zig build test --maxrss 3300000000

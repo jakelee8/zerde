@@ -128,7 +128,8 @@ const Suite = struct {
     /// `--maxrss`. A compile that takes more prints an error, but does not fail.
     const compile_rss = 1536 * 1024 * 1024;
 
-    /// The most bytes of a file of tests, which keeps its compile within `compile_rss`: the memory grows with the tests.
+    /// The most bytes of a file of tests, so that it covers one feature and can be read. It does not bound the memory of the compile, which depends
+    /// on the types that the tests use: a file above `compile_rss` shows only as the error that Zig prints.
     const file_max = 48 * 1024;
 
     /// The tests of `tests/NAME.zig`. The build fails when the file is too large.
@@ -245,8 +246,8 @@ pub fn build(b: *std.Build) void {
         suite.addTests(format ++ "_corpus", generated_mod);
     }
 
-    // Each file is one compile, whose memory grows with its tests (`Suite.file_max`). The files compile and run in parallel, and the tests of one
-    // file run in sequence, so the slow ones are in files of their own.
+    // Each file is one compile. The files compile and run in parallel, and the tests of one file run in sequence, so the slow ones are in files of
+    // their own.
     inline for (.{
         "binary_tests",
         "bounds_tests",
