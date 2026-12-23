@@ -9,10 +9,11 @@ an end counts: the guard is structural. A mutant that survives is a guard withou
     python3 tests/mutants.py --jobs 3     # three at a time
     python3 tests/mutants.py --check      # every pattern is still in the source (run it after editing src/)
 
-Each worker changes a copy of the checkout under tmp/mutants/, so the checkout can be edited during a run. The host needs up to 8 GiB
-for each job: a run has two processes at once, and each may take MEMORY_LIMIT. This caps a run of one job on a systemd host:
+Each worker changes a copy of the checkout under tmp/mutants/, so the checkout can be edited during a run. A job takes
+some 1 GB, but a mutant can remove the bound that keeps a read's memory small, and its test then takes up to MEMORY_LIMIT. This caps a run on a systemd
+host:
 
-    systemd-run --user --pty --same-dir -q -p MemoryMax=9G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
+    systemd-run --user --pty --same-dir -q -p MemoryMax=5G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
 
 A verdict needs only exit statuses:
 
@@ -22,10 +23,12 @@ A verdict needs only exit statuses:
 
 The exit status is 0 only when every mutant asked for was killed. The last lines name the others.
 
-The steps are the hint, then `test-typed_tests`, then `test`. A hint (tests/mutant_kills.json) names the part and the test that killed the mutant
-in an earlier run. It saves time only: a hint that is wrong passes, and the next step decides. A run writes the hints that it found.
+The steps are the hint, then the part that kills most mutants of the same source file, then `test`. A hint (tests/mutant_kills.json) names the part
+and the test that killed the mutant in an earlier run. The first two only save time: when they pass, the whole test step decides. A run writes the hints that
+it found.
 """
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -1458,6 +1461,12 @@ class Run:
         self.indexes = iter(indexes)
         self.hints = json.load(open(HINTS)) if os.path.exists(HINTS) else {}
         self.found = {}
+        # The part that kills most mutants of each source file.
+        killers = collections.defaultdict(collections.Counter)
+        for mutant in MUTANTS:
+            if hint := self.hints.get(hint_key(mutant)):
+                killers[mutant[0]][hint[0]] += 1
+        self.likely = {name: parts.most_common(1)[0][0] for name, parts in killers.items()}
         self.killed = set()
         self.failure = None
         listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
@@ -1576,18 +1585,18 @@ class Worker(threading.Thread):
             return index, f"{index} {name}: PATTERN NOT FOUND", False, None
         with open(path, "w") as file:
             file.write(text.replace(old, new, 1))
-        killer, hint = self.killer(self.shared.hints.get(hint_key(MUTANTS[index])))
+        killer, hint = self.killer(name, self.shared.hints.get(hint_key(MUTANTS[index])))
         with open(path, "w") as file:
             file.write(text)
         verdict = "SURVIVED" if killer is None else f"KILLED by {killer}" + (f" {hint[1] or hint[0]!r}" if hint else "")
         return index, f"{index} {name}: {verdict} | {old[:56]!r}", killer is not None, hint
 
-    def killer(self, hint):
+    def killer(self, name, hint):
         """The step that kills the source as it is now, None when it survives, and the hint for the next run. `hint` is that of an earlier run."""
-        steps = [("test-typed_tests", None), ("test", None)]
-        if hint and hint[0] in self.steps:
-            steps.insert(0, hint)
+        steps = [hint or (None, None), (self.shared.likely.get(name), None), ("test", None)]
         for step, test in steps:
+            if step not in self.steps:
+                continue
             args = [step] if test is None else [step, f"-Dtest-filter={test}"]
             if self.zig(*args)[0] == 0:
                 continue

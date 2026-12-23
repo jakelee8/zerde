@@ -184,7 +184,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
 - `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(T, cfg)` gives the kinds each variant takes. `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
 
-A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/typed_tests.zig` builds a small declaration generator from it.
+A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/fields_tests.zig` builds a small declaration generator from it.
 
 ## Wire types with hooks
 

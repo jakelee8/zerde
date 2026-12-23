@@ -124,9 +124,13 @@ const Suite = struct {
     step: *std.Build.Step,
     filters: []const []const u8,
 
+    /// The most memory that one compile takes, in any mode. A file of tests that needs more fails to build: split it. The build runs only as many
+    /// compiles at once as fit the memory of the host, or `--maxrss`.
+    const compile_rss = 1536 * 1024 * 1024;
+
     /// Zig only collects tests from the test root's own module, so every module that declares tests is a part.
     fn addTests(suite: Suite, name: []const u8, module: *std.Build.Module) void {
-        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters });
+        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters, .max_rss = compile_rss });
         suite.addPart(name, &suite.b.addRunArtifact(tests).step);
     }
 
@@ -225,10 +229,48 @@ pub fn build(b: *std.Build) void {
         suite.addTests(format ++ "_corpus", generated_mod);
     }
 
-    // The tests of one file run in sequence, and the files in parallel. So the slow tests are in files of their own.
+    // Each file is one compile, whose memory grows with its tests (`Suite.compile_rss`). The files compile and run in parallel, and the tests of one
+    // file run in sequence, so the slow ones are in files of their own.
     inline for (.{
-        "invalid_tests", "fuzz_tests",     "jcs_tests",    "property_tests", "slow_chunks", "slow_text", "slow_toml", "slow_yaml",
-        "typed_tests",   "untagged_tests", "std_premises",
+        "binary_tests",
+        "bounds_tests",
+        "cbor_canonical_tests",
+        "cbor_deterministic_tests",
+        "cbor_keys_tests",
+        "cbor_profile_chunks_tests",
+        "cbor_profile_tests",
+        "cbor_tests",
+        "chunks_tests",
+        "costs_tests",
+        "documents_tests",
+        "events_tests",
+        "fields_tests",
+        "fuzz_tests",
+        "invalid_tests",
+        "jcs_tests",
+        "keys_tests",
+        "large_struct_tests",
+        "memory_tests",
+        "ownership_tests",
+        "packed_tests",
+        "property_tests",
+        "render_tests",
+        "resumable_tests",
+        "slow_chunks",
+        "slow_text",
+        "slow_toml",
+        "slow_yaml",
+        "sorted_map_tests",
+        "std_premises",
+        "text_tests",
+        "types_tests",
+        "untagged_tests",
+        "values_tests",
+        "wire_encode_tests",
+        "wire_layout_tests",
+        "wire_sizes_tests",
+        "wire_tests",
+        "wire_validator_tests",
     }) |name| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
@@ -338,6 +380,7 @@ pub fn build(b: *std.Build) void {
         const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});
         const compile_fail = b.addTest(.{
             .name = name,
+            .max_rss = Suite.compile_rss,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(case[0]),
                 .target = target,
@@ -415,10 +458,11 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zbor", .module = zbor_dep.?.module("zbor") },
                 .{ .name = "zbench", .module = zbench_dep.?.module("zbench") },
                 .{ .name = "zig_yaml", .module = zig_yaml_mod },
-                // Real text for the string benchmarks: source with many quotes, newlines and backslashes, and prose.
-                .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("tests/typed_tests.zig") }) },
-                .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("src/cbor.zig") }) },
-                .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("docs/formats.md") }) },
+                // Real text for the string benchmarks: source with many quotes, newlines and backslashes, and prose. They are copies of files of this
+                // repository (`309d39d`) that do not change with them, so rows compare.
+                .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/code.zig") }) },
+                .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/more_code.zig") }) },
+                .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/prose.md") }) },
                 // The wire benchmark's corpus is files that do not change with the code it measures, so rows compare.
                 .{ .name = "wire_corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/common.zig") }) },
                 .{ .name = "wire_corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("vendor/zig-bson/src/root.zig") }) },

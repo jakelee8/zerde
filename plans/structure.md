@@ -3,23 +3,6 @@
 Design notes for deferred work on how the repository is laid out and checked. Each item states the problem with
 evidence, a proposed design, the open questions, and the test that accepts it.
 
-## (a) Split `tests/typed_tests.zig`
-
-**Problem.** `tests/typed_tests.zig` is one file of about 14,100 lines and about 480 tests, in sections by feature. Only
-the slowest tests are in files of their own (`tests/slow_*.zig`). A change to one feature recompiles all of it, and two branches that add tests to it conflict.
-
-**Proposed design.**
-
-- First freeze copies of `docs/formats.md`, `tests/typed_tests.zig` and `src/cbor.zig` under `bench/corpus/`, and point the inputs `corpus_prose`,
-  `corpus_code` and `corpus_more_code` of `bench-bulk` at them. They then stop changing with every edit, as those of `bench-wire` do.
-- Split the file into one file per feature. The files share helpers through `tests/support.zig`, and one loop in `build.zig` registers them.
-- The hints in `tests/mutant_kills.json` name the file of each killing test, so the split rewrites them (or a full mutant run does).
-
-**Open questions.** Whether the shorter compile is worth the move. `tests/typed_tests.zig` compiles in about 12 s in Debug.
-
-**Acceptance.** `zig build test` runs the same number of tests before and after. `python3 tests/mutants.py` kills every
-mutant it killed before.
-
 ## (c) A shared fuzz layer
 
 **Problem.** `tests/fuzz_tests.zig` seeds each format's parser from its invalid corpus, and `tests/property_tests.zig`
@@ -53,7 +36,7 @@ patterns are still in the source.
 **Proposed design.** A scheduled full `python3 tests/mutants.py` run on a clean checkout, which fails on a survivor.
 
 **Open questions.** The time budget of the scheduled mutant run. A mutant with a hint builds and runs one test, and
-the others at least `tests/typed_tests.zig`.
+the others at least one part of the tests.
 
 **Acceptance.** The jobs run green on the tip. A deliberately surviving mutant fails the scheduled run.
 
