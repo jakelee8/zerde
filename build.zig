@@ -72,11 +72,11 @@ fn generateCorpusTests(
         names.deinit();
     }
 
-    var dir = std.Io.Dir.cwd().openDir(io, corpus_dir, .{ .iterate = true }) catch @panic("failed to open JSON corpus directory");
+    var dir = std.Io.Dir.cwd().openDir(io, corpus_dir, .{ .iterate = true }) catch @panic("failed to open tests/corpus/" ++ format_name);
     defer dir.close(io);
 
     var iter = dir.iterate();
-    while ((iter.next(io) catch @panic("failed to read JSON corpus directory"))) |entry| {
+    while ((iter.next(io) catch @panic("failed to read tests/corpus/" ++ format_name))) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.name, extension)) continue;
         names.append(b.allocator.dupe(u8, entry.name) catch @panic("OOM")) catch @panic("OOM");
@@ -117,6 +117,25 @@ fn generateCorpusTests(
 
     return generated.add(std.fmt.comptimePrint("{s}_corpus_generated.zig", .{format_name}), out.written());
 }
+
+/// The parts of `zig build test`. Each has a step of its own, `test-NAME`.
+const Suite = struct {
+    b: *std.Build,
+    step: *std.Build.Step,
+    filters: []const []const u8,
+
+    /// Zig only collects tests from the test root's own module, so every module that declares tests is a part.
+    fn addTests(suite: Suite, name: []const u8, module: *std.Build.Module) void {
+        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters });
+        suite.addPart(name, &suite.b.addRunArtifact(tests).step);
+    }
+
+    fn addPart(suite: Suite, name: []const u8, part: *std.Build.Step) void {
+        const b = suite.b;
+        b.step(b.fmt("test-{s}", .{name}), b.fmt("Run the part '{s}' of the tests", .{name})).dependOn(part);
+        suite.step.dependOn(part);
+    }
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -168,13 +187,12 @@ pub fn build(b: *std.Build) void {
     });
 
     // `zig build test` exercises the library as a package module.
-    const tests = b.addTest(.{
-        .root_module = tests_root_mod,
-    });
-
-    // Zig only collects tests from the test root's own module, so every module
-    // that declares tests gets its own test artifact.
-    var test_modules: std.ArrayList(*std.Build.Module) = .empty;
+    const suite: Suite = .{
+        .b = b,
+        .step = b.step("test", "Run zerde tests"),
+        .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{},
+    };
+    suite.addTests("root", tests_root_mod);
 
     const corpus_support_mod = b.createModule(.{
         .root_source_file = b.path("tests/corpus_support.zig"),
@@ -204,10 +222,14 @@ pub fn build(b: *std.Build) void {
                 .{ .name = support_name, .module = support_mod },
             },
         });
-        test_modules.append(b.allocator, generated_mod) catch @panic("OOM");
+        suite.addTests(format ++ "_corpus", generated_mod);
     }
 
-    inline for (.{ "invalid_tests", "fuzz_tests", "jcs_tests", "property_tests", "typed_tests", "untagged_tests", "std_premises" }) |name| {
+    // The tests of one file run in sequence, and the files in parallel. So the slow tests are in files of their own.
+    inline for (.{
+        "invalid_tests", "fuzz_tests",     "jcs_tests",    "property_tests", "slow_chunks", "slow_text", "slow_toml", "slow_yaml",
+        "typed_tests",   "untagged_tests", "std_premises",
+    }) |name| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
             .target = target,
@@ -216,16 +238,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zerde", .module = tests_root_mod },
             },
         });
-        test_modules.append(b.allocator, test_mod) catch @panic("OOM");
-    }
-
-    const run_tests = b.addRunArtifact(tests);
-
-    const test_step = b.step("test", "Run zerde tests");
-    test_step.dependOn(&run_tests.step);
-    for (test_modules.items) |test_mod| {
-        const module_tests = b.addTest(.{ .root_module = test_mod });
-        test_step.dependOn(&b.addRunArtifact(module_tests).step);
+        suite.addTests(name, test_mod);
     }
 
     // A source that must not compile, and the end of the error line that names the rule (the compiler's check is that a line ends
@@ -322,7 +335,9 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/wire_empty_item.zig", "a wire list item of size 0 has no wire layout: wire_empty_item.Empty" },
         .{ "tests/compile_fail/wire_stream_default.zig", "a default text has no place in the stream (`StreamResumable`): wire_stream_default.Named" },
     }) |case| {
+        const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});
         const compile_fail = b.addTest(.{
+            .name = name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(case[0]),
                 .target = target,
@@ -331,7 +346,7 @@ pub fn build(b: *std.Build) void {
             }),
         });
         compile_fail.expect_errors = .{ .contains = case[1] };
-        test_step.dependOn(&compile_fail.step);
+        suite.addPart(name, &compile_fail.step);
     }
 
     // The arena bound is computed at comptime in the target's own `usize`, so it is compiled for wasm32 too.
@@ -344,7 +359,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
         }),
     });
-    test_step.dependOn(&wasm_bound.step);
+    suite.addPart("wasm_bound", &wasm_bound.step);
 
     // `json.verifyCanonical` allocates nothing, so a freestanding host with no heap can call it.
     const wasm_verify = b.addObject(.{
@@ -356,7 +371,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
         }),
     });
-    test_step.dependOn(&wasm_verify.step);
+    suite.addPart("wasm_verify", &wasm_verify.step);
 
     // A dynamic `Value` in every format, and a typed BSON write, on a host without threads.
     const wasm_value = b.addObject(.{
@@ -368,7 +383,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
         }),
     });
-    test_step.dependOn(&wasm_value.step);
+    suite.addPart("wasm_value", &wasm_value.step);
 
     const examples_step = b.step("examples", "Compile native and WASM examples");
     inline for (.{

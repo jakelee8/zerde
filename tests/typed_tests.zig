@@ -8,13 +8,30 @@ const std = @import("std");
 const zerde = @import("zerde");
 
 const allocator = std.testing.allocator;
-
-fn writeCbor(value: anytype, comptime serde_cfg: anytype, comptime format_cfg: anytype) !std.Io.Writer.Allocating {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    errdefer out.deinit();
-    try zerde.serializeWith(zerde.cbor, &out.writer, value, serde_cfg, format_cfg);
-    return out;
-}
+const support = @import("support.zig");
+const writeCbor = support.writeCbor;
+const strict = support.strict;
+const WireRecord = support.WireRecord;
+const WireEffect = support.WireEffect;
+const WireMsg = support.WireMsg;
+const sampleMsg = support.sampleMsg;
+const writeInWindows = support.writeInWindows;
+const expectWindows = support.expectWindows;
+const Resumed = support.Resumed;
+const chunk_read = support.chunk_read;
+const readInChunks = support.readInChunks;
+const deterministicBytes = support.deterministicBytes;
+const ChunkInner = support.ChunkInner;
+const ChunkKind = support.ChunkKind;
+const ChunkLevel = support.ChunkLevel;
+const ChunkChoice = support.ChunkChoice;
+const ChunkInts = support.ChunkInts;
+const ChunkMeta = support.ChunkMeta;
+const sampleChunkMeta = support.sampleChunkMeta;
+const wholeOutcome = support.wholeOutcome;
+const chunkedOutcome = support.chunkedOutcome;
+const expectWritesBack = support.expectWritesBack;
+const secondsOf = support.secondsOf;
 
 fn writeJson(value: anytype, comptime serde_cfg: anytype, comptime format_cfg: anytype) !std.Io.Writer.Allocating {
     var out: std.Io.Writer.Allocating = .init(allocator);
@@ -1305,8 +1322,6 @@ test "an enum can be written as its number" {
 }
 
 // ---- strict mode and limits --------------------------------------------------------------------------
-
-const strict = .{ .mode = .strict };
 
 fn expectStrict(comptime T: type, expected: anyerror, input: []const u8) !void {
     try std.testing.expectError(expected, zerde.cbor.parseSliceWith(T, allocator, input, .{}, strict));
@@ -4249,48 +4264,6 @@ test "a validator checks a kept item after the read has, and its error is the re
 
 const wire = zerde.wire;
 
-const WireLevel = enum(u8) { low = 1, high = 7 };
-
-const WireRecord = struct {
-    key: zerde.ByteString,
-    kind: []const u8,
-    revision: u64,
-    meta: []const u8,
-    note: ?zerde.ByteString = null,
-    level: WireLevel,
-    ratio: f32,
-    flag: bool,
-    pub const serde = .{
-        .deny_unknown_fields = true,
-        .enum_repr = .integer,
-        .fields = .{
-            .key = .{ .max_len = 8 },
-            .kind = .{ .min_len = 1, .max_len = 16 },
-            .meta = .{ .max_len = 16 },
-            .note = .{ .optional = .absent, .max_len = 8 },
-        },
-    };
-};
-
-const WireEffect = union(enum) {
-    put: WireRecord,
-    delete: zerde.ByteString,
-    noop,
-};
-
-const WireMsg = struct {
-    id: [4]u8,
-    effects: []const WireEffect,
-    grid: []const []const u16,
-    pair: [2]u16,
-    first: ?WireEffect = null,
-    pub const serde = .{ .deny_unknown_fields = true, .fields = .{
-        .effects = .{ .max_len = 4 },
-        .grid = .{ .max_len = 3, .elem = .{ .max_len = 4 } },
-        .first = .{ .optional = .absent },
-    } };
-};
-
 /// The limits `WireMsg` needs for an arena bound: its bytes are bounded by field, strings by the config.
 const wire_read_cfg = .{ .max_string_len = 64, .max_items = 256 };
 
@@ -4308,17 +4281,6 @@ const Region = struct {
         return .{ .base = self.base(), .regions = &self.parts };
     }
 };
-
-fn sampleMsg() WireMsg {
-    const efs = [_]WireEffect{
-        .{ .put = .{ .key = .{ .bytes = "k1" }, .kind = "note", .revision = 9, .meta = "m", .note = .{ .bytes = "n" }, .level = .high, .ratio = 0.5, .flag = true } },
-        .{ .delete = .{ .bytes = "gone" } },
-        .noop,
-        .{ .put = .{ .key = .{ .bytes = "k2" }, .kind = "x", .revision = 1, .meta = "m", .note = null, .level = .low, .ratio = -1, .flag = false } },
-    };
-    const grid = [_][]const u16{ &.{ 1, 2 }, &.{}, &.{3} };
-    return .{ .id = .{ 1, 2, 3, 4 }, .effects = &efs, .grid = &grid, .pair = .{ 5, 6 }, .first = .noop };
-}
 
 test "a wire type has the layout of C, and describe says where every member is" {
     const W = wire.Wire(WireMsg);
@@ -4683,44 +4645,6 @@ test "a json.Raw read keeps the names of its objects in the scratch region, as m
 
 // ---- a typed value written in windows, resumably ---------------------------------------------------------------
 
-/// Every window of the resumable write of `value`, joined; each is checked to be no longer than the window and to
-/// make progress.
-fn writeInWindows(comptime Format: type, comptime T: type, value: T, comptime serde_cfg: anytype, comptime format_cfg: anytype, window_len: usize) ![]u8 {
-    var resumed = zerde.resumable.Writer(Format, T, serde_cfg, format_cfg).init();
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    const window = try allocator.alloc(u8, window_len);
-    defer allocator.free(window);
-    while (true) {
-        const filled = try resumed.fill(value, window);
-        try std.testing.expect(filled.len <= window_len);
-        try out.appendSlice(allocator, window[0..filled.len]);
-        if (filled.done) break;
-        try std.testing.expect(filled.len > 0);
-    }
-    // After the last window there is nothing more.
-    try std.testing.expectEqual(@as(usize, 0), (try resumed.fill(value, window)).len);
-    return out.toOwnedSlice(allocator);
-}
-
-/// The resumable write equals `serializeWith` for windows of every size from the smallest to a few hundred bytes, and one
-/// that holds all of it.
-fn expectWindows(comptime Format: type, comptime T: type, value: T, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
-    var whole: std.Io.Writer.Allocating = .init(allocator);
-    defer whole.deinit();
-    try zerde.serializeWith(Format, &whole.writer, value, serde_cfg, format_cfg);
-    const min = zerde.resumable.Writer(Format, T, serde_cfg, format_cfg).min_window;
-    var size: usize = min;
-    while (size < min + 300) : (size += 1) {
-        const got = try writeInWindows(Format, T, value, serde_cfg, format_cfg, size);
-        defer allocator.free(got);
-        try std.testing.expectEqualSlices(u8, whole.written(), got);
-    }
-    const all = try writeInWindows(Format, T, value, serde_cfg, format_cfg, whole.written().len + min);
-    defer allocator.free(all);
-    try std.testing.expectEqualSlices(u8, whole.written(), all);
-}
-
 test "a typed value written in windows is the bytes of the whole write, in JSON and CBOR, for any window" {
     const msg = sampleMsg();
     try expectWindows(zerde.json, WireMsg, msg, .{}, .{});
@@ -4754,62 +4678,6 @@ test "a typed value written in windows is the bytes of the whole write, in JSON 
     }
     // Integer keys, an enum as an integer, optional policies, a union of every payload kind.
     try expectWindows(zerde.cbor, WireMsg, .{ .id = .{ 9, 8, 7, 6 }, .effects = &.{}, .grid = &.{}, .pair = .{ 0, 65535 } }, .{}, .{ .deterministic = true });
-}
-
-const Resumed = struct {
-    text: []const u8,
-    blob: zerde.ByteString,
-    tail: ?[]const u8 = null,
-    raw: zerde.json.Raw,
-    numbers: []const i64,
-    pub const serde = .{ .fields = .{ .tail = .{ .optional = .absent } } };
-};
-const ResumedCbor = struct {
-    text: []const u8,
-    blob: zerde.ByteString,
-    raw: zerde.cbor.Raw,
-    nested: []const []const WireEffect,
-};
-
-test "a long string, byte string and Raw are written in pieces that never split an escape or a code point apart from the window" {
-    // 6,000 bytes of text with every kind of escape and multi-byte characters, in runs.
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(allocator);
-    const parts = [_][]const u8{ "plain text ", "quote \" and slash \\ ", "tab\t newline\n bell\x07 ", "caf\xc3\xa9 ", "\xe2\x82\xac euro ", "\xf0\x9f\x98\x80 face " };
-    var at: usize = 0;
-    while (text.items.len < 6000) : (at += 1) try text.appendSlice(allocator, parts[at % parts.len]);
-    var blob: [1001]u8 = undefined;
-    for (&blob, 0..) |*byte, index| byte.* = @intCast((index * 7 + 3) % 256);
-    const numbers = [_]i64{ 1, -2, 300, std.math.maxInt(i64), std.math.minInt(i64) };
-    const raw_json = "{ \"a\" : [1, 2, 3], \"b\": \"x\\ny\" }";
-    const value: Resumed = .{ .text = text.items, .blob = .{ .bytes = &blob }, .tail = "t\"", .raw = .{ .bytes = raw_json }, .numbers = &numbers };
-    // Text as bytes needs UTF-8 for JSON; base64 and base64url for the rest.
-    var utf8_blob: [10]u8 = "0123456789".*;
-    const as_text: Resumed = .{ .text = text.items, .blob = .{ .bytes = &utf8_blob }, .raw = .{ .bytes = raw_json }, .numbers = &numbers };
-    try expectWindows(zerde.json, Resumed, as_text, .{}, .{});
-    inline for (.{ zerde.json.BytesEncoding.base64, zerde.json.BytesEncoding.base64url }) |encoding| {
-        try expectWindows(zerde.json, Resumed, value, .{}, .{ .bytes = encoding });
-        // Blobs of every length mod 3, from empty.
-        inline for (.{ 0, 1, 2, 3, 4, 5 }) |length| {
-            var short = value;
-            short.blob = .{ .bytes = blob[0..length] };
-            try expectWindows(zerde.json, Resumed, short, .{}, .{ .bytes = encoding });
-        }
-    }
-    const cbor_value: ResumedCbor = .{
-        .text = text.items,
-        .blob = .{ .bytes = &blob },
-        .raw = .{ .bytes = &.{ 0xa2, 0x61, 'a', 0x83, 1, 2, 3, 0x61, 'b', 0x61, 'x' } },
-        .nested = &.{ &.{ .noop, .{ .delete = .{ .bytes = "gone" } } }, &.{}, &.{.noop} },
-    };
-    try expectWindows(zerde.cbor, ResumedCbor, cbor_value, .{}, .{});
-    try expectWindows(zerde.cbor, ResumedCbor, cbor_value, .{}, .{ .deterministic = true });
-    // Text of every length around the 1, 2 and 4 byte heads of CBOR, in a window that holds only a head and a little.
-    inline for (.{ 0, 23, 24, 255, 256, 3000 }) |length| {
-        var sized = cbor_value;
-        sized.text = text.items[0..length];
-        try expectWindows(zerde.cbor, ResumedCbor, sized, .{}, .{});
-    }
 }
 
 test "a resumable write refuses what the whole write refuses, before the byte it concerns, and needs a window of one token" {
@@ -7420,26 +7288,6 @@ test "every JSON writer writes a float alike, and a window of min_window holds t
 
 // ---- strict CBOR read in chunks, resumably ---------------------------------------------------------------------
 
-const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 256 };
-
-/// The value `input` reads as when it arrives in pieces cut at `cuts` (ascending offsets), from an arena.
-fn readInChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) !T {
-    var decoder = zerde.resumable.Decoder(T, serde_cfg, read_cfg).init(.{}, arena);
-    var start: usize = 0;
-    for (cuts) |cut| {
-        _ = try decoder.feed(input[start..cut]);
-        start = cut;
-    }
-    _ = try decoder.feed(input[start..]);
-    return decoder.finish();
-}
-
-/// The deterministic CBOR of `value`, owned by the caller.
-fn deterministicBytes(comptime T: type, comptime serde_cfg: anytype, value: T) ![]u8 {
-    var out = try writeCbor(value, serde_cfg, .{ .deterministic = true });
-    return out.toOwnedSlice();
-}
-
 /// What a resumable read gives of the encoding of `value` is what the whole-input strict read gives, which is `value`, for
 /// the input cut at every offset, at every pair of offsets (a head and a string cut in two places), and in pieces of
 /// every size from 1 to 17 bytes.
@@ -7511,98 +7359,6 @@ test "a resumable read sizes its key buffer and frames over the whole type, howe
     try expectChunked(D0, .{}, chunk_read, std.mem.zeroes(D0));
 }
 
-const ChunkInner = struct {
-    a: u8,
-    b: ?[]const u8 = null,
-    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .b = .{ .optional = .absent } } };
-};
-
-const ChunkKind = enum { alpha, beta, gamma_long_name };
-const ChunkLevel = enum(u8) { low = 1, high = 200 };
-
-const ChunkChoice = union(enum) {
-    bare,
-    num: u32,
-    text: []const u8,
-    inner: ChunkInner,
-    list: []const u16,
-    pub const serde = .{ .deny_unknown_fields = true };
-};
-
-const ChunkInts = union(enum) {
-    zero,
-    one: u8,
-    two: []const u8,
-    three: ChunkInner,
-    pub const serde = .{ .fields = .{ .zero = .{ .key = 0 }, .one = .{ .key = 1 }, .two = .{ .key = 2 }, .three = .{ .key = 300 } } };
-};
-
-const ChunkMeta = struct {
-    name: []const u8,
-    kind: ChunkKind,
-    level: ChunkLevel,
-    ratio: f64,
-    small: f32,
-    flag: bool,
-    count: i64,
-    digest: [8]u8,
-    blob: zerde.ByteString,
-    raw: zerde.cbor.Raw,
-    opt_raw: ?zerde.cbor.Raw = null,
-    maybe: ?ChunkInner = null,
-    labels: zerde.SortedMap(u32) = .{ .entries = &.{} },
-    choices: []const ChunkChoice,
-    ints: []const ChunkInts,
-    nested: []const []const ChunkInner,
-    fixed: [3]ChunkInner,
-    boxed: *const ChunkInner,
-    pub const serde = .{ .deny_unknown_fields = true, .enum_repr = .name, .fields = .{
-        .name = .{ .min_len = 1, .max_len = 40 },
-        .level = .{},
-        .raw = .{ .max_len = 60 },
-        .opt_raw = .{ .max_len = 60, .optional = .absent },
-        .maybe = .{ .optional = .absent },
-        .labels = .{ .max_len = 8 },
-        .choices = .{ .max_len = 8 },
-        .nested = .{ .max_len = 4, .elem = .{ .max_len = 4 } },
-        .count = .{ .min = -1000, .max = 1000 },
-    } };
-};
-
-const chunk_choices = [_]ChunkChoice{ .bare, .{ .num = 70000 }, .{ .text = "a longer text than a head holds, over twenty-four bytes" }, .{ .inner = .{ .a = 1, .b = "bee" } }, .{ .list = &.{ 1, 300, 70 } } };
-const chunk_ints = [_]ChunkInts{ .zero, .{ .one = 9 }, .{ .two = "ii" }, .{ .three = .{ .a = 3 } } };
-const chunk_row = [_]ChunkInner{ .{ .a = 1 }, .{ .a = 2, .b = "x" } };
-const chunk_nested = [_][]const ChunkInner{ &chunk_row, &.{}, &chunk_row };
-const chunk_entries = [_]zerde.SortedMap(u32).Entry{
-    .{ .key = "b", .value = 2 },
-    .{ .key = "cc", .value = 70000 },
-    .{ .key = "aaa", .value = 0 },
-};
-
-fn sampleChunkMeta() ChunkMeta {
-    return .{
-        .name = "chunked meta",
-        .kind = .gamma_long_name,
-        .level = .high,
-        .ratio = 0.1,
-        .small = 2.5,
-        .flag = true,
-        .count = -300,
-        .digest = .{ 1, 2, 3, 4, 5, 6, 7, 8 },
-        .blob = .{ .bytes = "a byte string of more than twenty-four bytes" },
-        // {"a": 1, "c": {"x": h'0102'}, "bb": [1, 2, 3]}
-        .raw = .{ .bytes = &.{ 0xa3, 0x61, 'a', 0x01, 0x61, 'c', 0xa1, 0x61, 'x', 0x42, 0x01, 0x02, 0x62, 'b', 'b', 0x83, 0x01, 0x02, 0x03 } },
-        .opt_raw = .{ .bytes = &.{ 0x82, 0xf9, 0x3e, 0x00, 0x20 } },
-        .maybe = .{ .a = 7, .b = "present" },
-        .labels = .{ .entries = &chunk_entries },
-        .choices = &chunk_choices,
-        .ints = &chunk_ints,
-        .nested = &chunk_nested,
-        .fixed = .{ .{ .a = 1 }, .{ .a = 2, .b = "two" }, .{ .a = 3 } },
-        .boxed = &.{ .a = 4, .b = "boxed" },
-    };
-}
-
 test "a resumable read of every kind of field gives the whole read's value, for every way the input is cut" {
     var value = sampleChunkMeta();
     try expectChunked(ChunkMeta, .{}, chunk_read, value);
@@ -7611,85 +7367,6 @@ test "a resumable read of every kind of field gives the whole read's value, for 
     value.maybe = null;
     value.labels = .{ .entries = &.{} };
     try expectChunked(ChunkMeta, .{}, chunk_read, value);
-}
-
-/// The result of a read, as a value or as its error, to compare the two reads.
-fn Outcome(comptime T: type) type {
-    return union(enum) { value: T, err: anyerror };
-}
-
-fn wholeOutcome(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8) Outcome(T) {
-    const value = zerde.cbor.parseSliceWith(T, arena, input, serde_cfg, read_cfg) catch |err| return .{ .err = err };
-    return .{ .value = value };
-}
-
-fn chunkedOutcome(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) Outcome(T) {
-    const value = readInChunks(T, serde_cfg, read_cfg, arena, input, cuts) catch |err| return .{ .err = err };
-    return .{ .value = value };
-}
-
-const MutationTally = struct { reads: usize = 0, refused: usize = 0, key_shape: usize = 0 };
-
-/// Every input that differs from `input` in one byte (set to each of `changes`) reads in pieces as it reads whole: the same
-/// value or the same error, for the input cut at a few offsets. The one difference allowed is the documented one: a key of a
-/// struct that is neither text nor an integer is refused as `UnknownField` where it is met (`typed_resume.zig`), where the
-/// whole read reads the key first and so may find it malformed; those are counted in `key_shape`.
-fn expectSameOnMutations(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, input: []const u8) !MutationTally {
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const mutable = try allocator.dupe(u8, input);
-    defer allocator.free(mutable);
-    var tally: MutationTally = .{};
-    const changes = [_]u8{ 0x00, 0x01, 0x18, 0x1f, 0x20, 0x61, 0x7f, 0x80, 0xa0, 0xc0, 0xf4, 0xf6, 0xf9, 0xff };
-    for (0..input.len) |at| {
-        for (changes) |change| {
-            if (change == input[at]) continue;
-            mutable[at] = change;
-            defer mutable[at] = input[at];
-            _ = arena_state.reset(.retain_capacity);
-            const whole = wholeOutcome(T, serde_cfg, read_cfg, arena, mutable);
-            if (whole == .err) tally.refused += 1;
-            // Cuts at a few offsets around the changed byte and at both ends.
-            for ([_]usize{ 0, 1, at, at + 1, mutable.len / 2, mutable.len }) |cut| {
-                if (cut > mutable.len) continue;
-                tally.reads += 1;
-                const got = chunkedOutcome(T, serde_cfg, read_cfg, arena, mutable, &.{cut});
-                switch (whole) {
-                    .value => |value| {
-                        if (got != .value) {
-                            std.debug.print("byte {d} to {x:0>2}, cut {d}: whole read a value, chunks gave {s}\n", .{ at, change, cut, @errorName(got.err) });
-                            return error.TestUnexpectedResult;
-                        }
-                        try std.testing.expectEqualDeep(value, got.value);
-                    },
-                    .err => |err| {
-                        if (got == .err and got.err == err) continue;
-                        if (got == .err and got.err == error.UnknownField) {
-                            tally.key_shape += 1;
-                            continue;
-                        }
-                        std.debug.print("byte {d} to {x:0>2}, cut {d}: whole gave {s}, chunks gave {s}\n{x}\n", .{ at, change, cut, @errorName(err), if (got == .err) @errorName(got.err) else "a value", mutable });
-                        return error.TestUnexpectedResult;
-                    },
-                }
-            }
-        }
-    }
-    return tally;
-}
-
-test "mutated inputs read in pieces as they read whole: the same value, or the same error" {
-    const msg = try deterministicBytes(WireMsg, .{}, sampleMsg());
-    defer allocator.free(msg);
-    const msg_tally = try expectSameOnMutations(WireMsg, .{}, chunk_read, msg);
-    try std.testing.expect(msg_tally.refused > msg.len);
-    try std.testing.expect(msg_tally.key_shape * 20 < msg_tally.reads);
-    const meta = try deterministicBytes(ChunkMeta, .{}, sampleChunkMeta());
-    defer allocator.free(meta);
-    const meta_tally = try expectSameOnMutations(ChunkMeta, .{}, chunk_read, meta);
-    try std.testing.expect(meta_tally.refused > meta.len);
-    try std.testing.expect(meta_tally.key_shape * 20 < meta_tally.reads);
 }
 
 /// A resumable decode into the wire layout, in a region of exactly `resumableRegionSizes`, gives `expected` when the input is cut
@@ -13550,44 +13227,6 @@ test "TOML and YAML refuse more than 128 open containers" {
     try std.testing.expect(diagnostic.location.offset != null);
 }
 
-test "a TOML dotted key of 200,000 parts parses and is freed" {
-    var input: std.ArrayList(u8) = .empty;
-    defer input.deinit(allocator);
-    for (0..200_000) |_| try input.appendSlice(allocator, "a.");
-    try input.appendSlice(allocator, "a = 1\nb = 2\n");
-    const doc = try zerde.parseSlice(zerde.toml, struct { b: u8 }, allocator, input.items);
-    try std.testing.expectEqual(@as(u8, 2), doc.b);
-}
-
-test "TOML and YAML tables of 80,000 keys find a repeated key and take under a second" {
-    const count = 80_000;
-    const order = try allocator.alloc(u32, count);
-    defer allocator.free(order);
-    var prng = std.Random.DefaultPrng.init(7);
-    for (0..3) |direction| {
-        for (order, 0..) |*slot, i| slot.* = @intCast(if (direction == 1) count - 1 - i else i);
-        if (direction == 2) prng.random().shuffle(u32, order);
-        inline for (.{ zerde.toml, zerde.yaml }) |Format| {
-            var input: std.Io.Writer.Allocating = .init(allocator);
-            defer input.deinit();
-            for (order) |key| try input.writer.print("k{d:0>6}{s}{d}\n", .{ key, if (Format == zerde.toml) " = " else ": ", key });
-            const started = std.Io.Clock.awake.now(std.testing.io);
-            const doc = try zerde.parseSlice(Format, struct { k000000: u32, k079999: u32 }, allocator, input.written());
-            const elapsed = started.durationTo(std.Io.Clock.awake.now(std.testing.io));
-            try std.testing.expectEqual(@as(u32, 0), doc.k000000);
-            try std.testing.expectEqual(@as(u32, count - 1), doc.k079999);
-            if (@import("builtin").mode == .fast) try std.testing.expect(elapsed.toMilliseconds() < 1000);
-            // A repeat of the first, a middle and the last key.
-            for ([_]u32{ order[0], order[count / 3], order[count - 1] }) |key| {
-                const end = input.written().len;
-                try input.writer.print("k{d:0>6}{s}0\n", .{ key, if (Format == zerde.toml) " = " else ": " });
-                try std.testing.expectError(error.DuplicateField, zerde.parseSlice(Format, struct {}, allocator, input.written()));
-                input.shrinkRetainingCapacity(end);
-            }
-        }
-    }
-}
-
 test "a table of TOML keys finds every repeated key across its index runs" {
     // Each size up to 70 spans another set of sorted runs; the keys go in out of order.
     var input: std.Io.Writer.Allocating = .init(allocator);
@@ -13622,19 +13261,6 @@ test "TOML and YAML documents are freed after a failed allocation" {
     const yaml = "\"a\\n\": \"b\\t\"\nc:\n  d: [[\"e\\n\"], [1]]\n  f:\n  - g: 'h''i'\n    j: {}\n  - - 1\nk0: 0\nk1: 1\nk2: 2\nk3: 3\nk4: 4\nk5: 5\nk6: 6\nk7: 7\nk8: 8\nk9: 9\nka: 1\nkb: 2\nkc: 3\nkd: 4\nke: 5\n";
     try std.testing.checkAllAllocationFailures(moving_allocator, DocumentEverywhere(zerde.toml).parse, .{@as([]const u8, toml)});
     try std.testing.checkAllAllocationFailures(moving_allocator, DocumentEverywhere(zerde.yaml).parse, .{@as([]const u8, yaml)});
-}
-
-/// What `value` reads back as from the text that `Format` writes for it.
-fn expectWritesBack(comptime Format: type, comptime T: type, value: T, comptime format_cfg: anytype) !void {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-    try zerde.serializeWith(Format, &out.writer, value, .{}, format_cfg);
-    const back = zerde.parseSlice(Format, T, allocator, out.written()) catch |err| {
-        std.debug.print("{s} for: {f}\n", .{ @errorName(err), std.zig.fmtString(out.written()) });
-        return err;
-    };
-    defer zerde.free(allocator, back);
-    try std.testing.expectEqualDeep(value, back);
 }
 
 test "YAML writes nested mappings and sequences in columns it reads back" {
@@ -13720,41 +13346,6 @@ test "a YAML string that reads as something else is written quoted" {
         try zerde.serialize(zerde.yaml, &out.writer, text);
         // `...abc` is plain text to every parser; the others only mean themselves quoted.
         if (!std.mem.eql(u8, text, "...abc")) try std.testing.expectEqual('"', out.written()[0]);
-    }
-}
-
-/// Pieces of text that a writer must quote or escape, or that a reader could take for something else.
-const hostile_fragments = [_][]const u8{
-    "",     " ",    "  ",  "\t", "\n", "\r",  "\"",   "'",   "''", "\\",   "- ",   "-",    "? ",     ": ",       ":",        " #",     "#",
-    "&",    "*",    "!",   "|",  ">",  "%",   "@",    "`",   "=",  "{",    "}",    "[",    "]",      ",",        "...",      "---",    "~",
-    "null", "true", "yes", "on", "1",  "0x1", ".inf", "1e5", "a",  "\x00", "\x1b", "\x7f", "\u{85}", "\u{2028}", "\u{feff}", "\u{e9}",
-};
-
-test "hostile strings round-trip as TOML and YAML values and keys" {
-    for (hostile_fragments) |first| {
-        for (hostile_fragments) |second| {
-            const text = try std.mem.concat(allocator, u8, &.{ first, second });
-            defer allocator.free(text);
-            const Doc = struct { v: []const u8, l: []const []const u8 };
-            const doc: Doc = .{ .v = text, .l = &.{ text, text } };
-            try expectWritesBack(zerde.toml, Doc, doc, .{});
-            try expectWritesBack(zerde.yaml, Doc, doc, .{});
-            try expectWritesBack(zerde.yaml, []const u8, text, .{});
-
-            inline for (.{ zerde.toml, zerde.yaml }) |Format| {
-                var out: std.Io.Writer.Allocating = .init(allocator);
-                defer out.deinit();
-                try Format.writeKey(&out.writer, text);
-                try out.writer.writeAll(if (Format == zerde.toml) " = 1\n" else ": 1\n");
-                var value = zerde.value.parseSlice(Format, allocator, out.written()) catch |err| {
-                    std.debug.print("{s} for key: {f}\n", .{ @errorName(err), std.zig.fmtString(out.written()) });
-                    return err;
-                };
-                defer value.deinit(allocator);
-                try std.testing.expectEqual(@as(usize, 1), value.object.len);
-                try std.testing.expectEqualStrings(text, value.object[0].key.bytes);
-            }
-        }
     }
 }
 
@@ -14158,37 +13749,6 @@ const Counting = struct {
     }
 };
 
-/// The seconds of processor time that `call` takes.
-fn secondsOf(call: anytype) !f64 {
-    const io = std.testing.io;
-    const start = std.Io.Timestamp.now(io, .cpu_process);
-    try call.run();
-    return @as(f64, @floatFromInt(start.durationTo(std.Io.Timestamp.now(io, .cpu_process)).nanoseconds)) / std.time.ns_per_s;
-}
-
-test "a short number that needs a long power costs little in every text format, at any float width" {
-    // `std.fmt.parseFloat` takes some 2.7 ms for one of these in ReleaseFast, so the 32,000 here would take more than a minute.
-    const count = 8000;
-    var list: std.ArrayList(u8) = .empty;
-    defer list.deinit(allocator);
-    for (0..count) |index| try list.appendSlice(allocator, if (index == 0) "1e-4900" else ",1e-4900");
-    const Call = struct {
-        items: []const u8,
-        fn run(self: @This()) !void {
-            inline for (.{
-                .{ zerde.json, "{\"x\":[", "]}" }, .{ zerde.toml, "x = [", "]\n" }, .{ zerde.yaml, "x: [", "]\n" }, .{ zerde.zon, ".{ .x = .{", "} }" },
-            }) |case| {
-                const input = try std.mem.concat(allocator, u8, &.{ case[1], self.items, case[2] });
-                defer allocator.free(input);
-                const value = try zerde.parseSlice(case[0], struct { x: []const f128 }, allocator, input);
-                defer zerde.free(allocator, value);
-                try std.testing.expectEqual(@as(f128, 1e-4900), value.x[count - 1]);
-            }
-        }
-    };
-    try std.testing.expect(try secondsOf(Call{ .items = list.items }) < 30);
-}
-
 test "ZON names that collide in Zig's own hash table cost what other names cost" {
     // Wyhash with seed 0 multiplies by zero for these, whatever the other bytes are.
     var seconds: [2]f64 = undefined;
@@ -14200,7 +13760,7 @@ test "ZON names that collide in Zig's own hash table cost what other names cost"
         try input.appendSlice(allocator, "} }");
         const Call = struct {
             input: []const u8,
-            fn run(self: @This()) !void {
+            pub fn run(self: @This()) !void {
                 _ = try zerde.parseSlice(zerde.zon, struct {}, allocator, self.input);
             }
         };
@@ -14489,7 +14049,7 @@ test "canonicalizeInto reads a key in chunks once, however many of them are empt
         scratch: []u8,
         input: []const u8,
         expected: []const u8,
-        fn run(self: @This()) !void {
+        pub fn run(self: @This()) !void {
             // An output of exactly the result's length has room for the joined keys.
             try std.testing.expectEqualSlices(u8, self.expected, try zerde.cbor.canonicalizeInto(self.dst[0..self.expected.len], self.scratch, self.input));
         }
