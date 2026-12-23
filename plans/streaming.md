@@ -5,15 +5,15 @@ questions, and the measurement or test that accepts it.
 
 ## (a) A resumable gather
 
-**Problem.** `gather.encode` (`src/gather.zig:35`) writes the whole skeleton of a frame into one caller region. A host
+**Problem.** `gather.encode` (`src/gather.zig`) writes the whole skeleton of a frame into one caller region. A host
 that streams large frames, with many byte strings left out of the skeleton, needs a region as large as the whole
-skeleton. For thousands of entries that is hundreds of kilobytes. `resumable.Writer.fill` (`src/resumable.zig:66`) writes
-in windows but does not support gather: `CborSerializer.emitBytesPart` and `emitRawPart` (`src/cbor.zig:336`, `:408`)
+skeleton. For thousands of entries that is hundreds of kilobytes. `resumable.Writer.fill` (`src/resumable.zig`) writes
+in windows but does not support gather: `CborSerializer.emitBytesPart` and `emitRawPart` (`src/cbor.zig`)
 always copy.
 
 **Proposed design.**
 
-- When a gather write is on (the serializer's `gather` state, `src/cbor.zig:270`), `emitBytesPart` and `emitRawPart`
+- When a gather write is on (the serializer's `gather` state, `src/cbor.zig`), `emitBytesPart` and `emitRawPart`
   record a `GatherRef` for an item of at least `min_len` bytes and leave its bytes out, as `emitBytes` and `emitRaw` do.
 - A full refs slice is `error.WindowFull`, so the caller drains the refs with the window.
 - `resumable.Writer.fill` returns the window's refs, each with a `skeleton_offset` relative to the window.
@@ -27,14 +27,14 @@ windows and their refs and compares the result with `serializeWith`, for every w
 ## (b) The per-token cost of the resumable writer
 
 **Problem.** A resumable write of a frame that fits in one window costs more than `serializeWith`, by a fixed amount per
-`fill` and per token. Every token reserves room first (`typed.ResumeState.reserve`, `src/typed.zig:298`). The state holds
-a level for every possible depth (`ResumeState.levels`, `src/typed.zig:282`), which `fill` initializes.
+`fill` and per token. Every token reserves room first (`typed.ResumeState.reserve`, `src/typed.zig`). The state holds
+a level for every possible depth (`ResumeState.levels`, `src/typed.zig`), which `fill` initializes.
 
 **Proposed design.** Measure the fixed cost of one `fill` on a frame that fits one window before choosing. Candidates:
 
 - a speculative write of the whole item with a rollback when the window is short; this is exact for CBOR, while the JSON
   serializer stack needs a snapshot;
-- `ResumeState.levels` sized from the type's depth, as the reader's `frameCount` does (`src/resumable.zig:187`);
+- `ResumeState.levels` sized from the type's depth, as the reader's `frameCount` does (`src/resumable.zig`);
 - room reserved once for a subtree whose size is bounded at compile time.
 
 **Open questions.** Which candidate the measurement favours. Whether a caller should use the whole write instead when the
@@ -45,8 +45,8 @@ ReleaseSafe.
 
 ## (c) A resumable canonicalizer (open)
 
-**Problem.** `cbor.canonicalizeInto` (`src/cbor.zig:1749`) has no resumable form. It sorts each map before it writes the
-first member (`CanonicalWriter`, `src/cbor.zig:1756`), so a window cannot be written until the map's entries are indexed.
+**Problem.** `cbor.canonicalizeInto` (`src/cbor.zig`) has no resumable form. It sorts each map before it writes the
+first member (`CanonicalWriter`, `src/cbor.zig`), so a window cannot be written until the map's entries are indexed.
 
 **Proposed design.** None yet. A bounded design would index the entries of the open maps in caller scratch and write the
 sorted entries one window at a time. It needs an upper bound on the entries of one map.
@@ -57,7 +57,7 @@ sorted entries one window at a time. It needs an upper bound on the entries of o
 
 ## (d) Resumable lenient-CBOR and JSON readers (open)
 
-**Problem.** `resumable.Decoder` and `wire.Resumable` read strict CBOR only (`src/resumable.zig:191-197`). A server that
+**Problem.** `resumable.Decoder` and `wire.Resumable` read strict CBOR only (`src/resumable.zig`). A server that
 streams a public body, which arrives as lenient CBOR or JSON, has no resumable read.
 
 **Proposed design.** Chunked readers for lenient CBOR and JSON that implement the same deserializer protocol as
@@ -70,19 +70,17 @@ now borrows from the input, which is gone by then.
 **Acceptance.** For every cut and pair of cuts of the corpus inputs, the read gives the value or the error of the whole
 read.
 
-## (e) Decoder state that can move between calls (open)
+## (e) A wire decoder that can move between calls (open)
 
-**Problem.** The state of the copy-mode decoder points into itself. `wire.ResumableIn.init` stores `&self.regions` and
-`&self.arena` (`src/wire.zig:885-892`), and the typed walk's `ReadLevel` holds pointers into the region. A host that keeps
-many uploads in flight cannot copy a decoder's state out and back.
+**Problem.** `resumable.Decoder` can move between two chunks, and `wire.Resumable` cannot: its `init` sets it up in place, because it points into
+itself. A host that keeps many uploads in flight cannot copy its state out and back.
 
-**Proposed design.** Three options:
+**Proposed design.** Two options:
 
-1. a snapshot and restore at the same address;
-2. `feed(allocator, bytes)`, with no self-reference in `wire.ResumableIn`;
-3. offsets from the region base in place of the pointers in `ReadLevel`.
+1. `feed` takes the region, so that the state holds no pointer to its own arena;
+2. a snapshot and restore at the same address.
 
-**Open questions.** Which option keeps the read allocation-free. What offsets cost on every access.
+**Open questions.** Whether anything else in the state points into it. What the first option costs on every access.
 
 **Acceptance.** A test moves the state (a `@memcpy` to another address) between every pair of chunks and gets the value
 of the whole read.
@@ -102,7 +100,7 @@ key or a prefix-and-hash summary of it.
 
 ## (g) A differential property test of the canonical paths
 
-**Problem.** Three paths produce canonical CBOR: `canonicalItem` (`src/cbor.zig:1264`), `CanonicalWriter` (`:1756`) and
+**Problem.** Three paths produce canonical CBOR: `canonicalItem` (`src/cbor.zig`), `CanonicalWriter` and
 the value writer's sort on close. Several checks refuse non-canonical input: the strict read, `verifyStrict` and the
 deterministic write's check of a `Raw`. Each has its own tests, but no test checks that they agree.
 

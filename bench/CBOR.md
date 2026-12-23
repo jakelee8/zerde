@@ -147,7 +147,7 @@ Notes:
 
 ## 2026-11-25 - e07eb8c
 
-Changes since previous run: default-path fixes from `plans/api.md` (item i). The writer emits field names and enum names as bytes built at compile time, with no UTF-8 check on each write. The reader decides strict mode and the `max_items` count at compile time when the config does not name them. `Header` is a `packed struct`, so the head read no longer stalls on copying its byte fields.
+Changes since previous run: default-path fixes. The writer emits field names and enum names as bytes built at compile time, with no UTF-8 check on each write. The reader decides strict mode and the `max_items` count at compile time when the config does not name them. `Header` is a `packed struct`, so the head read no longer stalls on copying its byte fields.
 
 Base is `03beb0e`, as in the `52757c8` entry; tip is `e07eb8c`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, AVX-512, shared), Zig `0.17.1`. Command: `zig build bench-cbor -Doptimize=ReleaseFast` under one `flock`, three runs each, alternating base and tip. Load average was 2 to 9. The zbor rows are the control.
 
@@ -209,7 +209,6 @@ The repeated-key change (`5870942`) adds a key record to an untyped read and to 
 Notes:
 
 - Every zerde row is slower in every pair: parse 1.19 to 1.29, write 1.33 to 2.11, roundtrip 1.30 to 1.46; zbor stayed within 0.94 to 1.09. The write regression is the largest default-path cost of the branch. A comptime gather parameter (which removes the one optional branch of `emitBytes` and `emitRaw`) did not move the write rows (small: 1,643 to 1,675 ns against 1,686 to 1,707 ns), so it was not committed. These runs do not show which write change causes the cost.
-- `plans/api.md` lists this under "Default-path cost".
 
 ## 2026-11-23 - 4881395
 

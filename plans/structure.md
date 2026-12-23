@@ -5,40 +5,28 @@ evidence, a proposed design, the open questions, and the test that accepts it.
 
 ## (a) Split `tests/typed_tests.zig`
 
-**Problem.** `tests/typed_tests.zig` is one file of about 8,700 lines and about 270 tests, in sections by feature. A
+**Problem.** `tests/typed_tests.zig` is one file of about 14,100 lines and about 480 tests, in sections by feature. Only
+the slowest tests are in files of their own (`tests/slow_*.zig`). A
 change to one feature recompiles all of it, and two branches that add tests to it conflict.
 
 **Proposed design.**
 
 - First freeze copies of `docs/formats.md` and `tests/typed_tests.zig` under `bench/corpus/`, and point the `corpus_prose` and
-  `corpus_code` benchmark inputs at them (`build.zig:450-452`). The inputs of `bench-bulk` and `bench-wire` then stop
+  `corpus_code` benchmark inputs at them. The inputs of `bench-bulk` and `bench-wire` then stop
   changing with every edit.
-- Split the file into one file per feature. The files share helpers (`expectJsonError`, `writeCbor`, `Region`,
-  `readInChunks`, …) through `tests/support.zig`, and one loop in `build.zig` registers them.
-- Record in `tests/mutants.py` which test file kills each mutant, so a run can build only that file.
+- Split the file into one file per feature. The files share helpers through `tests/support.zig`, and one loop in `build.zig` registers them.
+- The hints in `tests/mutant_kills.json` name the file of each killing test, so the split rewrites them (or a full mutant run does).
 
-**Open questions.** Whether the mutant runner should build per file or keep running `zig build test` whole.
+**Open questions.** Whether the shorter compile is worth the move. `tests/typed_tests.zig` compiles in about 12 s in Debug.
 
 **Acceptance.** `zig build test` runs the same number of tests before and after. `python3 tests/mutants.py` kills every
 mutant it killed before.
 
-## (b) Generate the corpus test modules from one table
-
-**Problem.** `build.zig` builds eight corpus test modules by hand, one per format. Each copy opens its directory with the
-panic text "failed to open JSON corpus directory" (`build.zig:75`), whatever the format.
-
-**Proposed design.** One table of `{ format, directory, extension }` and one loop that builds the modules. The panic
-names the directory it failed on.
-
-**Open questions.** None.
-
-**Acceptance.** The same corpus tests run. The panic for a missing directory names it.
-
 ## (c) A shared fuzz layer
 
 **Problem.** `tests/fuzz_tests.zig` seeds each format's parser from its invalid corpus, and `tests/property_tests.zig`
-round-trips typed values. No coverage-guided entry point (`std.testing.fuzz`) exists for every reader, and the oracles
-that each test checks differ by format.
+round-trips typed values. Every format has an entry point for `std.testing.fuzz`, but what each harness checks differs
+by format.
 
 **Proposed design.** `tests/fuzz_support.zig` with `fuzzReader(T, Format, cfgs, seeds)`:
 
@@ -66,13 +54,14 @@ patterns are still in the source.
 
 **Proposed design.** A scheduled full `python3 tests/mutants.py` run on a clean checkout, which fails on a survivor.
 
-**Open questions.** The time budget of the scheduled mutant run. Each mutant is a full test build.
+**Open questions.** The time budget of the scheduled mutant run. A mutant with a hint builds and runs one test, and the others at least `tests/typed_tests.zig`. The script
+exits with 0 when a mutant survives, so the job has to read its lines or the script needs another exit status.
 
 **Acceptance.** The jobs run green on the tip. A deliberately surviving mutant fails the scheduled run.
 
 ## (f) Where the tests live
 
-**Problem.** The `test` block of `src/root.zig` (`src/root.zig:674`) imports a list of modules for their tests, while most
+**Problem.** The `test` block of `src/root.zig` imports a list of modules for their tests, while most
 tests live in `tests/`. A new module's own tests run only if the module is added to that list.
 
 **Proposed design.** Either state in `CONTRIBUTING.md` that tests live in `tests/` and keep the list for module-local

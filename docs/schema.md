@@ -118,7 +118,12 @@ A number goes to a variant by its token, never by its value: in JSON a fraction 
 
 A value that no variant takes is `error.UnexpectedType`, and with diagnostics `expected` is the kinds the union takes (plus `integer` when it has a float variant) and `found` is the kind of the value, also when the dispatched payload refuses it (an integer variant given `2.5`). A tagged union reports the kinds of its payload instead. The path has no segment for the variant. A CBOR tag is not a kind: `error.UnexpectedTag`, and tag 55799 is read through as for any typed value. The payload is read by the rules of its type, so strict CBOR, repeated keys, `SortedMap` order, bounds and limits hold inside it.
 
-An untagged union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it. `plans/untagged-unions.md` has the design and its reasons.
+An untagged union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it.
+
+Two choices differ from what a reader may expect:
+
+- The token decides, and not the value, because a value would not survive a round trip. A float variant that holds `3.0` would read back as the integer variant if a whole number counted as an integer.
+- The variants are not tried in order, as serde does, because the resumable read cannot go back over chunks that it has taken. So two variants that take one kind are a compile error, and a variant that refuses its value is an error and not a try of the next one.
 
 ## Packed structs
 
