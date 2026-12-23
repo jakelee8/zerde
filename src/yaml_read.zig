@@ -503,7 +503,7 @@ fn findControl(bytes: []const u8, from: usize) usize {
 const Context = enum { block, flow };
 
 /// Refuses a node that starts with an indicator of YAML that this reader does not take. A plain scalar starts with none of
-/// them, apart from `-`, `?` and `:` that `endsIndicator` does not end.
+/// them, apart from a `-`, `?` or `:` for which `endsIndicator` is false.
 fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYamlFeature, UnexpectedToken }!void {
     switch (text[0]) {
         '&', '*', '!', '|', '>', '%', '@', '`' => return error.UnsupportedYamlFeature,
