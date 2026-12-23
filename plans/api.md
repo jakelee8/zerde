@@ -97,12 +97,16 @@ parse keep borrowed keys.
 ## (g) Skipping a JSON value costs more than reading it
 
 **Problem.** A read of the large benchmark document into `struct {}`, which skips every value through `JsonDeserializer.skipValue`, took 149.3 to 150.7 ms,
-and the full typed read took 116.5 to 116.6 ms (Zen 5, ReleaseFast, 25 November 2026). The cause is not known, and nobody has measured it since.
+and the full typed read took 116.5 to 116.6 ms (Zen 5, ReleaseFast, 25 November 2026). The probe is not in the
+repository. The cause is not known, and nobody has measured it since.
 
 **Proposed design.** Profile the skip, then make it no slower than a typed read of the same value.
 
-**Rejected: a first pass that indexes the document, as simdjson does.** The scan of every string is about 5.5% of the parse on that document, so there is
-little to win. An index takes up to 4 bytes for each input byte, which would add a term to the region sizes of `wire`.
+**Not chosen: a first pass that finds the strings and the structure, as simdjson does.** Nobody has built or measured one. Three measures of the same probe
+say what it could remove from the parse, and none is a ceiling: 5.5% for the scan of every string on its own, some 9 of 116 ms for the width of the scan, and 20%
+for all string and key functions, which also copy and compare. An index of the whole document takes up to 4 bytes for each input byte, which would
+add a term to the region sizes of `wire`. An index of a window of the input has a fixed size, but the resumable reader must then handle positions that
+cross a window.
 
 **Open questions.** Whether a skip can leave out a check that the typed read makes. A skipped value is checked in full today.
 

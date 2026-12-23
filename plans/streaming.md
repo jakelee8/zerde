@@ -72,12 +72,12 @@ read.
 
 ## (e) A wire decoder that can move between calls (open)
 
-**Problem.** `resumable.Decoder` can move between two chunks, and `wire.Resumable` cannot: its `init` sets it up in place, because it points into
-itself. A host that keeps many uploads in flight cannot copy its state out and back.
+**Problem.** `resumable.Decoder` can move between two chunks, and `wire.Resumable` cannot: `ResumableIn.init` (`src/wire.zig`) sets it up in place,
+because it stores `&self.regions` and `&self.arena`. A host that keeps many uploads in flight cannot copy its state out and back.
 
 **Proposed design.** Two options:
 
-1. `feed` takes the region, so that the state holds no pointer to its own arena;
+1. each call makes the list of regions and the arena anew from the caller's region and an offset, so that the state holds neither pointer;
 2. a snapshot and restore at the same address.
 
 **Open questions.** Whether anything else in the state points into it. What the first option costs on every access.

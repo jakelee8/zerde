@@ -18,7 +18,9 @@ A verdict needs only exit statuses:
 
 - A step kills a mutant when it fails twice in a row, so that a failure from outside, such as a loaded host, does not count.
 - A control runs before a worker's first mutant, after every CONTROL_EVERY and after its last: the source without a mutant must pass the whole
-  test step from an empty cache. A control that fails voids the verdicts since the one before, and the run ends with exit status 1.
+  test step from an empty cache. A control that fails voids the verdicts since the one before.
+
+The exit status is 0 only when every mutant asked for was killed. The last lines name the others.
 
 The steps are the hint, then `test-typed_tests`, then `test`. A hint (tests/mutant_kills.json) names the part and the test that killed the mutant
 in an earlier run. It saves time only: a hint that is wrong passes, and the next step decides. A run writes the hints that it found.
@@ -1456,7 +1458,7 @@ class Run:
         self.indexes = iter(indexes)
         self.hints = json.load(open(HINTS)) if os.path.exists(HINTS) else {}
         self.found = {}
-        self.confirmed = 0
+        self.killed = set()
         self.failure = None
         listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
         self.files = [f for f in listed.stdout.split("\0") if os.path.isfile(f)]
@@ -1496,9 +1498,6 @@ class Worker(threading.Thread):
             pass
         except Exception as err:
             self.shared.stop(f"{type(err).__name__}: {err}")
-        if self.verdicts:
-            with self.shared.lock:
-                print("no verdict:", *(index for index, _, _ in self.verdicts), flush=True)
 
     def work(self):
         self.copy_checkout()
@@ -1559,30 +1558,32 @@ class Worker(threading.Thread):
             self.limit = 3 * (time.monotonic() - started)
         shutil.rmtree(old, ignore_errors=True)
         with self.shared.lock:
-            for index, line, hint in self.verdicts:
+            for index, line, killed, hint in self.verdicts:
                 print(line, flush=True)
+                if killed:
+                    self.shared.killed.add(index)
                 if hint:
                     self.shared.found[hint_key(MUTANTS[index])] = hint
-            self.shared.confirmed += len(self.verdicts)
         self.verdicts = []
 
     def judge(self, index):
-        """The index, the line to print and the hint of one mutant."""
+        """The index of a mutant, the line to print, whether it was killed, and its hint."""
         name, old, new = MUTANTS[index]
         path = os.path.join(self.dir, "src", name)
         with open(path) as file:
             text = file.read()
         if old not in text:
-            return index, f"{index} {name}: PATTERN NOT FOUND", None
+            return index, f"{index} {name}: PATTERN NOT FOUND", False, None
         with open(path, "w") as file:
             file.write(text.replace(old, new, 1))
-        verdict, hint = self.verdict(self.shared.hints.get(hint_key(MUTANTS[index])))
+        killer, hint = self.killer(self.shared.hints.get(hint_key(MUTANTS[index])))
         with open(path, "w") as file:
             file.write(text)
-        return index, f"{index} {name}: {verdict} | {old[:56]!r}", hint
+        verdict = "SURVIVED" if killer is None else f"KILLED by {killer}" + (f" {hint[1] or hint[0]!r}" if hint else "")
+        return index, f"{index} {name}: {verdict} | {old[:56]!r}", killer is not None, hint
 
-    def verdict(self, hint):
-        """The verdict on the source as it is now, and the hint that a kill gives. `hint` is that of an earlier run."""
+    def killer(self, hint):
+        """The step that kills the source as it is now, None when it survives, and the hint for the next run. `hint` is that of an earlier run."""
         steps = [("test-typed_tests", None), ("test", None)]
         if hint and hint[0] in self.steps:
             steps.insert(0, hint)
@@ -1592,9 +1593,8 @@ class Worker(threading.Thread):
                 continue
             status, output = self.zig(*args)
             if status != 0:
-                found = hint_of(output, self.steps)
-                return f"KILLED by {step}" + (f" {found[1] or found[0]!r}" if found else ""), found
-        return "SURVIVED", None
+                return step, hint_of(output, self.steps)
+        return None, None
 
 
 def check():
@@ -1624,6 +1624,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
+    if options.jobs < 1:
+        parser.error("--jobs must be at least 1")
     if options.check:
         return check()
     indexes = options.indexes or range(len(MUTANTS))
@@ -1643,9 +1645,12 @@ def main():
     shutil.rmtree(WORK, ignore_errors=True)
     if run.failure:
         print(run.failure)
-    print(f"{run.confirmed} of {len(indexes)} mutants have a verdict")
+    others = sorted(set(indexes) - run.killed)
+    print(f"{len(run.killed)} of {len(set(indexes))} mutants were killed")
+    if others:
+        print("not killed, see their lines (no line is no verdict):", *others)
     write_hints(run)
-    return 1 if run.failure else 0
+    return 1 if others else 0
 
 
 if __name__ == "__main__":
