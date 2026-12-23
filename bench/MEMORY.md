@@ -28,6 +28,20 @@ For each format it records:
 The large scenario sizes differ by format because each writer emits its own
 canonical representation.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: TOML and YAML reads build a document tree of one design (`src/document.zig`), and YAML sequence items are written with the padding that lines them up. Base is `faf2ac7`; tip is `3e20163`. Command: `taskset -c 21 zerde-bench memory` on a `zig build install -Doptimize=ReleaseFast` binary, one run each. Environment: `Linux x86_64` (WSL2), Zig `0.17.1`.
+
+The owned reads and the writes of every other format allocate what they did before. The `parse aliased` rows do not compare with those of earlier entries: the harness now reads into an arena, as an aliased read requires, which resizes a block in place less often than the page allocator, and it does not call `zerde.free` on the borrowed value.
+
+| Row | Base: allocations, allocated, peak | Tip: allocations, allocated, peak |
+| --- | --- | --- |
+| TOML small parse | 247, 26,760 B, 20,452 B | 206, 21,432 B, 21,172 B |
+| TOML medium parse | 32,381, 4,071,852 B, 4,065,544 B | 32,340, 4,139,276 B, 4,139,016 B |
+| TOML large parse | 3,153,913, 452,634,276 B, 452,627,968 B | 3,153,872, 459,833,348 B, 459,833,088 B |
+| YAML small parse | 156, 27,551 B, 25,536 B | 156, 28,591 B, 26,576 B |
+| YAML medium parse | 36,085, 8,246,954 B, 7,798,336 B | 36,085, 8,504,826 B, 8,056,208 B |
+
 ## 2026-11-25 - 52757c8
 
 The whole branch against its base, on the default path (no new option set). Base is `03beb0e` (`origin/zig-0.17`); tip is `52757c8`. Command: `zig build bench-memory -Doptimize=ReleaseFast`, three runs each, alternating. Environment: `Linux x86_64` (WSL2), Zig `0.17.1`. The counts are the same in all three runs of a tree.

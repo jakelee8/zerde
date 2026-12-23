@@ -369,7 +369,7 @@ test "an integer token that the integer variant's type cannot hold goes to the f
     try expectJsonRead(U32OrFloat, .{}, "4294967295", .{ .integer = 4294967295 });
     try expectJsonRead(U32OrFloat, .{}, "4294967296", .{ .float = 4294967296.0 });
     try expectCborRead(U8OrFloat, .{}, &.{ 0x19, 0x01, 0x2c }, .{ .float = 300.0 });
-    try expectCborRead(U8OrFloat, strict, &.{ 0x20 }, .{ .float = -1.0 });
+    try expectCborRead(U8OrFloat, strict, &.{0x20}, .{ .float = -1.0 });
     try expectCborRead(U8OrFloat, strict, &.{ 0x18, 0xff }, .{ .integer = 255 });
     try expectCborRead(Num2, .{}, &.{ 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = 18446744073709551615.0 });
     try expectCborRead(Num2, strict, &.{ 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .{ .float = -18446744073709551616.0 });
@@ -848,9 +848,8 @@ test "a recursive untagged union reads to the depth the config allows, and no fu
     defer zerde.free(allocator, whole);
     try std.testing.expectEqualDeep(deepest, whole);
 
-    const too_deep = try nest(arena, 129, .none);
-    const too_deep_input = try deterministicBytes(Json, too_deep);
-    defer allocator.free(too_deep_input);
+    // A write refuses the 129th array, so the input is the deepest one inside one more.
+    const too_deep_input = try std.mem.concat(arena, u8, &.{ "\x81", input });
     try std.testing.expectError(error.CborNestingTooDeep, readInChunks(Json, arena, too_deep_input, &.{5}));
     try std.testing.expectError(error.CborNestingTooDeep, readCbor(Json, chunk_read, too_deep_input));
     // JSON reads the same nesting, and refuses one more.

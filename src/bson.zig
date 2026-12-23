@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -17,8 +18,13 @@ pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
+    /// Skips the UTF-8 check of text and keys, for input that has been checked already.
+    trusted_text: bool = false,
 };
-pub const WriteConfig = struct {};
+pub const WriteConfig = struct {
+    /// Skips the UTF-8 check of the text a write is given, for text that is known to be valid.
+    trusted_text: bool = false,
+};
 pub const ParseError = anyerror;
 
 const ContainerKind = enum {
@@ -26,7 +32,7 @@ const ContainerKind = enum {
     array,
 };
 
-const ElementSlot = union(enum) {
+pub const ElementSlot = union(enum) {
     root,
     field: []const u8,
     array_index: usize,
@@ -50,7 +56,9 @@ fn keyOrder(a: []const u8, b: []const u8) std.math.Order {
     return std.mem.order(u8, a, b);
 }
 
-const BsonType = enum(u8) {
+/// The element types a typed read maps. A value without a name is the type byte of another element: a read that needs its value
+/// refuses it (`mismatch`), and one that skips the member takes any type the specification defines (`skipElement`).
+pub const BsonType = enum(u8) {
     double = 0x01,
     string = 0x02,
     document = 0x03,
@@ -60,18 +68,22 @@ const BsonType = enum(u8) {
     null = 0x0A,
     int32 = 0x10,
     int64 = 0x12,
+    _,
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BsonSerializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return BsonSerializer(@TypeOf(cfg)).init(writer, cfg);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     return BsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     return BsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
 
@@ -117,7 +129,8 @@ pub fn BsonSerializer(comptime Config: type) type {
             var payload: [8]u8 = undefined;
             appendLittleEndian(&payload, @as(u64, @bitCast(@as(f64, switch (@typeInfo(@TypeOf(value))) {
                 .comptime_float => value,
-                .float => @as(f64, @floatCast(value)),
+                // A wider float would lose digits, or become infinity.
+                .float => |info| if (info.bits > 64) return error.UnsupportedType else @as(f64, @floatCast(value)),
                 else => return error.UnsupportedType,
             }))));
             try self.appendScalar(.double, &payload);
@@ -127,7 +140,7 @@ pub fn BsonSerializer(comptime Config: type) type {
             if (self.stack_len == 0) return error.BsonRootMustBeDocument;
             const slot = self.takePendingSlot() orelse return error.InvalidBsonState;
             try appendElementHeader(&self.buffer, .string, slot);
-            try appendBsonString(&self.buffer, value);
+            try appendText(&self.buffer, value, effectiveTrustedText(self.cfg));
         }
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
@@ -175,8 +188,10 @@ pub fn BsonSerializer(comptime Config: type) type {
         }
 
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
             _ = FieldType;
+            // A key is a C string, so the NUL would end it early.
+            if (comptime std.mem.indexOfScalar(u8, name, 0) != null) @compileError("a BSON key cannot hold a NUL byte: " ++ @typeName(Parent));
+            comptime meta.requireUtf8Name(Parent, name);
             self.pending_slot = .{ .field = name };
             return true;
         }
@@ -238,7 +253,7 @@ pub fn BsonSerializer(comptime Config: type) type {
 
         fn finishFrame(self: *Self, frame: Frame) !void {
             try self.buffer.append(allocator, 0x00);
-            writeInt32Prefix(self.buffer.items[frame.start .. frame.start + 4], self.buffer.items.len - frame.start);
+            try writeInt32Prefix(self.buffer.items[frame.start .. frame.start + 4], self.buffer.items.len - frame.start);
 
             if (frame.is_root) {
                 try self.writer.writeAll(self.buffer.items);
@@ -281,6 +296,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         index: usize = 0,
         owns_input: bool,
         can_borrow_strings: bool,
+        /// The type of the element whose value comes next, not yet checked: a skipped value may be of any type.
         pending_type: ?BsonType = null,
         stack: [128]ReaderFrame = undefined,
         stack_len: usize = 0,
@@ -340,17 +356,16 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .binary => .bytes,
                 .document => .object,
                 .array => .array,
+                _ => error.UnsupportedBsonType,
             };
         }
 
         pub fn readNull(self: *Self) !void {
-            const tag = self.takePendingType() orelse return error.UnexpectedType;
-            if (tag != .null) return error.UnexpectedType;
+            try self.expectType(.null);
         }
 
         pub fn readBool(self: *Self) !bool {
-            const tag = self.takePendingType() orelse return error.UnexpectedType;
-            if (tag != .bool) return error.UnexpectedType;
+            try self.expectType(.bool);
             return switch (try self.readByte()) {
                 0x00 => false,
                 0x01 => true,
@@ -364,14 +379,13 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .int32 => .{ .integer = try self.readInt32() },
                 .int64 => .{ .integer = try self.readInt64() },
                 .double => .{ .float = try self.readF64() },
-                else => error.UnexpectedType,
+                else => mismatch(tag),
             };
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
-            const tag = self.takePendingType() orelse return error.UnexpectedType;
-            if (tag != .string) return error.UnexpectedType;
+            try self.expectType(.string);
             return .{
                 .bytes = try self.readStringBytes(),
                 .allocated = false,
@@ -380,20 +394,16 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         pub fn readBytes(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
-            const tag = self.takePendingType() orelse return error.UnexpectedType;
-            return switch (tag) {
-                .binary => .{
-                    .bytes = try self.readBinaryBytes(),
-                    .allocated = false,
-                },
-                else => error.UnexpectedType,
+            try self.expectType(.binary);
+            return .{
+                .bytes = try self.readBinaryBytes(),
+                .allocated = false,
             };
         }
 
         pub fn beginArray(self: *Self) !void {
-            if (self.pending_type) |tag| {
-                if (tag != .array) return error.UnexpectedType;
-                self.pending_type = null;
+            if (self.takePendingType()) |tag| {
+                if (tag != .array) return mismatch(tag);
             } else if (self.stack_len == 0) {
                 return error.BsonRootMustBeDocument;
             } else {
@@ -422,16 +432,15 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 return false;
             }
 
-            const tag = try self.readTag();
+            const tag: BsonType = @fromBackingInt(try self.readByte());
             _ = try self.readCString();
             self.pending_type = tag;
             return true;
         }
 
         pub fn beginObject(self: *Self) !void {
-            if (self.pending_type) |tag| {
-                if (tag != .document) return error.UnexpectedType;
-                self.pending_type = null;
+            if (self.takePendingType()) |tag| {
+                if (tag != .document) return mismatch(tag);
             }
 
             try self.push(.{
@@ -452,14 +461,19 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
             _ = allocator;
             if (!try self.startKey()) return null;
-            return .{ .bytes = try self.readKey(), .allocated = false };
+            const key = try self.readKey();
+            try self.checkText(key);
+            return .{ .bytes = key, .allocated = false };
         }
 
         /// The next key of a struct's document, matched to one of `T`'s fields; one that names no field is `.unknown`.
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !typed.ObjectFieldLookup {
             if (!try self.startKey()) return .end;
             const key = try self.readKey();
+            // A key that names a field is UTF-8, as the name is.
+            typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
+            try self.checkText(key);
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
             if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
                 try self.repeats.add(self.allocator, key);
@@ -469,7 +483,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         /// Reads the type byte and the key of the next element, and keeps the type for its value.
         fn readKey(self: *Self) ![]const u8 {
-            const tag = try self.readTag();
+            const tag: BsonType = @fromBackingInt(try self.readByte());
             const key = try self.readCString();
             self.pending_type = tag;
             return key;
@@ -491,8 +505,9 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         pub fn skipValue(self: *Self, allocator: Allocator) !void {
             _ = allocator;
-            const tag = self.takePendingType() orelse return error.InvalidBsonState;
-            try self.skipElement(@intFromEnum(tag), self.stack_len);
+            const tag = self.pending_type orelse return error.InvalidBsonState;
+            self.pending_type = null;
+            try self.skipElement(@backingInt(tag), self.stack_len);
         }
 
         fn takePendingType(self: *Self) ?BsonType {
@@ -501,28 +516,23 @@ pub fn BsonDeserializer(comptime Config: type) type {
             return tag;
         }
 
+        fn expectType(self: *Self, comptime expected: BsonType) !void {
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            if (tag != expected) return mismatch(tag);
+        }
+
+        /// The error of a type that a read did not expect.
+        fn mismatch(tag: BsonType) error{ UnexpectedType, UnsupportedBsonType } {
+            return if (std.enums.tagName(BsonType, tag) == null) error.UnsupportedBsonType else error.UnexpectedType;
+        }
+
         fn readDocumentEnd(self: *Self) !usize {
             const start = self.index;
             const len = try self.readInt32();
             if (len < 5) return error.InvalidDocumentLength;
-            const end = start + @as(usize, @intCast(len));
-            if (end > self.input.len) return error.UnexpectedEndOfInput;
-            return end;
-        }
-
-        fn readTag(self: *Self) !BsonType {
-            return switch (try self.readByte()) {
-                @intFromEnum(BsonType.double) => .double,
-                @intFromEnum(BsonType.string) => .string,
-                @intFromEnum(BsonType.document) => .document,
-                @intFromEnum(BsonType.array) => .array,
-                @intFromEnum(BsonType.binary) => .binary,
-                @intFromEnum(BsonType.bool) => .bool,
-                @intFromEnum(BsonType.null) => .null,
-                @intFromEnum(BsonType.int32) => .int32,
-                @intFromEnum(BsonType.int64) => .int64,
-                else => error.UnsupportedBsonType,
-            };
+            // Compared before the sum, which could pass the end of a 32-bit `usize`.
+            if (@as(usize, @intCast(len)) > self.input.len - start) return error.UnexpectedEndOfInput;
+            return start + @as(usize, @intCast(len));
         }
 
         fn readStringBytes(self: *Self) ![]const u8 {
@@ -533,6 +543,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             const end = self.index + usize_len;
             if (self.input[end - 1] != 0x00) return error.InvalidStringTerminator;
             const bytes = self.input[self.index .. end - 1];
+            try self.checkText(bytes);
             self.index = end;
             return bytes;
         }
@@ -542,11 +553,19 @@ pub fn BsonDeserializer(comptime Config: type) type {
             if (len < 0) return error.InvalidBinaryLength;
             const usize_len = @as(usize, @intCast(len));
             const subtype = try self.readByte();
-            _ = subtype;
             if (self.input.len - self.index < usize_len) return error.UnexpectedEndOfInput;
             const bytes = self.input[self.index .. self.index + usize_len];
             self.index += usize_len;
+            // The old binary subtype states the length of the data again, before it.
+            if (subtype == 0x02) {
+                if (bytes.len < 4 or std.mem.readInt(i32, bytes[0..4], .little) != bytes.len - 4) return error.InvalidBinaryLength;
+                return bytes[4..];
+            }
             return bytes;
+        }
+
+        fn checkText(self: *Self, text: []const u8) !void {
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(text)) return error.InvalidUtf8;
         }
 
         fn readCString(self: *Self) ![]const u8 {
@@ -596,7 +615,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             switch (tag) {
                 // undefined, null, min key, max key
                 0x06, 0x0A, 0xFF, 0x7F => {},
-                0x08 => _ = try self.readByte(),
+                0x08 => if (try self.readByte() > 0x01) return error.InvalidBooleanValue,
                 0x10 => _ = try self.readLittle(u32),
                 // double, UTC datetime, timestamp, int64
                 0x01, 0x09, 0x11, 0x12 => _ = try self.readLittle(u64),
@@ -608,8 +627,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 0x05 => _ = try self.readBinaryBytes(),
                 // regular expression: its pattern and its options
                 0x0B => {
-                    _ = try self.readCString();
-                    _ = try self.readCString();
+                    try self.checkText(try self.readCString());
+                    try self.checkText(try self.readCString());
                 },
                 // DBPointer: a namespace and an ObjectId
                 0x0C => {
@@ -632,7 +651,10 @@ pub fn BsonDeserializer(comptime Config: type) type {
                         const element = try self.readByte();
                         const key = try self.readCString();
                         // An array's keys are its indices.
-                        if (document) try self.repeats.add(self.allocator, key);
+                        if (document) {
+                            try self.checkText(key);
+                            try self.repeats.add(self.allocator, key);
+                        }
                         try self.skipElement(element, depth + 1);
                     }
                     if (self.index + 1 != end or self.input[self.index] != 0x00) return error.InvalidDocumentTerminator;
@@ -691,9 +713,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -709,9 +729,7 @@ pub fn parseSliceWith(
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSliceAliased(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -725,14 +743,10 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    var deserializer = try sliceDeserializer(allocator, input, .{
-        .max_input_bytes = effectiveMaxInputBytes(read_cfg),
-        .borrow_strings = true,
-    });
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
+    deserializer.can_borrow_strings = true;
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 fn appendElementToBuffer(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slot: ElementSlot, payload: []const u8) !void {
@@ -740,8 +754,8 @@ fn appendElementToBuffer(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slo
     try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, payload);
 }
 
-fn appendElementHeader(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slot: ElementSlot) !void {
-    try buffer.append(BsonSerializer(WriteConfig).allocator, @intFromEnum(tag));
+pub fn appendElementHeader(buffer: *std.ArrayListUnmanaged(u8), tag: BsonType, slot: ElementSlot) !void {
+    try buffer.append(BsonSerializer(WriteConfig).allocator, @backingInt(tag));
     try appendSlotName(buffer, slot);
 }
 
@@ -761,25 +775,28 @@ fn appendSlotName(buffer: *std.ArrayListUnmanaged(u8), slot: ElementSlot) !void 
     }
 }
 
-fn appendBsonString(buffer: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
+/// Appends the payload of a string element, refused unless it is UTF-8 or `trusted`. `buffer`, as for `appendElementHeader`
+/// and `appendInt32Payload`, is allocated with `std.heap.page_allocator`.
+pub fn appendText(buffer: *std.ArrayListUnmanaged(u8), value: []const u8, trusted: bool) !void {
+    if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;
     try appendInt32Payload(buffer, value.len + 1);
     try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, value);
     try buffer.append(BsonSerializer(WriteConfig).allocator, 0x00);
 }
 
-fn appendInt32Payload(buffer: *std.ArrayListUnmanaged(u8), value: usize) !void {
+pub fn appendInt32Payload(buffer: *std.ArrayListUnmanaged(u8), value: usize) !void {
     const len = std.math.cast(i32, value) orelse return error.LengthMismatch;
     var bytes: [4]u8 = undefined;
-    writeInt32Prefix(&bytes, @as(usize, @intCast(len)));
+    try writeInt32Prefix(&bytes, @as(usize, @intCast(len)));
     try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, &bytes);
 }
 
-fn writeInt32Prefix(dst: []u8, value: usize) void {
-    const len = std.math.cast(i32, value) orelse @panic("bson document length overflow");
+pub fn writeInt32Prefix(dst: []u8, value: usize) !void {
+    const len = std.math.cast(i32, value) orelse return error.LengthMismatch;
     appendLittleEndian(dst, @as(u32, @bitCast(len)));
 }
 
-fn encodeInteger(buffer: *[8]u8, value: anytype) !struct { tag: BsonType, bytes: []const u8 } {
+pub fn encodeInteger(buffer: *[8]u8, value: anytype) !struct { tag: BsonType, bytes: []const u8 } {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_int => {
             if (std.math.cast(i32, value)) |narrow| {
@@ -832,6 +849,11 @@ fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
 
 fn effectiveBorrowStrings(cfg: anytype) bool {
     if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
+    return false;
+}
+
+fn effectiveTrustedText(cfg: anytype) bool {
+    if (comptime meta.hasField(@TypeOf(cfg), "trusted_text")) return cfg.trusted_text;
     return false;
 }
 

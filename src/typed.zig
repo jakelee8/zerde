@@ -16,6 +16,7 @@ const sorted = @import("sorted.zig");
 const bulk = @import("bulk.zig");
 const resume_read = @import("typed_resume.zig");
 const untagged = @import("untagged.zig");
+const sizing = @import("sizing.zig");
 
 pub const Error = Allocator.Error || error{
     UnsupportedType,
@@ -136,14 +137,15 @@ pub const StringToken = struct {
     }
 };
 
-/// Frees values produced by the owning parse paths.
-/// Aliased slice parses should instead be released by dropping the input and allocator scope together.
+/// Frees a value that an owning read made, with the allocator of the read. A value of an aliased read must not come here: its
+/// strings are the input's bytes. `zerdeFree` is called for every value of its type, a field's default value included.
 pub fn free(allocator: Allocator, value: anytype) void {
     freeTyped(@TypeOf(value), allocator, value);
 }
 
 /// Entry point used by `root.zig` once a format module has been selected.
 pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
     var serializer = Format.serializer(writer, format_cfg);
     defer if (@hasDecl(@TypeOf(serializer), "deinit")) serializer.deinit();
     try serializeValue(&serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
@@ -151,6 +153,7 @@ pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, 
 
 /// `serialize` with a serializer the caller made and keeps, for a format that has state to set up first (a gather write).
 pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
@@ -166,6 +169,7 @@ pub fn serializeResumable(
     comptime format_cfg: anytype,
     state: *ResumeState,
 ) !void {
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 
@@ -243,9 +247,33 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
 
 /// Entry point used by `root.zig` once a format-specific deserializer has been created.
 pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
+    comptime meta.checkConfig(T, cfg, "zerdeDecode");
     var result: T = undefined;
     try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
     return result;
+}
+
+/// Reads one `T` and then ends the input with the deserializer's `finish`, when it has one: the value is released when that fails.
+pub fn readWhole(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
+    const value = try deserialize(T, allocator, deserializer, cfg);
+    errdefer freeTypedPartial(T, allocator, value, borrowsStrings(deserializer));
+    if (@hasDecl(@TypeOf(deserializer.*), "finish")) try deserializer.finish();
+    return value;
+}
+
+/// `readWhole` that fills `diagnostic` when it fails.
+pub fn readWholeWithDiagnostics(
+    comptime T: type,
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostic: *diagnostic_mod.Diagnostic,
+) anyerror!T {
+    errdefer diagnostic.captureFromDeserializer(deserializer);
+    const value = try deserializeWithDiagnostics(T, allocator, deserializer, cfg, diagnostic);
+    errdefer freeTypedPartial(T, allocator, value, borrowsStrings(deserializer));
+    if (@hasDecl(@TypeOf(deserializer.*), "finish")) try deserializer.finish();
+    return value;
 }
 
 pub fn deserializeWithDiagnostics(
@@ -255,6 +283,7 @@ pub fn deserializeWithDiagnostics(
     comptime cfg: anytype,
     diagnostics: ?*diagnostic_mod.Diagnostic,
 ) anyerror!T {
+    comptime meta.checkConfig(T, cfg, "zerdeDecode");
     var result: T = undefined;
     const at = startOf(deserializer, true);
     deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, diagnostics, true, NoRead{}) catch |err| {
@@ -454,6 +483,8 @@ fn serializeValue(
         .@"enum" => {
             try reserveRoom(rc, atomic_room + 6 * longestEnumName(@typeInfo(T).@"enum"));
             if (comptime meta.effectiveEnumRepr(T, cfg) == .integer) {
+                try serializer.emitInteger(@backingInt(value));
+            } else if (isUnnamed(T, value)) {
                 try serializer.emitInteger(@backingInt(value));
             } else if (@hasDecl(SerializerType, "emitEnum")) {
                 try serializer.emitEnum(T, value);
@@ -721,6 +752,12 @@ fn serializeValue(
     }
 }
 
+/// Whether `value` is one of the values a non-exhaustive enum has no name for, which every format writes as its number.
+pub fn isUnnamed(comptime T: type, value: T) bool {
+    if (comptime @typeInfo(T).@"enum".mode == .exhaustive) return false;
+    return std.enums.tagName(T, value) == null;
+}
+
 /// An untagged union (`untagged.zig`): the payload alone, which is null for a variant without one. A float goes out as a float
 /// token where the format could write it as an integer (`emitFloatAsFloat`). It enters no `Level`: the variant is a function
 /// of `value`, and the payload's own levels carry what a resumable write has done.
@@ -891,8 +928,9 @@ fn omitField(comptime T: type, comptime field_name: []const u8, comptime FieldTy
 /// The walk is destination-passing: a value is read into the `*Of(T)` the caller gives, so what a container has
 /// built so far is in the destination and not in a frame of the walk, which is what lets a resumable read
 /// (`ReadLevel`) stop in the middle of one. A sink has `Of(T)`, the type of the result for `T`, and `scalar`,
-/// `text`, `textOf`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `check` and
-/// `free`, as `TypedSink` shows.
+/// `text`, `textOf`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
+/// `free`, as `TypedSink` shows. `fresh` is called on the new destinations of a read (the root, the items of a list or a sorted
+/// map) before anything is read into them, so a layout that leaves this process can zero its padding there.
 pub const TypedSink = struct {
     pub fn Of(comptime T: type) type {
         return T;
@@ -929,12 +967,12 @@ pub const TypedSink = struct {
     /// Makes `dest` the present optional and gives its value to read into; with `init` false it is present already
     /// (a resumable read coming back to a value it began).
     pub fn someDest(_: TypedSink, comptime T: type, dest: *T, init: bool) *@typeInfo(T).optional.child {
-        if (init) dest.* = @as(@typeInfo(T).optional.child, undefined);
+        if (init) dest.* = placeholder(@typeInfo(T).optional.child);
         return &dest.*.?;
     }
 
-    pub fn none(_: TypedSink, comptime T: type) !T {
-        return null;
+    pub fn none(_: TypedSink, comptime T: type, dest: *T) !void {
+        dest.* = null;
     }
 
     pub fn enumOf(_: TypedSink, comptime T: type, value: T) !T {
@@ -948,14 +986,18 @@ pub const TypedSink = struct {
         return &@field(dest.*, name);
     }
 
-    pub fn unionVoid(_: TypedSink, comptime T: type, comptime name: []const u8) !T {
-        return @unionInit(T, name, {});
+    pub fn unionVoid(_: TypedSink, comptime T: type, comptime name: []const u8, dest: *T) !void {
+        dest.* = @unionInit(T, name, {});
     }
 
-    /// The value of a field the input did not name, from its declared default.
-    pub fn fromDefault(_: TypedSink, comptime T: type, _: Allocator, value: T) !T {
-        return value;
+    /// The value of a field the input did not name: a copy of its declared default, so that `free` can release it as it
+    /// releases what was read. An aliased read copies it too.
+    pub fn fromDefault(_: TypedSink, comptime T: type, allocator: Allocator, value: T, dest: *T) !void {
+        dest.* = try copyDefault(T, allocator, value);
     }
+
+    /// Nothing reads a Zig value's padding, so a new destination is left as it is.
+    pub fn fresh(_: TypedSink, _: anytype) void {}
 
     /// A type's own `check` runs once the struct is built, for rules across fields. Its error is
     /// returned as it is; the fields already read are released.
@@ -968,9 +1010,81 @@ pub const TypedSink = struct {
     }
 };
 
+/// A value that makes an optional of `Child` present before its payload is read. The payload is undefined, but an assignment of
+/// a plain `undefined` would leave the presence undefined too, and a pointer payload, whose null is the absence, needs an address.
+fn placeholder(comptime Child: type) Child {
+    if (comptime @typeInfo(Child) == .pointer) {
+        const info = @typeInfo(Child).pointer;
+        if (info.size == .slice) return @as([*]info.child, @ptrFromInt(@max(1, @alignOf(info.child))))[0..0];
+        return @ptrFromInt(@max(1, @alignOf(info.child)));
+    }
+    var payload: Child = undefined;
+    _ = &payload;
+    return payload;
+}
+
+/// `value`, a declared default in static memory, with every slice and pointer in it copied into `allocator`: what
+/// `freeTypedPartial` releases. A type with a hook owns its memory in its own way, so it is returned as it is.
+fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error!T {
+    if (comptime hasHook(T, "zerdeFree") or hasHook(T, "zerdeDecode") or hasHook(T, "zerdeEncode") or meta.isPacked(T)) return value;
+    switch (@typeInfo(T)) {
+        .optional => |info| {
+            const child = value orelse return null;
+            return try copyDefault(info.child, allocator, child);
+        },
+        .array => |info| {
+            if (info.child == u8) return value;
+            var result = value;
+            var done: usize = 0;
+            errdefer for (result[0..done]) |item| freeTypedPartial(info.child, allocator, item, false);
+            while (done < info.len) : (done += 1) result[done] = try copyDefault(info.child, allocator, value[done]);
+            return result;
+        },
+        .pointer => |info| switch (info.size) {
+            .slice => {
+                const items = try allocator.dupe(info.child, value);
+                if (info.child == u8) return items;
+                errdefer allocator.free(items);
+                var done: usize = 0;
+                errdefer for (items[0..done]) |item| freeTypedPartial(info.child, allocator, item, false);
+                while (done < items.len) : (done += 1) items[done] = try copyDefault(info.child, allocator, value[done]);
+                return items;
+            },
+            .one => {
+                const ptr = try allocator.create(info.child);
+                errdefer allocator.destroy(ptr);
+                ptr.* = try copyDefault(info.child, allocator, value.*);
+                return ptr;
+            },
+            else => return value,
+        },
+        .@"struct" => |info| {
+            var result = value;
+            var done: usize = 0;
+            errdefer inline for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, i| {
+                if (!attrs.@"comptime" and i < done) freeTypedPartial(FieldType, allocator, @field(result, name), false);
+            };
+            inline for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, i| {
+                if (!attrs.@"comptime") @field(result, name) = try copyDefault(FieldType, allocator, @field(value, name));
+                done = i + 1;
+            }
+            return result;
+        },
+        .@"union" => |info| {
+            if (info.tag_type == null) return value;
+            switch (value) {
+                inline else => |payload, tag| return @unionInit(T, @tagName(tag), try copyDefault(@TypeOf(payload), allocator, payload)),
+            }
+        },
+        else => return value,
+    }
+}
+
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
+    comptime meta.checkConfig(T, cfg, "zerdeDecode");
     var result: @TypeOf(sink).Of(T) = undefined;
+    sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
     return result;
 }
@@ -989,6 +1103,7 @@ pub fn deserializeResumable(
     comptime cfg: anytype,
     rc: anytype,
 ) anyerror!void {
+    comptime meta.checkConfig(T, cfg, "zerdeDecode");
     try deserializeValue(sink, T, dest, allocator, deserializer, cfg, null, false, rc);
 }
 
@@ -1014,11 +1129,13 @@ pub const ReadLevel = struct {
     index: usize = 0,
     /// Items or entries the container states.
     count: usize = 0,
+    /// A list or a sorted map: the items `items` has room for, up to `count`.
+    cap: usize = 0,
     /// A struct: the fields before this rank have a value, read or resolved as absent.
     cursor: usize = 0,
     /// A struct's field rank or a union's variant, from the key just read.
     pick: usize = 0,
-    /// A list or a sorted map: the array its head allocated, in the sink's element type.
+    /// A list or a sorted map: the array of its items, in the sink's element type.
     items: ?*anyopaque = null,
     /// A sorted map: the key of the entry before.
     prev: []const u8 = &.{},
@@ -1098,7 +1215,7 @@ pub fn deserializeValue(
                 try deserializeStruct(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             }
         },
-        else => return error.UnsupportedType,
+        else => @compileError("zerde cannot deserialize " ++ @typeName(T)),
     }
 }
 
@@ -1127,7 +1244,7 @@ fn deserializeOptional(
     const first = level.phase == 0;
     if (first) {
         if (try readNullIfPresent(deserializer)) {
-            dest.* = try s.none(T);
+            try s.none(T, dest);
             level.* = .{};
             return;
         }
@@ -1242,7 +1359,7 @@ fn deserializeUntagged(
         inline for (info.field_names, info.field_types, 0..) |name, FieldType, i| {
             if (FieldType == void and index == i) {
                 try deserializer.readNull();
-                dest.* = try s.unionVoid(T, name);
+                try s.unionVoid(T, name, dest);
                 level.* = .{};
                 return;
             }
@@ -1392,7 +1509,7 @@ pub fn readVoidVariant(
 ) anyerror!void {
     inline for (info.field_names, info.field_types) |name, FieldType| {
         if (FieldType == void and variantIs(T, name, cfg, key)) {
-            dest.* = try s.unionVoid(T, name);
+            try s.unionVoid(T, name, dest);
             return;
         }
     }
@@ -1453,18 +1570,26 @@ pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
     return readIntOf(i128, deserializer);
 }
 
-/// An enum read from a number: its tag. A strict read takes only the form the writer uses, which is the name for an enum written as
-/// its name.
+/// An enum read from a number: its tag. A strict read takes only the form the writer uses, which for an enum written as its name is
+/// the name, and the number only for a value without one.
 pub fn enumFromNumber(comptime T: type, comptime cfg: anytype, deserializer: anytype) anyerror!T {
-    if (comptime meta.effectiveEnumRepr(T, cfg) == .name) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
+    const strict = comptime meta.effectiveEnumRepr(T, cfg) == .name;
+    if (comptime strict and @typeInfo(T).@"enum".mode == .exhaustive) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
     const raw_tag = try readIntegerToken(deserializer);
     const cast_tag = std.math.cast(@typeInfo(T).@"enum".tag_type, raw_tag) orelse return error.InvalidEnumTag;
-    return std.enums.fromInt(T, cast_tag) orelse error.InvalidEnumTag;
+    const value = std.enums.fromInt(T, cast_tag) orelse return error.InvalidEnumTag;
+    if (comptime strict) if (readsStrict(deserializer) and !isUnnamed(T, value)) return error.NonDeterministicEncoding;
+    return value;
 }
 
 fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype, rc: anytype) anyerror!T {
     const DeserializerType = @TypeOf(deserializer.*);
     if (@hasDecl(DeserializerType, "readEnumTag")) {
+        // An enum written as its number reads only a number. A format that cannot tell (`bin`) has only the number.
+        if (comptime meta.effectiveEnumRepr(T, cfg) == .integer and @hasDecl(DeserializerType, "peekKind")) {
+            if (try deserializer.peekKind() != .number) return error.UnexpectedType;
+            return enumFromNumber(T, cfg, deserializer);
+        }
         return try deserializer.readEnumTag(T);
     }
     if (comptime @TypeOf(rc) != NoRead) return resume_read.enumValue(T, deserializer, cfg, rc);
@@ -1490,6 +1615,12 @@ fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype
     };
 }
 
+/// Writes the sentinel of a `[N:s]Child`, which is no element and so not in the input.
+pub fn setSentinel(comptime T: type, dest: *T) void {
+    const info = @typeInfo(T).array;
+    if (comptime info.sentinel()) |end| dest[info.len] = end;
+}
+
 fn deserializeArray(
     s: anytype,
     comptime T: type,
@@ -1506,6 +1637,8 @@ fn deserializeArray(
     const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.array(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
+    if (comptime @TypeOf(s).Of(T) == T) setSentinel(T, dest);
+
     if (info.child == u8) {
         // A byte array is read from the format's byte-string token, never from a text string.
         const token = try readByteToken(allocator, deserializer);
@@ -1514,6 +1647,7 @@ fn deserializeArray(
         if (token.bytes.len != info.len) return error.LengthMismatch;
         var result: T = undefined;
         @memcpy(result[0..], token.bytes);
+        setSentinel(T, &result);
         dest.* = try s.scalar(T, result);
         return;
     }
@@ -1555,6 +1689,64 @@ fn deserializeArray(
     if (index != info.len) return error.LengthMismatch;
 }
 
+/// How many of the `len` items that a container's head states are allocated before the first is read (`sizing.firstItems`). A sink
+/// of fixed regions has its sizes from one exact allocation, and a format that holds the whole document has seen every item.
+pub fn firstItems(comptime Sink: type, comptime Item: type, deserializer: anytype, len: usize) usize {
+    if (comptime @hasDecl(Sink, "fixed_regions") or !@hasDecl(@TypeOf(deserializer.*), "bytesLeft")) return len;
+    return sizing.firstItems(len, @sizeOf(Item), deserializer.bytesLeft(), deserializer.openDepth());
+}
+
+/// Makes room for the item at `index` of a list of `len`: twice the items, and `len` in the end.
+pub fn growList(comptime Item: type, allocator: Allocator, items: *[]Item, index: usize, len: usize) Allocator.Error!void {
+    if (comptime @sizeOf(Item) == 0) return;
+    if (index < items.len) return;
+    items.* = try allocator.realloc(items.*, @min(len, items.len *| 2));
+}
+
+/// Whether the binary format reads a `T` from no byte: a struct of nothing but such fields, or a pointer to such a value.
+/// Everything else starts with a byte at least, an array with its length. A type that reaches itself this way ends at
+/// the nesting limit before it takes memory, so it counts as one that reads bytes.
+fn takesNoInput(comptime T: type) bool {
+    return takesNoInputSeen(T, &.{});
+}
+
+fn takesNoInputSeen(comptime T: type, comptime seen: []const type) bool {
+    for (seen) |earlier| if (earlier == T) return false;
+    switch (@typeInfo(T)) {
+        .void => return true,
+        .@"struct" => |info| {
+            if (meta.isPacked(T)) return false;
+            inline for (info.field_types) |Field| if (!takesNoInputSeen(Field, seen ++ .{T})) return false;
+            return true;
+        },
+        .pointer => |info| return info.size == .one and takesNoInputSeen(info.child, seen ++ .{T}),
+        else => return false,
+    }
+}
+
+/// The bytes that the pointers of a `T` that `takesNoInput` allocate.
+fn sizeBehind(comptime T: type) usize {
+    var total: usize = 0;
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| inline for (info.field_types) |Field| {
+            total += sizeBehind(Field);
+        },
+        .pointer => |info| total = @sizeOf(info.child) + sizeBehind(info.child),
+        else => {},
+    }
+    return total;
+}
+
+/// The slot after the items of `items`, to read the next one into where it stays; the slots of a new buffer are `fresh`. The
+/// caller counts it once it holds a value.
+fn nextSlot(s: anytype, comptime Item: type, allocator: Allocator, items: *std.ArrayList(Item)) Allocator.Error!*Item {
+    if (items.items.len == items.capacity) {
+        try items.ensureUnusedCapacity(allocator, 1);
+        s.fresh(items.unusedCapacitySlice());
+    }
+    return &items.unusedCapacitySlice()[0];
+}
+
 fn deserializePointer(
     s: anytype,
     comptime T: type,
@@ -1572,6 +1764,8 @@ fn deserializePointer(
     const borrowed_strings = borrowsStrings(deserializer);
     const Out = @TypeOf(s).Of;
 
+    // What a read allocates has the alignment of the element and no sentinel.
+    if (comptime info.sentinel() != null or (info.attrs.@"align" orelse 1) > @alignOf(info.child)) @compileError("zerde cannot deserialize " ++ @typeName(T));
     switch (info.size) {
         .slice => {
             if (info.child == u8) {
@@ -1585,8 +1779,10 @@ fn deserializePointer(
                     try deserializer.readString(allocator);
                 errdefer token.deinit(allocator);
                 try checkLength(bounds, token.bytes.len);
-                // Aliased slice parses can hand byte and string fields straight back to the caller without copying.
-                if (borrowed_strings or token.allocated) {
+                // An aliased read hands the input's own bytes back, except to a field the caller may write to. A sink of another
+                // layout keeps no slice, so it always takes the span.
+                const aliases = comptime info.attrs.@"const" or Out(T) != T;
+                if ((borrowed_strings and aliases) or token.allocated) {
                     dest.* = try s.text(T, token.bytes);
                     return;
                 }
@@ -1599,8 +1795,13 @@ fn deserializePointer(
             if (known_len) |len| {
                 // Bounds are checked before the allocation they exist to limit.
                 try checkLength(bounds, len);
-                const items = try allocator.alloc(Out(info.child), len);
+                // Where an item takes no input, the input ends neither the loop nor the memory: a limit does.
+                if (comptime @hasDecl(DeserializerType, "claimFreeItems") and takesNoInput(info.child)) {
+                    try deserializer.claimFreeItems(len, @max(1, @sizeOf(Out(info.child)) + sizeBehind(info.child)));
+                }
+                var items = try allocator.alloc(Out(info.child), firstItems(@TypeOf(s), Out(info.child), deserializer, len));
                 errdefer allocator.free(items);
+                s.fresh(items);
 
                 var initialized: usize = 0;
                 errdefer {
@@ -1609,6 +1810,7 @@ fn deserializePointer(
 
                 if (@hasDecl(DeserializerType, "finishKnownLenArray")) {
                     for (0..len) |index| {
+                        try growList(Out(info.child), allocator, &items, index, len);
                         try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
@@ -1616,6 +1818,7 @@ fn deserializePointer(
                 } else {
                     for (0..len) |index| {
                         if (!try deserializer.nextArrayItem()) return error.LengthMismatch;
+                        try growList(Out(info.child), allocator, &items, index, len);
                         try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
@@ -1635,10 +1838,9 @@ fn deserializePointer(
 
             while (try deserializer.nextArrayItem()) {
                 if (items.items.len >= bounds.max_len) return error.LengthOutOfBounds;
-                var item: Out(info.child) = undefined;
-                try deserializeElement(s, info.child, &item, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
-                errdefer s.free(info.child, allocator, item, borrowed_strings);
-                try items.append(allocator, item);
+                const slot = try nextSlot(s, Out(info.child), allocator, &items);
+                try deserializeElement(s, info.child, slot, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+                items.items.len += 1;
             }
             try checkLength(bounds, items.items.len);
 
@@ -1646,12 +1848,14 @@ fn deserializePointer(
         },
         .one => {
             if (comptime @TypeOf(rc) != NoRead) return resume_read.one(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            if (@hasDecl(DeserializerType, "enterPointer")) try deserializer.enterPointer();
+            defer if (@hasDecl(DeserializerType, "leavePointer")) deserializer.leavePointer();
             const ptr = try allocator.create(Out(info.child));
             errdefer allocator.destroy(ptr);
             try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             dest.* = ptr;
         },
-        else => return error.UnsupportedType,
+        else => @compileError("zerde cannot deserialize " ++ @typeName(T)),
     }
 }
 
@@ -1759,6 +1963,18 @@ fn readNamedField(
     }
 }
 
+/// The compile errors of a struct that no read can build.
+fn assertReadable(comptime T: type, comptime info: std.builtin.Type.Struct) void {
+    if (info.is_tuple) @compileError("zerde cannot deserialize " ++ @typeName(T));
+    // A read of the list's own members would take its capacity from the input.
+    if (@hasField(T, "items") and @hasField(T, "capacity") and @hasDecl(T, "toOwnedSlice")) {
+        @compileError("read a list into a slice, not into: " ++ @typeName(T));
+    }
+    for (info.field_names, info.field_attrs) |name, attrs| {
+        if (attrs.@"comptime") @compileError("comptime struct fields are not supported: " ++ @typeName(T) ++ "." ++ name);
+    }
+}
+
 fn deserializeStruct(
     s: anytype,
     comptime T: type,
@@ -1771,7 +1987,7 @@ fn deserializeStruct(
     comptime track_diagnostics: bool,
     rc: anytype,
 ) anyerror!void {
-    if (info.is_tuple) return error.UnsupportedType;
+    comptime assertReadable(T, info);
 
     const DeserializerType = @TypeOf(deserializer.*);
     const borrowed_strings = borrowsStrings(deserializer);
@@ -1782,11 +1998,7 @@ fn deserializeStruct(
         var ordered_seen: [info.field_names.len]bool = @splat(false);
         errdefer freePartialStruct(s, T, allocator, dest, &ordered_seen, borrowed_strings);
 
-        inline for (info.field_names, info.field_types, info.field_attrs, 0..) |field_name, field_type, field_attrs, i| {
-            if (field_attrs.@"comptime") {
-                @compileError("comptime struct fields are not supported: " ++ @typeName(T) ++ "." ++ field_name);
-            }
-
+        inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
             try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
             ordered_seen[i] = true;
         }
@@ -1862,8 +2074,8 @@ fn deserializeStruct(
 /// A `SortedMap`: the entries of a map of text keys. Every read refuses a repeated key (`error.DuplicateField`); a strict CBOR
 /// read also refuses a key that does not sort after the one before it (`error.NonDeterministicEncoding`); any other read
 /// (lenient CBOR, JSON) accepts the keys in any order and sorts the entries, so the value is always sorted and binary search
-/// holds. A key is the input's own bytes in an aliased read and a copy otherwise; the entries are one exact allocation when the
-/// format states their number. `bounds.max_len` is checked before that allocation, and at each entry when the format does not
+/// holds. A key is the input's own bytes in an aliased read and a copy otherwise; the entries are allocated as a list's items are
+/// (`firstItems`) when the format states their number. `bounds.max_len` is checked before that allocation, and at each entry when the format does not
 /// state it, and `bounds.elem` bounds each value.
 fn deserializeSortedMap(
     s: anytype,
@@ -1892,7 +2104,8 @@ fn deserializeSortedMap(
         if (deserializer.objectLen()) |count| {
             // Bounds are checked before the allocation they exist to limit.
             try checkLength(bounds, count);
-            try items.ensureTotalCapacityPrecise(allocator, count);
+            try items.ensureTotalCapacityPrecise(allocator, firstItems(@TypeOf(s), Out(Entry), deserializer, count));
+            s.fresh(items.unusedCapacitySlice());
         }
     }
     var unsorted = false;
@@ -1912,10 +2125,10 @@ fn deserializeSortedMap(
             .gt => unsorted = true,
         };
         previous = key;
-        var value: Out(T.Value) = undefined;
-        try deserializeElement(s, T.Value, &value, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
-        errdefer s.free(T.Value, allocator, value, borrowed_strings);
-        try items.append(allocator, .{ .key = try s.text([]const u8, key), .value = value });
+        const slot = try nextSlot(s, Out(Entry), allocator, &items);
+        slot.key = try s.text([]const u8, key);
+        try deserializeElement(s, T.Value, &slot.value, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+        items.items.len += 1;
         owned = false;
     }
     if (unsorted) try sortEntries(s, Out(Entry), items.items);
@@ -2037,7 +2250,7 @@ fn storeExtras(
             } else if (owned) |bytes| {
                 s.someDest(field_type, &@field(result.*, field_name), true).* = try s.bytesOf(@typeInfo(field_type).optional.child, bytes);
             } else {
-                @field(result.*, field_name) = try s.none(field_type);
+                try s.none(field_type, &@field(result.*, field_name));
             }
             seen[i] = true;
         }
@@ -2091,7 +2304,8 @@ pub fn deserializeStructField(
 }
 
 /// Resolves fields the input did not name, after the object is fully consumed: a declared default,
-/// else null for an optional, else an error. An optional with the `nullable` policy must be named.
+/// else null for an optional, else an error. An optional with the `nullable` policy must be named. A field filled here is
+/// marked in `seen`, since a default is allocated and is released with the others when a later step fails.
 fn fillMissingFields(
     s: anytype,
     comptime T: type,
@@ -2099,12 +2313,15 @@ fn fillMissingFields(
     comptime cfg: anytype,
     allocator: Allocator,
     result: *@TypeOf(s).Of(T),
-    seen: *const [info.field_names.len]bool,
+    seen: *[info.field_names.len]bool,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track: bool,
 ) anyerror!void {
     inline for (0..info.field_names.len) |i| {
-        if (!seen[i]) try fillFieldTracked(s, T, info, cfg, allocator, result, i, diagnostics, track);
+        if (!seen[i]) {
+            try fillFieldTracked(s, T, info, cfg, allocator, result, i, diagnostics, track);
+            seen[i] = true;
+        }
     }
 }
 
@@ -2121,12 +2338,12 @@ pub fn fillField(
     const field_name = info.field_names[i];
     const field_type = info.field_types[i];
     if (info.field_attrs[i].defaultValue(field_type)) |default_value| {
-        @field(result.*, field_name) = try s.fromDefault(field_type, allocator, default_value);
+        try s.fromDefault(field_type, allocator, default_value, &@field(result.*, field_name));
     } else if (@typeInfo(field_type) == .optional) {
         if (comptime !isNestedOptional(field_type) and meta.effectiveOptionalPolicy(T, field_name, cfg) == .nullable) {
             return error.MissingField;
         }
-        @field(result.*, field_name) = try s.none(field_type);
+        try s.none(field_type, &@field(result.*, field_name));
     } else {
         return error.MissingField;
     }
@@ -2193,6 +2410,16 @@ pub fn checkLength(comptime bounds: meta.Bounds, len: usize) error{LengthOutOfBo
     if (len < bounds.min_len or len > bounds.max_len) return error.LengthOutOfBounds;
 }
 
+/// The compile error of a range on a value that is no integer.
+fn assertNoRange(comptime T: type, comptime bounds: meta.Bounds) void {
+    if (bounds.min != null or bounds.max != null) @compileError("`min` and `max` bound an integer, and `elem` the elements of a list: " ++ @typeName(T));
+}
+
+/// The compile error of element bounds on a value without elements.
+fn assertElem(comptime T: type, comptime bounds: meta.Bounds) void {
+    if (bounds.elem != null) @compileError("`elem` bounds the elements of a list: " ++ @typeName(T));
+}
+
 /// Reads a value that has bounds: a text, byte, raw or array length, or an integer range. The
 /// length is checked before the memory it would take is allocated where the format states it first.
 fn deserializeBounded(
@@ -2212,17 +2439,23 @@ fn deserializeBounded(
         .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc),
         .int => {
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
+            if (comptime bounds.min_len != 0 or hasMax(bounds)) @compileError("`min_len` and `max_len` bound a length: " ++ @typeName(T));
+            comptime assertElem(T, bounds);
             try deserializeValue(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             if (bounds.min) |min| if (dest.* < min) return error.ValueOutOfRange;
             if (bounds.max) |max| if (dest.* > max) return error.ValueOutOfRange;
         },
         .pointer => |info| {
             if (info.size != .slice) @compileError("length bounds apply to a slice: " ++ @typeName(T));
+            comptime assertNoRange(T, bounds);
+            if (info.child == u8) comptime assertElem(T, bounds);
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
             try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
         },
         .@"struct" => {
             if (comptime bounds.validate != null and !isRaw(T)) @compileError("validate applies to a Raw field: " ++ @typeName(T));
+            comptime assertNoRange(T, bounds);
+            if (comptime !isSortedMap(T)) comptime assertElem(T, bounds);
             if (T == ByteString) {
                 try readByteString(s, T, dest, allocator, deserializer, bounds, rc);
             } else if (comptime isRaw(T)) {
@@ -2503,6 +2736,24 @@ fn matchStructFieldIndexInfo(
     return null;
 }
 
+/// `meta.requireUtf8Name` for each name that `matchStructFieldIndex` matches a key against.
+pub fn requireUtf8FieldNames(comptime T: type, comptime cfg: anytype) void {
+    // The keys of every field are worked out and walked here, so the quota grows with the fields and their names.
+    @setEvalBranchQuota(comptime quota: {
+        @setEvalBranchQuota(20_000);
+        var branches: u32 = 20_000;
+        for (@typeInfo(T).@"struct".field_names) |name| branches += 200 * (name.len + 1);
+        break :quota branches;
+    });
+    inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+        if (comptime meta.isExtrasField(T, field_name)) continue;
+        switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
+            .text => |name| comptime meta.requireUtf8Name(T, name),
+            .integer => {},
+        }
+    }
+}
+
 /// Index of the field whose wire key is the integer `actual`.
 pub fn matchStructFieldIndexInteger(comptime T: type, comptime cfg: anytype, actual: i128) ?usize {
     const info = @typeInfo(T);
@@ -2527,7 +2778,7 @@ fn freeTypedPartial(comptime T: type, allocator: Allocator, value: T, borrowed_s
         if (!borrowed_strings) value.zerdeFree(allocator);
         return;
     }
-    // A wire type with hooks and no `zerdeFree` is left alone, as the README says.
+    // A wire type with hooks and no `zerdeFree` is left alone, as `docs/schema.md` says.
     if (comptime hasHook(T, "zerdeDecode") or hasHook(T, "zerdeEncode")) return;
     switch (@typeInfo(T)) {
         .bool, .int, .comptime_int, .float, .comptime_float, .@"enum" => {},

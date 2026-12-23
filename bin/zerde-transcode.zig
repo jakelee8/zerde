@@ -125,13 +125,21 @@ pub fn main(init: std.process.Init) !void {
         break :blk try stdin_reader.interface.allocRemaining(arena, .limited(max_input_bytes));
     };
 
-    const value = try parseValue(arena, from.?, input);
-    if (canonical) {
-        try zerde.value.serializeJsonCanonical(arena, stdout, value);
-    } else {
-        try writeValue(stdout, to.?, value);
-    }
+    // The output is held until it is whole: a value that the format cannot hold leaves nothing on stdout.
+    var output: std.Io.Writer.Allocating = .init(arena);
+    transcode(arena, from.?, to.?, canonical, input, &output.writer) catch |err| {
+        try stderr.print("error: {t}\n", .{err});
+        try stderr.flush();
+        std.process.exit(1);
+    };
+    try stdout.writeAll(output.written());
     try stdout.flush();
+}
+
+fn transcode(arena: std.mem.Allocator, from: WireFormat, to: WireFormat, canonical: bool, input: []const u8, writer: *std.Io.Writer) !void {
+    const value = try parseValue(arena, from, input);
+    if (canonical) return zerde.value.serializeJsonCanonical(arena, writer, value);
+    try writeValue(writer, to, value);
 }
 
 fn parseValue(allocator: std.mem.Allocator, format: WireFormat, input: []const u8) !zerde.Value {

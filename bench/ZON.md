@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces a canonical parse input of about `102.85 MiB` for `zerde`, with write outputs of about `102.85 MiB` for `zerde` and `114.44 MiB` for `std.zon`.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: the reader checks the input as UTF-8 and runs Zig's tokenizer over it before the parser, which has no limit on its recursion. A parse takes 19% longer; a build without that pass was as fast as the base. Writes are unchanged.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench zon`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `std.zon` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 26,531 | 31,591 | 1.19 |
+| small | parse std.zon | 29,990 | 30,420 | 1.01 |
+| small | write zerde | 4,940 | 4,920 | 1.00 |
+| small | write std.zon | 4,920 | 4,920 | 1.00 |
+| small | roundtrip zerde | 32,051 | 36,911 | 1.15 |
+| small | roundtrip std.zon | 35,361 | 35,571 | 1.01 |
+| medium | parse zerde | 7,903,171 | 9,430,188 | 1.19 |
+| medium | parse std.zon | 9,667,805 | 9,906,640 | 1.02 |
+| medium | write zerde | 1,396,454 | 1,386,244 | 0.99 |
+| medium | write std.zon | 1,390,504 | 1,391,110 | 1.00 |
+| medium | roundtrip zerde | 9,309,505 | 10,845,696 | 1.17 |
+| medium | roundtrip std.zon | 11,143,920 | 11,313,114 | 1.02 |
+| large | parse zerde | 815,341,870 | 973,048,095 | 1.19 |
+| large | parse std.zon | 1,042,091,982 | 1,069,817,501 | 1.03 |
+| large | write zerde | 139,587,291 | 137,773,833 | 0.99 |
+| large | write std.zon | 139,431,790 | 139,113,046 | 1.00 |
+| large | roundtrip zerde | 956,881,895 | 1,113,274,323 | 1.16 |
+| large | roundtrip std.zon | 1,182,499,553 | 1,203,083,162 | 1.02 |
+
 ## 2026-04-21 - 3b08153
 
 Changes since previous run:

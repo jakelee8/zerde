@@ -65,7 +65,7 @@ fn fuzzBinarySlice(smith: *Smith, buf: []u8) []const u8 {
 }
 
 fn exerciseParse(comptime Format: type, input: []const u8) !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
+    var gpa: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .{ .requested_memory_limit = 64 * 1024 * 1024 };
     defer std.testing.expect(gpa.deinit() == .ok) catch @panic("leak");
 
     const allocator = gpa.allocator();
@@ -77,7 +77,8 @@ fn exerciseParse(comptime Format: type, input: []const u8) !void {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
 
-        try zerde.serialize(Format, &out.writer, parsed);
+        // TOML has no null, so an absent optional is left out.
+        try zerde.serializeWith(Format, &out.writer, parsed, if (Format == zerde.toml) .{ .omit_null_fields = true } else .{}, .{});
 
         const reparsed = try zerde.parseSlice(Format, FuzzDoc, allocator, out.written());
         defer zerde.free(allocator, reparsed);
@@ -145,7 +146,7 @@ fn exerciseUntagged(comptime Format: type, input: []const u8) !void {
     try zerde.serializeWith(Format, &canonical.writer, parsed, .{}, .{ .deterministic = true });
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    const cut = std.hash.Wyhash.hash(0, input) % (canonical.written().len + 1);
+    const cut: usize = @intCast(std.hash.Wyhash.hash(0, input) % (canonical.written().len + 1));
     var decoder = zerde.resumable.Decoder(FuzzValue, .{}, untagged_chunked).init(.{}, arena_state.allocator());
     _ = try decoder.feed(canonical.written()[0..cut]);
     _ = try decoder.feed(canonical.written()[cut..]);
@@ -193,11 +194,16 @@ const zon_invalid_corpus: []const []const u8 = &.{
 const toml_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/toml/wrong_type.toml"),
     @embedFile("corpus_invalid/toml/truncated_array.toml"),
+    @embedFile("corpus_invalid/toml/unterminated_nested_array.toml"),
+    @embedFile("corpus_invalid/toml/duplicate_escaped_key.toml"),
 };
 
 const yaml_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/yaml/wrong_type.yaml"),
     @embedFile("corpus_invalid/yaml/truncated_flow_array.yaml"),
+    @embedFile("corpus_invalid/yaml/duplicate_escaped_key.yaml"),
+    @embedFile("corpus_invalid/yaml/anchor.yaml"),
+    @embedFile("corpus_invalid/yaml/misplaced_line.yaml"),
 };
 
 const cbor_invalid_corpus: []const []const u8 = &.{
@@ -386,4 +392,93 @@ test "canonicalize of random JSON is canonical and stable" {
         try std.testing.expectEqualStrings(canonical, out.written());
     }
     try std.testing.expect(changed > 1000);
+}
+
+// ---- mutated documents ------------------------------------------------------------------------------------
+
+/// `std.testing.fuzz` only replays its corpus in a plain `zig build test`, so this changes documents itself: 5,000 inputs for
+/// each format, each a document truncated or with 1 to 4 bytes changed, inserted, repeated or deleted.
+fn mutate(random: std.Random, out: *std.ArrayList(u8), seed: []const u8) !void {
+    const gpa = std.testing.allocator;
+    out.clearRetainingCapacity();
+    try out.appendSlice(gpa, seed);
+    const operation = random.uintLessThan(u8, 5);
+    if (operation == 0) return out.shrinkRetainingCapacity(random.uintAtMost(usize, seed.len));
+    const marks = "\x00\x7f\xff\t\r\n \"'\\#&*!|>%@?-:.,=[]{}()0123456789ae";
+    for (0..random.intRangeAtMost(usize, 1, 4)) |_| {
+        const byte = if (random.boolean()) random.int(u8) else marks[random.uintLessThan(usize, marks.len)];
+        if (operation == 2 or out.items.len == 0) {
+            try out.insert(gpa, random.uintAtMost(usize, out.items.len), byte);
+            continue;
+        }
+        const at = random.uintLessThan(usize, out.items.len);
+        switch (operation) {
+            1 => out.items[at] = byte,
+            3 => try out.insert(gpa, at, out.items[at]),
+            else => _ = out.orderedRemove(at),
+        }
+    }
+}
+
+fn exerciseMutations(comptime Format: type, documents: []const []const u8) !void {
+    const gpa = std.testing.allocator;
+    // The documents of the corpus are of other types, so one of the type that is read goes with them.
+    var sample: std.Io.Writer.Allocating = .init(gpa);
+    defer sample.deinit();
+    try zerde.serialize(Format, &sample.writer, FuzzDoc{
+        .name = "Franky \"Cutty\" Flam",
+        .count = 34,
+        .active = true,
+        .note = "iron\n",
+        .role = .shipwright,
+        .samples = .{ 1, 2, 3 },
+        .meta = .{ .retries = 3, .tag = "yes" },
+    });
+
+    var prng = std.Random.DefaultPrng.init(1);
+    const random = prng.random();
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(gpa);
+    for (0..5000) |round| {
+        const pick = random.uintLessThan(usize, documents.len + 1);
+        try mutate(random, &input, if (pick == documents.len) sample.written() else documents[pick]);
+        exerciseParse(Format, input.items) catch |err| {
+            std.debug.print("round {d}: {s} for {f}\n", .{ round, @errorName(err), std.zig.fmtString(input.items) });
+            return err;
+        };
+    }
+}
+
+test "mutated documents in every format" {
+    try exerciseMutations(zerde.json, &.{
+        @embedFile("corpus/json/object_deep_mix.json"),
+        @embedFile("corpus/json/object_escaped_fields.json"),
+    });
+    try exerciseMutations(zerde.zon, &.{
+        @embedFile("corpus/zon/object_deep_mix.zon"),
+    });
+    try exerciseMutations(zerde.toml, &.{
+        @embedFile("corpus/toml/nested_combo.toml"),
+        @embedFile("corpus/toml/array_of_tables.toml"),
+        @embedFile("corpus/toml/escaped_string.toml"),
+        @embedFile("corpus/toml/nested_inline_arrays.toml"),
+    });
+    try exerciseMutations(zerde.yaml, &.{
+        @embedFile("corpus/yaml/object_deep_mix.yaml"),
+        @embedFile("corpus/yaml/object_sequence_objects.yaml"),
+        @embedFile("corpus/yaml/nested_inline_arrays.yaml"),
+        @embedFile("corpus/yaml/string_quoted.yaml"),
+    });
+    try exerciseMutations(zerde.cbor, &.{
+        @embedFile("corpus/cbor/object_nested.cbor"),
+    });
+    try exerciseMutations(zerde.msgpack, &.{
+        @embedFile("corpus/msgpack/object_nested.msgpack"),
+    });
+    try exerciseMutations(zerde.bson, &.{
+        @embedFile("corpus/bson/nested_document.bson"),
+    });
+    try exerciseMutations(zerde.bin, &.{
+        @embedFile("corpus/bin/object_nested.bin"),
+    });
 }

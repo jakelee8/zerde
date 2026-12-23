@@ -4,6 +4,7 @@
 //! declarations on user types and computes the final field naming policy.
 
 const std = @import("std");
+const typed = @import("typed.zig");
 
 /// Global rename strategies understood by the typed layer.
 pub const FieldCase = enum {
@@ -267,6 +268,141 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
     };
 }
 
+// ---- options that do nothing ----------------------------------------------------------------------------------------
+
+/// The options of a type's `serde`. A call takes them too, except `extras`.
+const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "fields", "extras" };
+const call_options = serde_options[0 .. serde_options.len - 1];
+/// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value.
+const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "elem" };
+const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_options;
+
+/// Refuses, when it is compiled, an option that no code would look at: a misspelled name, or a field that the type does not
+/// have. It covers the `serde` of every type that `T` reaches and the config of the call, so a limit is never dropped in silence.
+/// `hook` is the one that replaces the walk: `zerdeDecode` for a read, `zerdeEncode` for a write.
+pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []const u8) void {
+    comptime {
+        @setEvalBranchQuota(10_000_000);
+        const types = reachable(T, hook);
+        for (types) |Reached| {
+            if (!hasSerde(Reached)) continue;
+            for (fieldNames(@TypeOf(Reached.serde))) |option| {
+                if (!contains(&serde_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(Reached));
+            }
+            if (!serdeHasField(Reached, "fields")) continue;
+            for (fieldNames(@TypeOf(Reached.serde.fields))) |name| {
+                const FieldOf = memberType(Reached, name) orelse
+                    @compileError("serde.fields names `" ++ name ++ "`, which is no field of: " ++ @typeName(Reached));
+                const options = @TypeOf(@field(Reached.serde.fields, name));
+                checkFieldOptions(Reached, options);
+                if (hasField(options, "optional") and @typeInfo(FieldOf) != .optional) {
+                    @compileError("`optional` applies to an optional field: " ++ @typeName(Reached));
+                }
+            }
+        }
+        for (fieldNames(@TypeOf(cfg))) |option| {
+            if (!contains(call_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(T));
+        }
+        if (!cfgHasField(cfg, "fields")) return;
+        for (fieldNames(@TypeOf(cfg.fields))) |name| {
+            var found = false;
+            var found_optional = false;
+            for (types) |Reached| {
+                const FieldOf = memberType(Reached, name) orelse continue;
+                found = true;
+                if (@typeInfo(FieldOf) == .optional) found_optional = true;
+            }
+            if (!found) @compileError("serde.fields of this call names `" ++ name ++ "`, which no type it reaches has: " ++ @typeName(T));
+            const options = @TypeOf(@field(cfg.fields, name));
+            checkFieldOptions(T, options);
+            if (hasField(options, "optional") and !found_optional) @compileError("`optional` applies to an optional field: " ++ @typeName(T));
+        }
+    }
+}
+
+/// The options of one field, down through its `elem`.
+fn checkFieldOptions(comptime T: type, comptime Options: type) void {
+    var Level = Options;
+    var allowed: []const []const u8 = &field_options;
+    while (true) {
+        for (fieldNames(Level)) |option| {
+            if (!contains(allowed, option)) @compileError("`" ++ option ++ "` is not an option of a field: " ++ @typeName(T));
+        }
+        // A `Bounds` value holds its own `elem`, whose names the compiler has checked.
+        if (Level == Bounds or !hasField(Level, "elem")) return;
+        Level = @FieldType(Level, "elem");
+        allowed = &elem_options;
+    }
+}
+
+/// Refuses, when it is compiled, a format option that `Config` does not have; `extra` names those a function reads besides.
+pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra: []const []const u8) void {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        for (fieldNames(@TypeOf(cfg))) |option| {
+            if (!hasField(Config, option) and !contains(extra, option)) {
+                @compileError("`" ++ option ++ "` is not an option of: " ++ @typeName(Config));
+            }
+        }
+    }
+}
+
+/// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with the
+/// hook `hook`, a `Raw`, a `ByteString` or a packed struct.
+fn reachable(comptime T: type, comptime hook: []const u8) []const type {
+    var types: []const type = &.{T};
+    var at: usize = 0;
+    while (at < types.len) : (at += 1) {
+        const Reached = types[at];
+        if (typed.hasHook(Reached, hook)) continue;
+        const inner: []const type = switch (@typeInfo(Reached)) {
+            .optional => |info| &.{info.child},
+            .array => |info| &.{info.child},
+            .pointer => |info| &.{info.child},
+            .@"struct" => |info| if (isPacked(Reached) or typed.isRaw(Reached) or Reached == typed.ByteString) &.{} else info.field_types,
+            .@"union" => |info| info.field_types,
+            else => &.{},
+        };
+        for (inner) |Child| {
+            for (types) |Known| {
+                if (Known == Child) break;
+            } else types = types ++ &[_]type{Child};
+        }
+    }
+    return types;
+}
+
+fn hasSerde(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct", .@"union", .@"enum" => @hasDecl(T, "serde"),
+        else => false,
+    };
+}
+
+/// The type of the field or variant `name` of `T`, or null when it has none.
+fn memberType(comptime T: type, comptime name: []const u8) ?type {
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| if (!info.is_tuple and hasField(T, name)) return @FieldType(T, name),
+        .@"union" => |info| if (contains(info.field_names, name)) return @FieldType(T, name),
+        else => {},
+    }
+    return null;
+}
+
+fn fieldNames(comptime T: type) []const []const u8 {
+    return switch (@typeInfo(T)) {
+        .@"struct" => |info| info.field_names,
+        else => @compileError("a config is a struct literal, not: " ++ @typeName(T)),
+    };
+}
+
+fn contains(comptime names: []const []const u8, comptime name: []const u8) bool {
+    for (names) |known| {
+        if (std.mem.eql(u8, known, name)) return true;
+    }
+    return false;
+}
+
 fn cfgHasField(comptime cfg: anytype, comptime name: []const u8) bool {
     return hasField(@TypeOf(cfg), name);
 }
@@ -346,6 +482,13 @@ pub fn effectiveFieldName(comptime T: type, comptime field_name: []const u8, com
     }
 
     return applyCase(field_name, effectiveRenameAll(T, cfg));
+}
+
+/// For MessagePack and BSON, which refuse text that is not UTF-8 and do not check a declared name at run time: a name
+/// taken from the identifier can be any bytes (`@"\xff"`), so it is a compile error there.
+pub fn requireUtf8Name(comptime T: type, comptime name: []const u8) void {
+    @setEvalBranchQuota(20_000);
+    if (!std.unicode.utf8ValidateSlice(name)) @compileError("a field name is not valid UTF-8, which this format refuses: " ++ @typeName(T));
 }
 
 /// A wire name is text in every format, and the readers skip validating a key that equals a declared

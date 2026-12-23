@@ -115,8 +115,25 @@ fn findSpecialBytes(comptime note_high: bool, bytes: []const u8, from: usize, hi
 /// target, or WebAssembly with `simd128`) its validator is already as fast as `validUtf8Words`, so it
 /// is used; elsewhere, which includes a WebAssembly build without SIMD, the word-at-a-time one is.
 pub fn validUtf8(bytes: []const u8) bool {
-    if (comptime std.simd.suggestVectorLength(u8) != null) return std.unicode.utf8ValidateSlice(bytes);
+    if (comptime std.simd.suggestVectorLength(u8) != null) return isShortAscii(bytes) or std.unicode.utf8ValidateSlice(bytes);
     return validUtf8Words(bytes);
+}
+
+/// Whether `bytes` is ASCII of at most 32 bytes. Most text in a document is, and the standard library checks what is shorter than
+/// a vector a byte at a time. The last word overlaps the one before it, so no byte is read alone from eight bytes up.
+inline fn isShortAscii(bytes: []const u8) bool {
+    if (bytes.len > 32) return false;
+    var seen: u64 = 0;
+    if (bytes.len >= 8) {
+        var i: usize = 0;
+        while (i + 8 < bytes.len) : (i += 8) seen |= std.mem.readInt(u64, bytes[i..][0..8], .little);
+        seen |= std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little);
+    } else if (bytes.len >= 4) {
+        seen = std.mem.readInt(u32, bytes[0..4], .little) | std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little);
+    } else {
+        for (bytes) |byte| seen |= byte;
+    }
+    return seen & highs == 0;
 }
 
 /// UTF-8 checked a piece at a time, as a stream delivers it: `feed` says whether a piece is valid after what came before,
@@ -323,6 +340,18 @@ test "findStringSpecialNotingHigh notes each byte of 0x80 or above before the on
     try expectFinder(Scan(16, true).find, true, 71);
     try expectFinder(Scan(64, true).find, true, 71);
     try expectFinder(TwoStage(64, true).find, true, two_stage_len);
+}
+
+test "validUtf8 sees a byte that is not ASCII at each place of a text of each length" {
+    var text: [70]u8 = @splat('a');
+    for (0..text.len + 1) |len| {
+        try std.testing.expect(validUtf8(text[0..len]));
+        for (0..len) |at| {
+            text[at] = 0x80;
+            defer text[at] = 'a';
+            try std.testing.expect(!validUtf8(text[0..len]));
+        }
+    }
 }
 
 test "validUtf8 and validUtf8Words agree with the standard library on valid and invalid input" {

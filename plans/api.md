@@ -55,7 +55,7 @@ layouts in place of the flag. One home for the gather reference. A decision on w
 
 **Open questions.** Whether to keep the old names for one release. The project's convention is a clean cutover.
 
-**Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The README's wire
+**Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The wire
 section names only the new entry points.
 
 ## (d) `typed_resume.zig` and CBOR
@@ -93,30 +93,6 @@ parse keep borrowed keys.
 **Open questions.** How `Value.deinit` frees a borrowed key when the parse was not arena-backed.
 
 **Acceptance.** The `value parse` rows of `bench-json` improve. The value tests pass under the testing allocator.
-
-## (g) A byte order mark
-
-**Problem.** A JSON text that starts with a byte order mark (BOM) is refused (`error.UnexpectedToken`; `README.md:311`).
-RFC 8259 §8.1 lets a parser ignore one. YAML 1.2 requires a reader to accept one, but `src/yaml_read.zig` does not handle
-it (no `0xEF` or `U+FEFF`).
-
-**Proposed design.** Either document that callers strip the BOM, or add `skip_bom` to the JSON read config. Accept a BOM
-in YAML.
-
-**Open questions.** Whether callers ever see a BOM.
-
-**Acceptance.** Tests of a BOM-prefixed JSON text (refused or skipped, as designed) and YAML text (accepted).
-
-## (h) MessagePack ignores `enum_repr`
-
-**Problem.** `MsgpackDeserializer.readEnumTag` (`src/msgpack.zig:355`) takes a number or a name whatever the enum's
-`enum_repr`. An enum declared `.integer` therefore reads a string in MessagePack but not in CBOR or JSON.
-
-**Proposed design.** Honour `enum_repr` in `readEnumTag`, as `typed.decodeEnumValue` does.
-
-**Open questions.** None.
-
-**Acceptance.** A MessagePack read of a string into an `.integer` enum is `error.UnexpectedType`. A mutant covers it.
 
 ## (i) Default-path cost
 
@@ -170,18 +146,3 @@ the base.
 
 The two-stage string scan (A4 in `plans/json-scan.md`) brings the JSON parse below the base on a Zen 5 native build.
 Every refusal stays: the tests kill a mutant of each guard on the changed path.
-
-## (j) BSON element types a typed read does not know
-
-**Problem.** The typed BSON reader maps nine element types (`readTag`, `src/bson.zig:510-523`) and refuses any other
-with `error.UnsupportedBsonType`, even for a member it would skip. The walk of a skipped sub-document (`skipElement`)
-sizes every type the BSON specification defines. So an unknown top-level member of type ObjectId or datetime is refused,
-while the same member inside a skipped sub-document is read past.
-
-**Proposed design.** Let `nextObjectField` and `nextObjectFieldIndex` keep the raw type byte, and skip an unknown member
-of any defined type with `skipElement`. Keep the refusal for a declared field whose type the reader cannot map.
-
-**Open questions.** Whether `zerde.value` should map more BSON types (ObjectId as bytes, datetime as an integer).
-
-**Acceptance.** A struct with an unknown ObjectId, datetime, regex and decimal128 member reads. A declared field of one
-of those types is refused. Mutants cover both.

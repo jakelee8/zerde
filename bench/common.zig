@@ -1526,7 +1526,7 @@ fn runPayloadMemoryBench(comptime label: []const u8, comptime Format: type, allo
     for (scenarios) |scenario| {
         const value = try makePayload(allocator, scenario);
         defer freePayload(allocator, value);
-        const result = try runTypedMemoryScenario(Format, Payload, Payload, value, .{}, .{});
+        const result = try runTypedMemoryScenario(Format, Payload, Payload, value, .{}, .{}, .{});
         printMemoryScenarioResult(scenario, result);
     }
     std.debug.print("\n", .{});
@@ -1537,7 +1537,7 @@ fn runBsonMemoryBench(allocator: Allocator) !void {
     for (scenarios) |scenario| {
         const value = try makeBsonPayload(allocator, scenario);
         defer freeBsonPayload(allocator, value);
-        const result = try runTypedMemoryScenario(zerde.bson, BsonPayload, BsonPayload, value, .{}, .{});
+        const result = try runTypedMemoryScenario(zerde.bson, BsonPayload, BsonPayload, value, .{}, .{}, .{});
         printMemoryScenarioResult(scenario, result);
     }
     std.debug.print("\n", .{});
@@ -1548,7 +1548,7 @@ fn runMsgpackMemoryBench(allocator: Allocator) !void {
     for (scenarios) |scenario| {
         const value = try makeMsgpackPayload(allocator, scenario);
         defer freeMsgpackPayload(allocator, value);
-        const result = try runTypedMemoryScenario(zerde.msgpack, MsgpackPayload, MsgpackPayload, value, .{}, .{});
+        const result = try runTypedMemoryScenario(zerde.msgpack, MsgpackPayload, MsgpackPayload, value, .{}, .{}, .{});
         printMemoryScenarioResult(scenario, result);
     }
     std.debug.print("\n", .{});
@@ -1560,7 +1560,7 @@ fn runTomlMemoryBench(allocator: Allocator) !void {
         const WriteType = TomlPayload(scenario.endpoint_count, scenario.metric_count, scenario.event_count);
         const value = try makeTomlPayload(scenario.endpoint_count, scenario.metric_count, scenario.event_count, allocator);
         defer freeTomlPayload(allocator, value);
-        const result = try runTypedMemoryScenario(zerde.toml, WriteType, TomlParsePayload, value.*, .{}, .{});
+        const result = try runTypedMemoryScenario(zerde.toml, WriteType, TomlParsePayload, value.*, .{}, .{}, .{});
         printMemoryScenarioResult(scenario, result);
     }
     std.debug.print("\n", .{});
@@ -1575,7 +1575,7 @@ fn runYamlMemoryBench(allocator: Allocator) !void {
             .omit_null_fields = true,
         }, .{
             .indent_width = 4,
-        });
+        }, .{});
         printMemoryScenarioResult(scenario, result);
     }
     std.debug.print("\n", .{});
@@ -1587,21 +1587,22 @@ fn runTypedMemoryScenario(
     comptime ParseType: type,
     value: WriteType,
     comptime serde_cfg: anytype,
-    comptime format_cfg: anytype,
+    comptime write_cfg: anytype,
+    comptime read_cfg: anytype,
 ) !MemoryScenarioResult {
     var input_out: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
     defer input_out.deinit();
-    try zerde.serializeWith(Format, &input_out.writer, value, serde_cfg, format_cfg);
+    try zerde.serializeWith(Format, &input_out.writer, value, serde_cfg, write_cfg);
     const input = try std.heap.page_allocator.dupe(u8, input_out.written());
     defer std.heap.page_allocator.free(input);
 
     return .{
         .parse_bytes = input.len,
         .write_bytes = input.len,
-        .parse = try measureParseStats(Format, ParseType, input, serde_cfg, format_cfg),
-        .parse_aliased = try measureAliasedParseStats(Format, ParseType, input, serde_cfg, format_cfg),
-        .write = try measureWriteStats(Format, WriteType, value, serde_cfg, format_cfg),
-        .roundtrip = try measureRoundTripStats(Format, WriteType, ParseType, value, serde_cfg, format_cfg),
+        .parse = try measureParseStats(Format, ParseType, input, serde_cfg, read_cfg),
+        .parse_aliased = try measureAliasedParseStats(Format, ParseType, input, serde_cfg, read_cfg),
+        .write = try measureWriteStats(Format, WriteType, value, serde_cfg, write_cfg),
+        .roundtrip = try measureRoundTripStats(Format, WriteType, ParseType, value, serde_cfg, write_cfg, read_cfg),
     };
 }
 
@@ -1629,11 +1630,11 @@ fn measureAliasedParseStats(
 ) !?MemoryStats {
     if (!@hasDecl(Format, "parseSliceAliased")) return null;
 
-    var tracker = TrackingAllocator.init(std.heap.page_allocator);
-    const allocator = tracker.allocator();
-    const parsed = try zerde.parseSliceAliasedWith(Format, T, allocator, input, serde_cfg, format_cfg);
-    zerde.free(allocator, parsed);
-    std.debug.assert(tracker.stats.live_bytes == 0);
+    // The value borrows from `input`, so it goes with an arena and is never passed to `zerde.free`.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    var tracker = TrackingAllocator.init(arena.allocator());
+    std.mem.doNotOptimizeAway(try zerde.parseSliceAliasedWith(Format, T, tracker.allocator(), input, serde_cfg, format_cfg));
     return tracker.stats;
 }
 
@@ -1659,13 +1660,14 @@ fn measureRoundTripStats(
     comptime ParseType: type,
     value: WriteType,
     comptime serde_cfg: anytype,
-    comptime format_cfg: anytype,
+    comptime write_cfg: anytype,
+    comptime read_cfg: anytype,
 ) !MemoryStats {
     var tracker = TrackingAllocator.init(std.heap.page_allocator);
     const allocator = tracker.allocator();
     var out: std.Io.Writer.Allocating = .init(allocator);
-    try zerde.serializeWith(Format, &out.writer, value, serde_cfg, format_cfg);
-    const parsed = try zerde.parseSliceWith(Format, ParseType, allocator, out.written(), serde_cfg, format_cfg);
+    try zerde.serializeWith(Format, &out.writer, value, serde_cfg, write_cfg);
+    const parsed = try zerde.parseSliceWith(Format, ParseType, allocator, out.written(), serde_cfg, read_cfg);
     zerde.free(allocator, parsed);
     out.deinit();
     std.debug.assert(tracker.stats.live_bytes == 0);

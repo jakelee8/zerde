@@ -99,9 +99,7 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const ty
                     if (PayloadType != void) longest = @max(longest, longestKey(PayloadType, cfg, inner));
                 }
                 // An untagged union has no names on the wire.
-                if (meta.unionRepr(T) != .untagged) for (info.field_names) |name| {
-                    longest = @max(longest, name.len);
-                };
+                if (meta.unionRepr(T) != .untagged) longest = @max(longest, typed.longestVariantName(T, info, cfg));
             },
             .@"enum" => |info| for (info.field_names) |name| {
                 longest = @max(longest, name.len);
@@ -222,7 +220,9 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
         const Self = @This();
 
         pub fn init(sink: Sink, allocator: Allocator) Self {
-            return .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };
+            var self: Self = .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };
+            sink.fresh(@as(*[1]Sink.Of(T), &self.dest));
+            return self;
         }
 
         /// Takes the next chunk of input, all of it, and says whether the value is complete. Bytes after the end of
@@ -299,7 +299,13 @@ fn checkRenderable(stored: []const u8, comptime text_bytes: bool) !void {
                 depth += 1;
                 continue;
             },
-            7 => if (header.ai >= 25 and header.ai <= 27 and !std.math.isFinite(cbor.floatValue(header))) return error.NonFiniteFloat,
+            7 => if (header.ai >= 25 and header.ai <= 27) {
+                if (!std.math.isFinite(cbor.floatValue(header))) return error.NonFiniteFloat;
+            } else switch (header.value) {
+                // false, true and null; JSON has no other simple value.
+                20, 21, 22 => {},
+                else => return error.UnexpectedToken,
+            },
             else => {},
         }
         itemRead(left[0..depth], map[0..depth], key[0..depth]);

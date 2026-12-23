@@ -138,7 +138,13 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         .bool => KindSet.initOne(.bool),
         .int => KindSet.initOne(.integer),
         .float => KindSet.initOne(.float),
-        .@"enum" => KindSet.initOne(if (meta.effectiveEnumRepr(Payload, cfg) == .integer) .integer else .string),
+        // A non-exhaustive enum in name form is written as its number for a value without a name.
+        .@"enum" => |e| if (meta.effectiveEnumRepr(Payload, cfg) == .integer)
+            KindSet.initOne(.integer)
+        else if (e.mode == .nonexhaustive)
+            KindSet.initMany(&.{ .string, .integer })
+        else
+            KindSet.initOne(.string),
         .array => |array| KindSet.initOne(if (array.child == u8) bytes_kind else .array),
         .pointer => |pointer| switch (pointer.size) {
             .slice => KindSet.initOne(if (pointer.child == u8) .string else .array),

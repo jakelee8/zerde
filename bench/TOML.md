@@ -37,6 +37,33 @@ The current large case produces a canonical parse input of about `68.89 MiB`, wi
 
 Runs before `8ba2955` used the older write-only harness, so the new parse numbers are not comparable to those entries.
 
+## 2026-12-22 - 3e20163
+
+Changes since previous run: the reader builds a document tree that is freed without recursion, checks the whole input as UTF-8, and refuses control characters and repeated or reopened tables; the writer checks text as UTF-8. A parse takes 3% to 8% longer and a write about 18%. An index threshold of 64 entries in place of 16 gave the same times.
+
+Base is `faf2ac7`; tip is `3e20163`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench toml`, base and tip in turn, at a load average of about 1. The harness prints the mean, so for this entry `benchStatsFromResult` in `bench/common.zig` was changed to take the minimum, and the iterations were cut to 20,000, 60 and 4. Compare the figures only with each other. The `zig-toml` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 6,500 | 6,690 | 1.03 |
+| small | parse zig-toml | 23,911 | 24,101 | 1.01 |
+| small | write zerde | 2,310 | 2,720 | 1.18 |
+| small | write zig-toml | 6,930 | 6,900 | 1.00 |
+| small | roundtrip zerde | 8,860 | 9,560 | 1.08 |
+| small | roundtrip zig-toml | 32,030 | 31,991 | 1.00 |
+| medium | parse zerde | 1,354,404 | 1,428,964 | 1.06 |
+| medium | parse zig-toml | 2,912,530 | 2,935,791 | 1.01 |
+| medium | write zerde | 457,691 | 541,653 | 1.18 |
+| medium | write zig-toml | 471,202 | 470,351 | 1.00 |
+| medium | roundtrip zerde | 1,820,034 | 2,004,500 | 1.10 |
+| medium | roundtrip zig-toml | 3,478,475 | 3,477,775 | 1.00 |
+| large | parse zerde | 142,783,346 | 154,030,191 | 1.08 |
+| large | parse zig-toml | 297,037,893 | 296,872,151 | 1.00 |
+| large | write zerde | 46,336,747 | 55,190,024 | 1.19 |
+| large | write zig-toml | 47,103,216 | 47,070,556 | 1.00 |
+| large | roundtrip zerde | 188,689,070 | 209,969,866 | 1.11 |
+| large | roundtrip zig-toml | 343,859,960 | 344,220,168 | 1.00 |
+
 ## 2026-12-14 - e3e5f9b
 
 Environment of this entry: Linux 6.18 (WSL2), x86_64, Zig 0.17.1, `taskset -c 9 zig build bench-toml -Doptimize=ReleaseFast`, built from this tree and from `95c8c96` and run one after the other on the same idle core. The earlier entries are from another machine, so only the two columns of this entry compare.

@@ -10,6 +10,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const bulk = @import("bulk.zig");
+const document = @import("document.zig");
 const typed = @import("typed.zig");
 const bson_format = @import("bson.zig");
 const cbor_format = @import("cbor.zig");
@@ -150,9 +152,7 @@ pub fn deserializeWith(
     var deserializer = try Format.readerDeserializer(allocator, reader, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
 
-    const value = try parseFromDeserializer(allocator, &deserializer);
-    if (@hasDecl(@TypeOf(deserializer), "finish")) try deserializer.finish();
-    return value;
+    return readWhole(allocator, &deserializer);
 }
 
 pub fn parseSlice(comptime Format: type, allocator: Allocator, input: []const u8) !Value {
@@ -172,8 +172,14 @@ pub fn parseSliceWith(
     var deserializer = try Format.sliceDeserializer(allocator, input, format_cfg);
     defer if (@hasDecl(@TypeOf(deserializer), "deinit")) deserializer.deinit(allocator);
 
-    const value = try parseFromDeserializer(allocator, &deserializer);
-    if (@hasDecl(@TypeOf(deserializer), "finish")) try deserializer.finish();
+    return readWhole(allocator, &deserializer);
+}
+
+/// Reads one value and then ends the input: the value is released when that fails.
+fn readWhole(allocator: Allocator, deserializer: anytype) !Value {
+    var value = try parseFromDeserializer(allocator, deserializer);
+    errdefer value.deinit(allocator);
+    if (@hasDecl(@TypeOf(deserializer.*), "finish")) try deserializer.finish();
     return value;
 }
 
@@ -232,7 +238,9 @@ fn parseArrayValue(allocator: Allocator, deserializer: anytype) anyerror!Value {
     }
 
     while (try deserializer.nextArrayItem()) {
-        try items.append(allocator, try parseFromDeserializer(allocator, deserializer));
+        var item = try parseFromDeserializer(allocator, deserializer);
+        errdefer item.deinit(allocator);
+        try items.append(allocator, item);
     }
 
     return .{ .array = try items.toOwnedSlice(allocator) };
@@ -274,11 +282,13 @@ fn writeJson(writer: *std.Io.Writer, value: Value) !void {
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| {
-            var buffer: [json_format.float_text_max]u8 = undefined;
-            try writer.writeAll(json_format.floatText(&buffer, n));
+            // With a point or an exponent, so that it reads back as a float.
+            if (!std.math.isFinite(n)) return error.NonFiniteFloat;
+            var buffer: [json_format.float_text_pointed_max]u8 = undefined;
+            try writer.writeAll(json_format.floatTextPointed(&buffer, n));
         },
-        .string => |s| try writeDoubleQuotedString(writer, s.bytes),
-        .bytes => |bytes| try writeJsonByteArray(writer, bytes.bytes),
+        .string => |s| try json_format.writeEscapedString(writer, s.bytes),
+        .bytes => |bytes| try writeByteArray(writer, bytes.bytes, ","),
         .array => |items| {
             try writer.writeByte('[');
             for (items, 0..) |item, index| {
@@ -291,7 +301,7 @@ fn writeJson(writer: *std.Io.Writer, value: Value) !void {
             try writer.writeByte('{');
             for (entries, 0..) |entry, index| {
                 if (index != 0) try writer.writeByte(',');
-                try writeDoubleQuotedString(writer, entry.key.bytes);
+                try json_format.writeEscapedString(writer, entry.key.bytes);
                 try writer.writeByte(':');
                 try writeJson(writer, entry.value);
             }
@@ -348,8 +358,8 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| try yaml_format.writeFloat(writer, n),
-        .string => |s| try writeDoubleQuotedString(writer, s.bytes),
-        .bytes => |bytes| try writeYamlByteArray(writer, bytes.bytes, indent),
+        .string => |s| try yaml_format.writeQuotedString(writer, s.bytes),
+        .bytes => |bytes| try writeByteArray(writer, bytes.bytes, ", "),
         .array => |items| {
             if (items.len == 0) {
                 try writer.writeAll("[]");
@@ -359,8 +369,9 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
             for (items, 0..) |item, index| {
                 if (index != 0) try writer.writeByte('\n');
                 try writeIndent(writer, indent);
-                try writer.writeAll("- ");
+                try writer.writeByte('-');
                 if (isYamlInline(item)) {
+                    try writer.writeByte(' ');
                     try writeYamlValue(writer, item, indent + 2);
                 } else {
                     try writer.writeByte('\n');
@@ -377,7 +388,7 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
             for (entries, 0..) |entry, index| {
                 if (index != 0) try writer.writeByte('\n');
                 try writeIndent(writer, indent);
-                try writeDoubleQuotedString(writer, entry.key.bytes);
+                try yaml_format.writeQuotedString(writer, entry.key.bytes);
                 try writer.writeByte(':');
                 if (isYamlInline(entry.value)) {
                     try writer.writeByte(' ');
@@ -402,7 +413,7 @@ fn writeToml(writer: *std.Io.Writer, value: Value) !void {
 
 const TomlWriterState = struct {
     writer: *std.Io.Writer,
-    path: [64][]const u8 = undefined,
+    path: [document.max_nesting - 1][]const u8 = undefined, // the root is a container too
     path_len: usize = 0,
     wrote_anything: bool = false,
 
@@ -411,21 +422,21 @@ const TomlWriterState = struct {
         try self.writer.writeAll(if (array_of_tables) "[[" else "[");
         for (self.path[0..self.path_len], 0..) |segment, index| {
             if (index != 0) try self.writer.writeByte('.');
-            try writeTomlKey(writerOr(self), segment);
+            try toml_format.writeKey(self.writer, segment);
         }
         try self.writer.writeAll(if (array_of_tables) "]]\n" else "]\n");
         self.wrote_anything = true;
     }
 
     fn writeTableBody(self: *TomlWriterState, entries: []const Entry) !void {
+        // Every member is a table, an array of tables or a value, so none is left out: a value that TOML cannot hold is an error.
         for (entries) |entry| {
-            if (isTomlScalarLike(entry.value)) {
-                try writeTomlKey(self.writer, entry.key.bytes);
-                try self.writer.writeAll(" = ");
-                try writeTomlScalarLike(self.writer, entry.value);
-                try self.writer.writeByte('\n');
-                self.wrote_anything = true;
-            }
+            if (entry.value == .object or isTomlArrayOfTables(entry.value)) continue;
+            try toml_format.writeKey(self.writer, entry.key.bytes);
+            try self.writer.writeAll(" = ");
+            try writeTomlScalarLike(self.writer, entry.value);
+            try self.writer.writeByte('\n');
+            self.wrote_anything = true;
         }
 
         for (entries) |entry| {
@@ -437,15 +448,11 @@ const TomlWriterState = struct {
                     self.popPath();
                 },
                 .array => |items| {
-                    if (!isTomlArrayOfTables(items)) continue;
+                    if (!isTomlArrayOfTables(entry.value)) continue;
                     try self.pushPath(entry.key.bytes);
                     for (items) |item| {
-                        const nested = switch (item) {
-                            .object => |object_entries| object_entries,
-                            else => unreachable,
-                        };
                         try self.writeTableHeader(true);
-                        try self.writeTableBody(nested);
+                        try self.writeTableBody(item.object);
                     }
                     self.popPath();
                 },
@@ -465,26 +472,25 @@ const TomlWriterState = struct {
     }
 };
 
-fn writerOr(state: *TomlWriterState) *std.Io.Writer {
-    return state.writer;
-}
-
 fn writeCbor(writer: *std.Io.Writer, value: Value) !void {
     switch (value) {
         .null => try writer.writeByte(0xf6),
         .bool => |b| try writer.writeByte(if (b) 0xf5 else 0xf4),
-        .integer => |n| try writeCborInteger(writer, n),
-        .float => |n| try writeCborFloat(writer, n),
-        .string => |s| try writeCborStringLike(writer, 3, s.bytes),
-        .bytes => |bytes| try writeCborStringLike(writer, 2, bytes.bytes),
+        .integer => |n| try cbor_format.writeInt(writer, n),
+        .float => |n| try cbor_format.writeFloat(writer, n),
+        .string => |s| try cbor_format.encodeText(writer, s.bytes, false),
+        .bytes => |bytes| {
+            try cbor_format.writeMajorValue(writer, 2, bytes.bytes.len);
+            try writer.writeAll(bytes.bytes);
+        },
         .array => |items| {
-            try writeCborMajor(writer, 4, items.len);
+            try cbor_format.writeMajorValue(writer, 4, items.len);
             for (items) |item| try writeCbor(writer, item);
         },
         .object => |entries| {
-            try writeCborMajor(writer, 5, entries.len);
+            try cbor_format.writeMajorValue(writer, 5, entries.len);
             for (entries) |entry| {
-                try writeCborStringLike(writer, 3, entry.key.bytes);
+                try cbor_format.encodeText(writer, entry.key.bytes, false);
                 try writeCbor(writer, entry.value);
             }
         },
@@ -495,18 +501,21 @@ fn writeMsgpack(writer: *std.Io.Writer, value: Value) !void {
     switch (value) {
         .null => try writer.writeByte(0xc0),
         .bool => |b| try writer.writeByte(if (b) 0xc3 else 0xc2),
-        .integer => |n| try writeMsgpackInteger(writer, n),
-        .float => |n| try writeMsgpackFloat(writer, n),
-        .string => |s| try writeMsgpackStringLike(writer, .string, s.bytes),
-        .bytes => |bytes| try writeMsgpackStringLike(writer, .binary, bytes.bytes),
+        .integer => |n| try msgpack_format.writeInt(writer, n),
+        .float => |n| try msgpack_format.writeFloat(writer, n),
+        .string => |s| try msgpack_format.writeText(writer, s.bytes, false),
+        .bytes => |bytes| {
+            try msgpack_format.writeBinHeader(writer, bytes.bytes.len);
+            try writer.writeAll(bytes.bytes);
+        },
         .array => |items| {
-            try writeMsgpackArrayHeader(writer, items.len);
+            try msgpack_format.writeArrayHeader(writer, items.len);
             for (items) |item| try writeMsgpack(writer, item);
         },
         .object => |entries| {
-            try writeMsgpackMapHeader(writer, entries.len);
+            try msgpack_format.writeMapHeader(writer, entries.len);
             for (entries) |entry| {
-                try writeMsgpackStringLike(writer, .string, entry.key.bytes);
+                try msgpack_format.writeText(writer, entry.key.bytes, false);
                 try writeMsgpack(writer, entry.value);
             }
         },
@@ -526,8 +535,12 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
         .null => try serializer.writer.writeAll("null"),
         .bool => |bool_value| try serializer.writer.print("{}", .{bool_value}),
         .integer => |integer_value| try serializer.int(integer_value),
-        .float => |float_value| try serializer.float(float_value),
-        .string => |token| try serializer.string(token.bytes, .{}),
+        .float => |float_value| if (std.math.isFinite(float_value)) {
+            // With a point or an exponent, so that it reads back as a float.
+            var buffer: [json_format.float_text_pointed_max]u8 = undefined;
+            try serializer.writer.writeAll(json_format.floatTextPointed(&buffer, float_value));
+        } else try serializer.float(float_value),
+        .string => |token| try zon_format.writeText(serializer, token.bytes),
         .bytes => |token| {
             var tuple = try serializer.beginTuple(.{
                 .whitespace_style = .{ .fields = token.bytes.len },
@@ -552,6 +565,9 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
                 .whitespace_style = .{ .fields = entries.len },
             });
             for (entries) |entry| {
+                // Zig has no name for an empty key or one that holds a NUL byte.
+                if (entry.key.bytes.len == 0 or std.mem.indexOfScalar(u8, entry.key.bytes, 0) != null) return error.InvalidZonKey;
+                if (!bulk.validUtf8(entry.key.bytes)) return error.InvalidUtf8;
                 try object.fieldPrefix(entry.key.bytes);
                 try writeZonValue(serializer, entry.value);
             }
@@ -563,120 +579,79 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
 fn writeBson(writer: *std.Io.Writer, value: Value) !void {
     if (value != .object) return error.BsonRootMustBeDocument;
 
+    // The format's `append` functions allocate from this.
     var buffer: std.ArrayListUnmanaged(u8) = .empty;
-    defer buffer.deinit(std.heap.smp_allocator);
+    defer buffer.deinit(std.heap.page_allocator);
 
-    try encodeBsonDocument(&buffer, value.object, false);
+    try appendBsonContainer(&buffer, value);
     try writer.writeAll(buffer.items);
 }
 
-fn encodeBsonDocument(buffer: *std.ArrayListUnmanaged(u8), entries: []const Entry, as_array: bool) anyerror!void {
-    const allocator = std.heap.smp_allocator;
-    const length_offset = buffer.items.len;
-    try buffer.appendNTimes(allocator, 0, 4);
-
-    for (entries, 0..) |entry, index| {
-        const key = if (as_array)
-            try std.fmt.allocPrint(allocator, "{}", .{index})
-        else
-            entry.key.bytes;
-        defer if (as_array) allocator.free(key);
-        try encodeBsonElement(buffer, key, entry.value);
+/// Appends the document of an object, or of an array, whose keys are the indexes of its items.
+fn appendBsonContainer(buffer: *std.ArrayListUnmanaged(u8), value: Value) anyerror!void {
+    const start = buffer.items.len;
+    try bson_format.appendInt32Payload(buffer, 0);
+    switch (value) {
+        .object => |entries| for (entries) |entry| {
+            // A key ends at its NUL byte.
+            if (std.mem.indexOfScalar(u8, entry.key.bytes, 0) != null) return error.InvalidBsonKey;
+            if (!bulk.validUtf8(entry.key.bytes)) return error.InvalidUtf8;
+            try appendBsonElement(buffer, .{ .field = entry.key.bytes }, entry.value);
+        },
+        .array => |items| for (items, 0..) |item, index| try appendBsonElement(buffer, .{ .array_index = index }, item),
+        else => unreachable,
     }
-
-    try buffer.append(allocator, 0x00);
-
-    const total_len = buffer.items.len - length_offset;
-    std.mem.writeInt(i32, buffer.items[length_offset .. length_offset + 4][0..4], @intCast(total_len), .little);
+    try buffer.append(std.heap.page_allocator, 0x00);
+    try bson_format.writeInt32Prefix(buffer.items[start..][0..4], buffer.items.len - start);
 }
 
-fn encodeBsonElement(buffer: *std.ArrayListUnmanaged(u8), key: []const u8, value: Value) anyerror!void {
-    const allocator = std.heap.smp_allocator;
-
-    try buffer.append(allocator, bsonTypeTag(value));
-    try buffer.appendSlice(allocator, key);
-    try buffer.append(allocator, 0x00);
-
+fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.ElementSlot, value: Value) anyerror!void {
+    const allocator = std.heap.page_allocator;
     switch (value) {
-        .null => {},
-        .bool => |b| try buffer.append(allocator, if (b) 0x01 else 0x00),
+        .null => try bson_format.appendElementHeader(buffer, .null, slot),
+        .bool => |b| {
+            try bson_format.appendElementHeader(buffer, .bool, slot);
+            try buffer.append(allocator, @intFromBool(b));
+        },
         .integer => |n| {
-            if (std.math.cast(i32, n)) |small| {
-                var bytes: [4]u8 = undefined;
-                std.mem.writeInt(i32, &bytes, small, .little);
-                try buffer.appendSlice(allocator, &bytes);
-            } else {
-                var bytes: [8]u8 = undefined;
-                std.mem.writeInt(i64, &bytes, std.math.cast(i64, n) orelse return error.IntegerOverflow, .little);
-                try buffer.appendSlice(allocator, &bytes);
-            }
+            var bytes: [8]u8 = undefined;
+            const encoded = try bson_format.encodeInteger(&bytes, n);
+            try bson_format.appendElementHeader(buffer, encoded.tag, slot);
+            try buffer.appendSlice(allocator, encoded.bytes);
         },
         .float => |n| {
+            try bson_format.appendElementHeader(buffer, .double, slot);
             var bytes: [8]u8 = undefined;
             std.mem.writeInt(u64, &bytes, @bitCast(n), .little);
             try buffer.appendSlice(allocator, &bytes);
         },
-        .string => |s| try appendBsonString(buffer, s.bytes),
-        .bytes => |bytes_value| {
-            var len_bytes: [4]u8 = undefined;
-            std.mem.writeInt(i32, &len_bytes, @intCast(bytes_value.bytes.len), .little);
-            try buffer.appendSlice(allocator, &len_bytes);
+        .string => |text| {
+            try bson_format.appendElementHeader(buffer, .string, slot);
+            try bson_format.appendText(buffer, text.bytes, false);
+        },
+        .bytes => |data| {
+            try bson_format.appendElementHeader(buffer, .binary, slot);
+            try bson_format.appendInt32Payload(buffer, data.bytes.len);
+            // Subtype 0: bytes of no particular kind.
             try buffer.append(allocator, 0x00);
-            try buffer.appendSlice(allocator, bytes_value.bytes);
+            try buffer.appendSlice(allocator, data.bytes);
         },
-        .array => |items| {
-            var entries = try allocator.alloc(Entry, items.len);
-            defer allocator.free(entries);
-            for (items, 0..) |item, index| {
-                entries[index] = .{
-                    .key = .{
-                        .bytes = "",
-                        .allocated = false,
-                    },
-                    .value = item,
-                };
-            }
-            try encodeBsonDocument(buffer, entries, true);
+        .array => {
+            try bson_format.appendElementHeader(buffer, .array, slot);
+            try appendBsonContainer(buffer, value);
         },
-        .object => |entries| try encodeBsonDocument(buffer, entries, false),
+        .object => {
+            try bson_format.appendElementHeader(buffer, .document, slot);
+            try appendBsonContainer(buffer, value);
+        },
     }
 }
 
-fn bsonTypeTag(value: Value) u8 {
-    return switch (value) {
-        .float => 0x01,
-        .string => 0x02,
-        .object => 0x03,
-        .array => 0x04,
-        .bytes => 0x05,
-        .bool => 0x08,
-        .null => 0x0a,
-        .integer => |n| if (std.math.cast(i32, n) != null) 0x10 else 0x12,
-    };
-}
-
-fn appendBsonString(buffer: *std.ArrayListUnmanaged(u8), value: []const u8) anyerror!void {
-    const allocator = std.heap.smp_allocator;
-    var len_bytes: [4]u8 = undefined;
-    std.mem.writeInt(i32, &len_bytes, @intCast(value.len + 1), .little);
-    try buffer.appendSlice(allocator, &len_bytes);
-    try buffer.appendSlice(allocator, value);
-    try buffer.append(allocator, 0x00);
-}
-
-fn writeJsonByteArray(writer: *std.Io.Writer, bytes: []const u8) !void {
+/// Bytes in a text format: an array of integers.
+fn writeByteArray(writer: *std.Io.Writer, bytes: []const u8, comptime separator: []const u8) !void {
     try writer.writeByte('[');
     for (bytes, 0..) |byte, index| {
-        if (index != 0) try writer.writeByte(',');
-        try writer.print("{}", .{byte});
-    }
-    try writer.writeByte(']');
-}
-
-fn writeYamlByteArray(writer: *std.Io.Writer, bytes: []const u8, _: usize) !void {
-    try writer.writeByte('[');
-    for (bytes, 0..) |byte, index| {
-        if (index != 0) try writer.writeAll(", ");
+        if (index != 0) try writer.writeAll(separator);
         try writer.print("{}", .{byte});
     }
     try writer.writeByte(']');
@@ -687,15 +662,8 @@ fn writeTomlScalarLike(writer: *std.Io.Writer, value: Value) !void {
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| try toml_format.writeFloat(writer, n),
-        .string => |s| try writeDoubleQuotedString(writer, s.bytes),
-        .bytes => |bytes| {
-            try writer.writeByte('[');
-            for (bytes.bytes, 0..) |byte, index| {
-                if (index != 0) try writer.writeAll(", ");
-                try writer.print("{}", .{byte});
-            }
-            try writer.writeByte(']');
-        },
+        .string => |s| try toml_format.writeBasicString(writer, s.bytes),
+        .bytes => |bytes| try writeByteArray(writer, bytes.bytes, ", "),
         .array => |items| {
             try writer.writeByte('[');
             for (items, 0..) |item, index| {
@@ -709,22 +677,9 @@ fn writeTomlScalarLike(writer: *std.Io.Writer, value: Value) !void {
     }
 }
 
-fn isTomlScalarLike(value: Value) bool {
-    return switch (value) {
-        .bool, .integer, .float, .string, .bytes => true,
-        .array => |items| blk: {
-            for (items) |item| {
-                if (!isTomlScalarLike(item)) break :blk false;
-            }
-            break :blk true;
-        },
-        else => false,
-    };
-}
-
-fn isTomlArrayOfTables(items: []const Value) bool {
-    if (items.len == 0) return false;
-    for (items) |item| {
+fn isTomlArrayOfTables(value: Value) bool {
+    if (value != .array or value.array.len == 0) return false;
+    for (value.array) |item| {
         if (item != .object) return false;
     }
     return true;
@@ -740,218 +695,6 @@ fn isYamlInline(value: Value) bool {
 
 fn writeIndent(writer: *std.Io.Writer, indent: usize) !void {
     for (0..indent) |_| try writer.writeByte(' ');
-}
-
-fn writeDoubleQuotedString(writer: *std.Io.Writer, value: []const u8) !void {
-    try writer.writeByte('"');
-    for (value) |byte| {
-        switch (byte) {
-            '"' => try writer.writeAll("\\\""),
-            '\\' => try writer.writeAll("\\\\"),
-            '\x08' => try writer.writeAll("\\b"),
-            '\x0c' => try writer.writeAll("\\f"),
-            '\n' => try writer.writeAll("\\n"),
-            '\r' => try writer.writeAll("\\r"),
-            '\t' => try writer.writeAll("\\t"),
-            0...7, 0x0b, 0x0e...31 => try writer.print("\\u{X:0>4}", .{byte}),
-            else => try writer.writeByte(byte),
-        }
-    }
-    try writer.writeByte('"');
-}
-
-fn writeTomlKey(writer: *std.Io.Writer, key: []const u8) !void {
-    try writeDoubleQuotedString(writer, key);
-}
-
-fn writeCborInteger(writer: *std.Io.Writer, value: i128) !void {
-    if (value >= 0) {
-        try writeCborMajor(writer, 0, std.math.cast(u64, value) orelse return error.IntegerOverflow);
-    } else {
-        const encoded = std.math.cast(u64, -value - 1) orelse return error.IntegerOverflow;
-        try writeCborMajor(writer, 1, encoded);
-    }
-}
-
-fn writeCborFloat(writer: *std.Io.Writer, value: f64) !void {
-    try writer.writeByte(0xfb);
-    var bytes: [8]u8 = undefined;
-    std.mem.writeInt(u64, &bytes, @bitCast(value), .big);
-    try writer.writeAll(&bytes);
-}
-
-fn writeCborStringLike(writer: *std.Io.Writer, major: u8, value: []const u8) !void {
-    try writeCborMajor(writer, major, value.len);
-    try writer.writeAll(value);
-}
-
-fn writeCborMajor(writer: *std.Io.Writer, major: u8, value: usize) !void {
-    if (value < 24) {
-        try writer.writeByte((major << 5) | @as(u8, @intCast(value)));
-        return;
-    }
-
-    if (value <= std.math.maxInt(u8)) {
-        try writer.writeByte((major << 5) | 24);
-        try writer.writeByte(@intCast(value));
-        return;
-    }
-
-    if (value <= std.math.maxInt(u16)) {
-        try writer.writeByte((major << 5) | 25);
-        var bytes: [2]u8 = undefined;
-        std.mem.writeInt(u16, &bytes, @intCast(value), .big);
-        try writer.writeAll(&bytes);
-        return;
-    }
-
-    if (value <= std.math.maxInt(u32)) {
-        try writer.writeByte((major << 5) | 26);
-        var bytes: [4]u8 = undefined;
-        std.mem.writeInt(u32, &bytes, @intCast(value), .big);
-        try writer.writeAll(&bytes);
-        return;
-    }
-
-    try writer.writeByte((major << 5) | 27);
-    var bytes: [8]u8 = undefined;
-    std.mem.writeInt(u64, &bytes, @intCast(value), .big);
-    try writer.writeAll(&bytes);
-}
-
-const MsgpackStringKind = enum {
-    string,
-    binary,
-};
-
-fn writeMsgpackInteger(writer: *std.Io.Writer, value: i128) !void {
-    if (value >= 0) {
-        const unsigned = std.math.cast(u64, value) orelse return error.IntegerOverflow;
-        if (unsigned <= 0x7f) {
-            try writer.writeByte(@intCast(unsigned));
-        } else if (unsigned <= std.math.maxInt(u8)) {
-            try writer.writeByte(0xcc);
-            try writer.writeByte(@intCast(unsigned));
-        } else if (unsigned <= std.math.maxInt(u16)) {
-            try writer.writeByte(0xcd);
-            var bytes: [2]u8 = undefined;
-            std.mem.writeInt(u16, &bytes, @intCast(unsigned), .big);
-            try writer.writeAll(&bytes);
-        } else if (unsigned <= std.math.maxInt(u32)) {
-            try writer.writeByte(0xce);
-            var bytes: [4]u8 = undefined;
-            std.mem.writeInt(u32, &bytes, @intCast(unsigned), .big);
-            try writer.writeAll(&bytes);
-        } else {
-            try writer.writeByte(0xcf);
-            var bytes: [8]u8 = undefined;
-            std.mem.writeInt(u64, &bytes, unsigned, .big);
-            try writer.writeAll(&bytes);
-        }
-        return;
-    }
-
-    if (value >= -32) {
-        try writer.writeByte(@bitCast(@as(i8, @intCast(value))));
-    } else if (value >= std.math.minInt(i8)) {
-        try writer.writeByte(0xd0);
-        try writer.writeByte(@bitCast(@as(i8, @intCast(value))));
-    } else if (value >= std.math.minInt(i16)) {
-        try writer.writeByte(0xd1);
-        var bytes: [2]u8 = undefined;
-        std.mem.writeInt(i16, &bytes, @intCast(value), .big);
-        try writer.writeAll(&bytes);
-    } else if (value >= std.math.minInt(i32)) {
-        try writer.writeByte(0xd2);
-        var bytes: [4]u8 = undefined;
-        std.mem.writeInt(i32, &bytes, @intCast(value), .big);
-        try writer.writeAll(&bytes);
-    } else {
-        try writer.writeByte(0xd3);
-        var bytes: [8]u8 = undefined;
-        std.mem.writeInt(i64, &bytes, std.math.cast(i64, value) orelse return error.IntegerOverflow, .big);
-        try writer.writeAll(&bytes);
-    }
-}
-
-fn writeMsgpackFloat(writer: *std.Io.Writer, value: f64) !void {
-    try writer.writeByte(0xcb);
-    var bytes: [8]u8 = undefined;
-    std.mem.writeInt(u64, &bytes, @bitCast(value), .big);
-    try writer.writeAll(&bytes);
-}
-
-fn writeMsgpackStringLike(writer: *std.Io.Writer, kind: MsgpackStringKind, value: []const u8) !void {
-    switch (kind) {
-        .string => {
-            if (value.len <= 31) {
-                try writer.writeByte(0xa0 | @as(u8, @intCast(value.len)));
-            } else if (value.len <= std.math.maxInt(u8)) {
-                try writer.writeByte(0xd9);
-                try writer.writeByte(@intCast(value.len));
-            } else if (value.len <= std.math.maxInt(u16)) {
-                try writer.writeByte(0xda);
-                var bytes: [2]u8 = undefined;
-                std.mem.writeInt(u16, &bytes, @intCast(value.len), .big);
-                try writer.writeAll(&bytes);
-            } else {
-                try writer.writeByte(0xdb);
-                var bytes: [4]u8 = undefined;
-                std.mem.writeInt(u32, &bytes, @intCast(value.len), .big);
-                try writer.writeAll(&bytes);
-            }
-        },
-        .binary => {
-            if (value.len <= std.math.maxInt(u8)) {
-                try writer.writeByte(0xc4);
-                try writer.writeByte(@intCast(value.len));
-            } else if (value.len <= std.math.maxInt(u16)) {
-                try writer.writeByte(0xc5);
-                var bytes: [2]u8 = undefined;
-                std.mem.writeInt(u16, &bytes, @intCast(value.len), .big);
-                try writer.writeAll(&bytes);
-            } else {
-                try writer.writeByte(0xc6);
-                var bytes: [4]u8 = undefined;
-                std.mem.writeInt(u32, &bytes, @intCast(value.len), .big);
-                try writer.writeAll(&bytes);
-            }
-        },
-    }
-
-    try writer.writeAll(value);
-}
-
-fn writeMsgpackArrayHeader(writer: *std.Io.Writer, len: usize) !void {
-    if (len <= 15) {
-        try writer.writeByte(0x90 | @as(u8, @intCast(len)));
-    } else if (len <= std.math.maxInt(u16)) {
-        try writer.writeByte(0xdc);
-        var bytes: [2]u8 = undefined;
-        std.mem.writeInt(u16, &bytes, @intCast(len), .big);
-        try writer.writeAll(&bytes);
-    } else {
-        try writer.writeByte(0xdd);
-        var bytes: [4]u8 = undefined;
-        std.mem.writeInt(u32, &bytes, @intCast(len), .big);
-        try writer.writeAll(&bytes);
-    }
-}
-
-fn writeMsgpackMapHeader(writer: *std.Io.Writer, len: usize) !void {
-    if (len <= 15) {
-        try writer.writeByte(0x80 | @as(u8, @intCast(len)));
-    } else if (len <= std.math.maxInt(u16)) {
-        try writer.writeByte(0xde);
-        var bytes: [2]u8 = undefined;
-        std.mem.writeInt(u16, &bytes, @intCast(len), .big);
-        try writer.writeAll(&bytes);
-    } else {
-        try writer.writeByte(0xdf);
-        var bytes: [4]u8 = undefined;
-        std.mem.writeInt(u32, &bytes, @intCast(len), .big);
-        try writer.writeAll(&bytes);
-    }
 }
 
 test "Value roundtrips across self-describing formats" {

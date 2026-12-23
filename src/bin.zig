@@ -9,14 +9,20 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const bulk = @import("bulk.zig");
 const StringToken = typed.StringToken;
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
+    /// Skips the UTF-8 check of text and keys, for input that has been checked already.
+    trusted_text: bool = false,
 };
-pub const WriteConfig = struct {};
+pub const WriteConfig = struct {
+    /// Skips the UTF-8 check of the text a write is given, for text that is known to be valid.
+    trusted_text: bool = false,
+};
 pub const ParseError = anyerror;
 
 const ArrayFrame = struct {
@@ -24,15 +30,18 @@ const ArrayFrame = struct {
 };
 
 pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BinSerializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{});
     return BinSerializer(@TypeOf(cfg)).init(writer, cfg);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BinDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
     return BinDeserializer(@TypeOf(cfg)).initOwned(input, cfg);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !BinDeserializer(@TypeOf(cfg)) {
+    comptime meta.checkOptions(ReadConfig, cfg, &.{});
     _ = allocator;
     return BinDeserializer(@TypeOf(cfg)).initBorrowed(input, cfg);
 }
@@ -73,16 +82,19 @@ pub fn BinSerializer(comptime Config: type) type {
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(value)) return error.InvalidUtf8;
             try writeVarUInt(self.writer, value.len);
             try self.writer.writeAll(value);
         }
 
+        /// Bytes are not text: any are written.
         pub fn emitBytes(self: *Self, value: []const u8) !void {
-            try self.emitString(value);
+            try writeVarUInt(self.writer, value.len);
+            try self.writer.writeAll(value);
         }
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
-            try self.emitInteger(@intFromEnum(value));
+            try self.emitInteger(@backingInt(value));
         }
 
         pub fn beginStruct(self: *Self, comptime T: type) !void {
@@ -156,6 +168,10 @@ pub fn BinDeserializer(comptime Config: type) type {
         can_borrow_strings: bool,
         array_stack: [128]ArrayFrame = undefined,
         array_stack_len: usize = 0,
+        /// The pointers being read into: with the open arrays, the nesting of the value.
+        pointer_depth: usize = 0,
+        /// What the lists of items that take no input have claimed of `max_input_bytes`.
+        claimed: usize = 0,
 
         const Self = @This();
 
@@ -193,6 +209,37 @@ pub fn BinDeserializer(comptime Config: type) type {
 
         pub fn errorOffset(self: *Self) usize {
             return self.index;
+        }
+
+        /// The bytes not read yet, and the containers open: what bounds the memory a stated length gets (`sizing.firstItems`).
+        pub fn bytesLeft(self: *Self) usize {
+            return self.input.len - self.index;
+        }
+
+        pub fn openDepth(self: *Self) usize {
+            return self.array_stack_len + self.pointer_depth;
+        }
+
+        /// The typed layer reads the target of a `*T` between these two. A recursive type is bounded here, as the input
+        /// states no type of its own that would end it.
+        pub fn enterPointer(self: *Self) !void {
+            try self.checkNesting();
+            self.pointer_depth += 1;
+        }
+
+        pub fn leavePointer(self: *Self) void {
+            self.pointer_depth -= 1;
+        }
+
+        fn checkNesting(self: *Self) !void {
+            if (self.openDepth() >= self.array_stack.len) return error.BinaryNestingTooDeep;
+        }
+
+        /// A list whose items take no input is held by no byte of it. All of them together may take `max_input_bytes`,
+        /// each item counted with the `weight` of its memory, and as one at least.
+        pub fn claimFreeItems(self: *Self, count: usize, weight: usize) !void {
+            if (count > (effectiveMaxInputBytes(self.cfg) - self.claimed) / weight) return error.LengthOutOfBounds;
+            self.claimed += count * weight;
         }
 
         pub fn readOptionalPresent(self: *Self) !bool {
@@ -250,7 +297,9 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
-            return try self.readLengthPrefixedBytes(allocator);
+            const token = try self.readLengthPrefixedBytes(allocator);
+            if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(token.bytes)) return error.InvalidUtf8;
+            return token;
         }
 
         pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
@@ -258,14 +307,12 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArray(self: *Self) !void {
-            if (self.array_stack_len == self.array_stack.len) return error.BinaryNestingTooDeep;
-            self.array_stack[self.array_stack_len] = .{ .remaining = try self.readVarUInt() };
-            self.array_stack_len += 1;
+            _ = try self.beginArrayLen();
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
-            const len = try self.readVarUInt();
-            if (self.array_stack_len == self.array_stack.len) return error.BinaryNestingTooDeep;
+            const len = try self.readLen();
+            try self.checkNesting();
             self.array_stack[self.array_stack_len] = .{ .remaining = len };
             self.array_stack_len += 1;
             return len;
@@ -298,7 +345,7 @@ pub fn BinDeserializer(comptime Config: type) type {
 
         fn readLengthPrefixedBytes(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
-            const len = try self.readVarUInt();
+            const len = try self.readLen();
             if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
             const bytes = self.input[self.index .. self.index + len];
             self.index += len;
@@ -309,30 +356,29 @@ pub fn BinDeserializer(comptime Config: type) type {
             };
         }
 
-        fn readVarUInt(self: *Self) !usize {
+        fn readLen(self: *Self) !usize {
+            return std.math.cast(usize, try self.readVarUInt()) orelse error.IntegerOverflow;
+        }
+
+        fn readVarUInt(self: *Self) !u64 {
             var shift: u6 = 0;
             var value: u64 = 0;
 
             while (true) {
                 const byte = try self.readByte();
+                // The tenth byte holds the one bit left of 64, and no byte follows it.
+                if (shift == 63 and byte > 1) return error.IntegerOverflow;
                 value |= @as(u64, byte & 0x7f) << shift;
                 if ((byte & 0x80) == 0) break;
-                if (shift >= 63) return error.IntegerOverflow;
                 shift += 7;
             }
 
-            return std.math.cast(usize, value) orelse error.IntegerOverflow;
+            return value;
         }
 
         fn readVarInt(self: *Self) !i64 {
             const zigzag = try self.readVarUInt();
-            if ((zigzag & 1) == 0) {
-                return std.math.cast(i64, zigzag >> 1) orelse error.IntegerOverflow;
-            }
-
-            const magnitude = (zigzag >> 1) + 1;
-            const positive = std.math.cast(i64, magnitude) orelse return error.IntegerOverflow;
-            return -positive;
+            return @bitCast((zigzag >> 1) ^ (0 -% (zigzag & 1)));
         }
 
         fn readByte(self: *Self) !u8 {
@@ -382,9 +428,7 @@ pub fn deserializeWith(
 ) ParseError!T {
     var deserializer = try readerDeserializer(allocator, reader, read_cfg);
     defer deserializer.deinit(allocator);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSlice(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -399,9 +443,7 @@ pub fn parseSliceWith(
     comptime read_cfg: anytype,
 ) ParseError!T {
     var deserializer = try sliceDeserializer(allocator, input, read_cfg);
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 pub fn parseSliceAliased(comptime T: type, allocator: Allocator, input: []const u8) ParseError!T {
@@ -415,27 +457,23 @@ pub fn parseSliceAliasedWith(
     comptime serde_cfg: anytype,
     comptime read_cfg: anytype,
 ) ParseError!T {
-    var deserializer = try sliceDeserializer(allocator, input, .{
-        .max_input_bytes = effectiveMaxInputBytes(read_cfg),
-        .borrow_strings = true,
-    });
-    const value = try typed.deserialize(T, allocator, &deserializer, serde_cfg);
-    try deserializer.finish();
-    return value;
+    var deserializer = try sliceDeserializer(allocator, input, read_cfg);
+    deserializer.can_borrow_strings = true;
+    return typed.readWhole(T, allocator, &deserializer, serde_cfg);
 }
 
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_int => {
             if (value >= 0) {
-                try writeVarUInt(writer, std.math.cast(usize, value) orelse return error.IntegerOverflow);
+                try writeVarUInt(writer, std.math.cast(u64, value) orelse return error.IntegerOverflow);
             } else {
                 try writeVarInt(writer, std.math.cast(i64, value) orelse return error.IntegerOverflow);
             }
         },
         .int => |info| {
             if (info.signedness == .unsigned) {
-                try writeVarUInt(writer, std.math.cast(usize, value) orelse return error.IntegerOverflow);
+                try writeVarUInt(writer, std.math.cast(u64, value) orelse return error.IntegerOverflow);
             } else {
                 try writeVarInt(writer, std.math.cast(i64, value) orelse return error.IntegerOverflow);
             }
@@ -457,8 +495,8 @@ fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     }
 }
 
-fn writeVarUInt(writer: *std.Io.Writer, value: usize) !void {
-    var current: u64 = @intCast(value);
+fn writeVarUInt(writer: *std.Io.Writer, value: u64) !void {
+    var current = value;
     while (true) {
         var byte: u8 = @truncate(current & 0x7f);
         current >>= 7;
@@ -470,7 +508,7 @@ fn writeVarUInt(writer: *std.Io.Writer, value: usize) !void {
 
 fn writeVarInt(writer: *std.Io.Writer, value: i64) !void {
     const zigzag: u64 = @bitCast((value << 1) ^ (value >> 63));
-    try writeVarUInt(writer, std.math.cast(usize, zigzag) orelse return error.IntegerOverflow);
+    try writeVarUInt(writer, zigzag);
 }
 
 fn writeLittle(writer: *std.Io.Writer, value: anytype) !void {
@@ -482,13 +520,18 @@ fn writeLittle(writer: *std.Io.Writer, value: anytype) !void {
     try writer.writeAll(&buffer);
 }
 
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
+fn effectiveMaxInputBytes(cfg: anytype) usize {
     if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
     return (ReadConfig{}).max_input_bytes;
 }
 
 fn effectiveBorrowStrings(cfg: anytype) bool {
     if (comptime meta.hasField(@TypeOf(cfg), "borrow_strings")) return cfg.borrow_strings;
+    return false;
+}
+
+fn effectiveTrustedText(cfg: anytype) bool {
+    if (comptime meta.hasField(@TypeOf(cfg), "trusted_text")) return cfg.trusted_text;
     return false;
 }
 

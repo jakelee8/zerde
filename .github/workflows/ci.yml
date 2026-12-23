@@ -47,11 +47,38 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: python3 tests/mutants.py --check
 
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: zig fmt --check build.zig src bin examples bench/*.zig tests/*.zig tests/compile_fail tests/jcs
+
       - name: Build examples
         run: zig build examples
 
       - name: Build transcoder CLI
         run: zig build transcode
+
+  modes:
+    name: Test (${{ matrix.options }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        options:
+          - -Doptimize=ReleaseSafe
+          - -Doptimize=ReleaseFast
+          - -Dtarget=x86-linux-musl
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      - name: Run test suite
+        run: zig build test ${{ matrix.options }}
 
   bench-build:
     name: Build Bench Harness

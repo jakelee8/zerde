@@ -251,11 +251,13 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/stream_check_depth.zig", "and this one's struct holds some: stream_check_depth.Inner" },
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },
         .{ "tests/compile_fail/wire_validate_bytes.zig", "so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)" },
+        .{ "tests/compile_fail/toml_list_of_struct_lists.zig", "TOML has no form here for a list of lists of structs: toml_list_of_struct_lists.Grid" },
         .{ "tests/compile_fail/allowed_tags_tuple.zig", "so write it as `&.{...}`: allowed_tags" },
         .{ "tests/compile_fail/allowed_key_kinds_tuple.zig", "so write it as `&.{...}`: cbor.MapKeyKind" },
         .{ "tests/compile_fail/encode_unbounded.zig", "has no bound a decode can rely on: max_items" },
         .{ "tests/compile_fail/encode_arena_size_unbounded.zig", "has no bound a decode can rely on: max_items" },
         .{ "tests/compile_fail/untagged_overlap_integer.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_integer.Bad" },
+        .{ "tests/compile_fail/untagged_overlap_open_enum.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_open_enum.Bad" },
         .{ "tests/compile_fail/untagged_overlap_nested.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_nested.Bad" },
         .{ "tests/compile_fail/untagged_overlap_bytes_json.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_overlap_bytes_json.Bad" },
         .{ "tests/compile_fail/untagged_no_kind_optional.zig", "an optional would take null a second time; a variant without payload takes null: untagged_no_kind_optional.Bad" },
@@ -276,7 +278,48 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/untagged_target_enum.zig", "so the variant of a number would depend on the target: untagged_target_enum.Bad" },
         .{ "tests/compile_fail/canonical_sorted_map.zig", "so it cannot sort sorted.SortedMap(u8): write it with json.serializeCanonical" },
         .{ "tests/compile_fail/canonical_render.zig", "so a canonical render would buffer each map, which a window cannot; read it with cbor.pullReader into json.valueWriter with `.canonical = true`" },
+        .{ "tests/compile_fail/option_type.zig", "`deny_unknown_field` is not a serde option: option_type.Bad" },
+        .{ "tests/compile_fail/option_type_nested.zig", "`rename` is not a serde option: option_type_nested.Bad" },
+        .{ "tests/compile_fail/option_call.zig", "`omit_nulls` is not a serde option: option_call.Bad" },
+        .{ "tests/compile_fail/option_call_extras.zig", "`extras` is not a serde option: option_call_extras.Bad" },
+        .{ "tests/compile_fail/option_field_name.zig", "serde.fields names `nam`, which is no field of: option_field_name.Bad" },
+        .{ "tests/compile_fail/option_field_name_call.zig", "serde.fields of this call names `nam`, which no type it reaches has: option_field_name_call.Bad" },
+        .{ "tests/compile_fail/option_field.zig", "`max_length` is not an option of a field: option_field.Bad" },
+        .{ "tests/compile_fail/option_hook_read.zig", "`max_length` is not an option of a field: option_hook_read.Child" },
+        .{ "tests/compile_fail/option_hook_write.zig", "`max_length` is not an option of a field: option_hook_write.Child" },
+        .{ "tests/compile_fail/option_field_elem.zig", "`rename` is not an option of a field: option_field_elem.Bad" },
+        .{ "tests/compile_fail/option_optional.zig", "`optional` applies to an optional field: option_optional.Bad" },
+        .{ "tests/compile_fail/option_optional_call.zig", "`optional` applies to an optional field: option_optional_call.Bad" },
+        .{ "tests/compile_fail/bound_range_text.zig", "`min` and `max` bound an integer, and `elem` the elements of a list: []const u8" },
+        .{ "tests/compile_fail/bound_length_integer.zig", "`min_len` and `max_len` bound a length: u32" },
+        .{ "tests/compile_fail/bound_elem_text.zig", "`elem` bounds the elements of a list: []const u8" },
+        .{ "tests/compile_fail/bound_elem_bytes.zig", "`elem` bounds the elements of a list: typed.ByteString" },
+        .{ "tests/compile_fail/read_comptime_field.zig", "comptime struct fields are not supported: read_comptime_field.Bad.version" },
+        .{ "tests/compile_fail/read_tuple.zig", "zerde cannot deserialize struct { u8, u8 }" },
+        .{ "tests/compile_fail/read_unsupported.zig", "zerde cannot deserialize fn () void" },
+        .{ "tests/compile_fail/read_sentinel_slice.zig", "zerde cannot deserialize [:0]const u8" },
+        .{ "tests/compile_fail/read_aligned_slice.zig", "zerde cannot deserialize []align(64) const u32" },
+        .{ "tests/compile_fail/read_array_list.zig", "read a list into a slice, not into: array_list.Aligned(u32,null)" },
+        .{ "tests/compile_fail/option_format_zon.zig", "`max_input` is not an option of: zon_read.ReadConfig" },
+        .{ "tests/compile_fail/option_format_json.zig", "`max_depth` is not an option of: json.WriteConfig" },
+        .{ "tests/compile_fail/option_format_cbor.zig", "`max_item` is not an option of: cbor.ReadConfig" },
+        .{ "tests/compile_fail/option_format_bin.zig", "`max_depth` is not an option of: bin.ReadConfig" },
+        .{ "tests/compile_fail/option_format_msgpack.zig", "`max_items` is not an option of: msgpack.ReadConfig" },
+        .{ "tests/compile_fail/option_format_bson.zig", "`trust_text` is not an option of: bson.ReadConfig" },
+        .{ "tests/compile_fail/option_pull_reader.zig", "`depth` is not an option of: json.ReadConfig" },
+        .{ "tests/compile_fail/option_value_writer.zig", "`determinstic` is not an option of: cbor.WriteConfig" },
+        .{ "tests/compile_fail/option_resumable.zig", "`max_strings` is not an option of: cbor.ReadConfig" },
+        .{ "tests/compile_fail/option_wire.zig", "`max_input` is not an option of: json.ReadConfig" },
+        .{ "tests/compile_fail/option_format_toml.zig", "`max_bytes` is not an option of: toml_read.ReadConfig" },
+        .{ "tests/compile_fail/option_format_yaml.zig", "`indent` is not an option of: yaml.WriteConfig" },
         .{ "tests/compile_fail/stream_check_untagged_depth.zig", "and this one's struct holds some: stream_check_untagged_depth.Inner" },
+        .{ "tests/compile_fail/bson_key_nul.zig", "a BSON key cannot hold a NUL byte: bson_key_nul.Renamed" },
+        .{ "tests/compile_fail/msgpack_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_write.Named" },
+        .{ "tests/compile_fail/msgpack_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_read.Named" },
+        .{ "tests/compile_fail/bson_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_write.Named" },
+        .{ "tests/compile_fail/bson_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_read.Named" },
+        .{ "tests/compile_fail/wire_empty_item.zig", "a wire list item of size 0 has no wire layout: wire_empty_item.Empty" },
+        .{ "tests/compile_fail/wire_stream_default.zig", "a default text has no place in the stream (`StreamResumable`): wire_stream_default.Named" },
     }) |case| {
         const compile_fail = b.addTest(.{
             .root_module = b.createModule(.{
@@ -313,6 +356,18 @@ pub fn build(b: *std.Build) void {
         }),
     });
     test_step.dependOn(&wasm_verify.step);
+
+    // A dynamic `Value` in every format, and a typed BSON write, on a host without threads.
+    const wasm_value = b.addObject(.{
+        .name = "wasm-value",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wasm_value.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSmall,
+            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
+        }),
+    });
+    test_step.dependOn(&wasm_value.step);
 
     const examples_step = b.step("examples", "Compile native and WASM examples");
     inline for (.{
@@ -366,7 +421,7 @@ pub fn build(b: *std.Build) void {
                 // Real text for the string benchmarks: source with many quotes, newlines and backslashes, and prose.
                 .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("tests/typed_tests.zig") }) },
                 .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("src/cbor.zig") }) },
-                .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("README.md") }) },
+                .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("docs/formats.md") }) },
                 // The wire benchmark's corpus is files that do not change with the code it measures, so rows compare.
                 .{ .name = "wire_corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/common.zig") }) },
                 .{ .name = "wire_corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("vendor/zig-bson/src/root.zig") }) },

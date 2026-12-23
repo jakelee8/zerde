@@ -64,8 +64,9 @@ zig build bench-wire -Doptimize=ReleaseFast
 Benchmark workflow and benchmark-log conventions live in [bench/README.md](bench/README.md).
 That file also defines benchmark fairness policy: time the full public usage path, including any mandatory intermediate-representation conversion required by a compared library.
 The timing runner itself is built on `zBench`.
-GitHub Actions mirrors this setup with `.github/workflows/ci.yml`, which runs `zig build test`, the mutant check
-(`python3 tests/mutants.py --check`) and builds of the native library, wasm library, transcoder, examples and benchmark harness, and
+GitHub Actions mirrors this setup with `.github/workflows/ci.yml`, which runs `zig build test` in Debug on three
+systems and in ReleaseSafe, in ReleaseFast and for a 32-bit target (`-Dtarget=x86-linux-musl`) on Linux, the mutant check
+(`python3 tests/mutants.py --check`), the format check (`zig fmt --check`) and builds of the native library, wasm library, transcoder, examples and benchmark harness, and
 `.github/workflows/bench.yml` for full per-format benchmark runs on `main` and
 manual dispatches.
 Tagged commits on `main` are published through `.github/workflows/release.yml`.
@@ -129,7 +130,8 @@ Examples:
 
 ## Before Opening a Change
 
-- make sure `zig build test` passes
+- make sure `zig build test` passes, and `zig build test -Doptimize=ReleaseSafe`, `-Doptimize=ReleaseFast` and `-Dtarget=x86-linux-musl` when you changed code in `src/`: CI runs them, and undefined values and 32-bit lengths fail only there
+- make sure `zig fmt --check build.zig src bin examples bench/*.zig tests/*.zig tests/compile_fail tests/jcs` passes
 - run the relevant benchmark if you changed benchmarked code
 - update the relevant docs when workflow or capabilities change
 - keep corpus fixtures and corpus support code aligned when adding new roundtrip suites
