@@ -8,7 +8,7 @@ that a kill proves.
 
     python3 tests/mutants.py              # every mutant
     python3 tests/mutants.py 3 17         # by index
-    python3 tests/mutants.py --missing    # those that no run has killed yet
+    python3 tests/mutants.py --missing    # those that no run has killed yet (indexes narrow it)
     python3 tests/mutants.py --jobs 1     # one at a time
     python3 tests/mutants.py --check      # every pattern is still in the source, and every mutant is legal Zig (run it after editing src/)
 
@@ -1621,22 +1621,24 @@ class Worker(threading.Thread):
             text = file.read()
         mutated = mutate(text, mutant)
 
-        def fails(source, part, test):
+        def fails(source, cache, part, test):
             with open(path, "w") as file:
                 file.write(source)
-            status, output = self.zig("cache" if source is mutated else "control-cache", part, *([f"-Dtest-filter={test}"] if test else []))
+            status, output = self.zig(cache, part, *([f"-Dtest-filter={test}"] if test else []))
             return output if status != 0 else None
 
         try:
             for part, test in self.order(mutant[0], self.shared.hints.get(hint_key(mutant))):
-                if part not in self.parts or (output := fails(mutated, part, test)) is None:
+                if part not in self.parts or (output := fails(mutated, "cache", part, test)) is None:
                     continue
                 for hint in dict.fromkeys(filter(None, (named_test(output, self.parts), (part, None)))):
                     # Zig does not run a source again that has passed, and the comment makes it a new one.
                     self.controls += 1
-                    if (control := fails(f"{text}\n// {self.controls}\n", *hint)) is not None:
+                    if (control := fails(f"{text}\n// {self.controls}\n", "control-cache", *hint)) is not None:
                         return f"NO VERDICT: {hint[0]} fails without the mutant too: {first_error(control)}", None
-                    if fails(mutated, *hint) is not None:
+                    # A broken cache names no failed test. So a failure without a name has to come from the cache that the control just used,
+                    # and one with a name comes from the compile that the first run left.
+                    if fails(mutated, "cache" if hint[1] else "control-cache", *hint) is not None:
                         return f"KILLED by {hint[0]} {hint[1] and repr(hint[1]) or first_error(output)}", hint
             return "SURVIVED", None
         finally:
@@ -1645,6 +1647,8 @@ class Worker(threading.Thread):
 
 
 def first_error(output):
+    if "but not found:" in output:
+        return "[the expected compile error is gone]"
     error = re.search(r"error: \S.*", output)
     return f"[{error[0][:160]}]" if error else "[no error line]"
 
