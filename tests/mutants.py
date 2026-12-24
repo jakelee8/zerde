@@ -947,7 +947,7 @@ MUTANTS = [
     ("number_text.zig", "    if (shift < 0) return error.UnexpectedType;", "    "),
     ("number_text.zig", "if (odd_bits + shift > bits + 1) return error.IntegerOverflow;", "_ = odd_bits;"),
     ("number_text.zig", "    if (digits_seen == 0) return 0;\n    var exponent: i64 = 0;\n    if (at < text.len) exponent = saturatingExponent(text[at + 1 ..]);", "    var exponent: i64 = 0;\n    if (at < text.len) exponent = saturatingExponent(text[at + 1 ..]);"),
-    ("number_text.zig", "const Wide = @Int(.unsigned, @max(bits, 4) + 8);", "const Wide = @Int(.unsigned, @max(bits, 3) + 5);"),
+    ("number_text.zig", "const Wide = @Int(.unsigned, @max(bits + 4, 8));", "const Wide = @Int(.unsigned, @max(bits + 3, 8));"),
     ("number_text.zig", "last_zero_bits = @ctz(digit);", "last_zero_bits = 0;"),
     ("number_text.zig", "        if (in_fraction) fraction_digits += 1;\n        const digit = std.fmt.charToDigit(c, 16)", "        const digit = std.fmt.charToDigit(c, 16)", "    var last_zero_bits: usize = 0;\n    var fraction_digits: i64 = 0;", "    var last_zero_bits: usize = 0;\n    const fraction_digits: i64 = 0;"),
     ("number_text.zig", "const magnitude: Wide = (mantissa >> @intCast(last_zero_bits)) << @intCast(shift);", "const magnitude: Wide = mantissa << @intCast(shift);"),

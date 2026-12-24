@@ -199,6 +199,8 @@ test "a ZON integer field decides a hex float literal from its text, in base 2" 
     try expectZonFieldError(u8, error.UnexpectedType, "0x1p-1");
     try expectZonFieldError(u128, error.IntegerOverflow, "0x1p200");
     try expectZonFieldError(u8, error.IntegerOverflow, "0x1p8");
+    // The mantissa has 12 bits, the most that the check of an 8-bit field lets through.
+    try expectZonFieldError(u8, error.IntegerOverflow, "0x888p-3");
     // A mantissa of more than 113 significant bits is not rounded: one set bit worth 2^-4 is a fraction, and the same
     // mantissa shifted up is whole.
     try expectZonFieldError(u128, error.UnexpectedType, "0x1.000000000000000000000000000001p116");
