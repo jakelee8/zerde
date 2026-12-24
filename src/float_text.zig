@@ -80,6 +80,13 @@ pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!
     return @floatCast(if (negative) -magnitude else magnitude);
 }
 
+/// `parseDecimal` for a text whose grammar has no `_`, which std then reads right as an `f32` or an `f64`.
+pub fn parsePlain(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
+    const F = Fixed(T);
+    if (F == f32 or F == f64) return @floatCast(try std.fmt.parseFloat(F, text));
+    return parseDecimal(T, text);
+}
+
 /// `T` by its size: `parseFloat` does not take `c_longdouble`.
 fn Fixed(comptime T: type) type {
     return std.meta.Float(@bitSizeOf(T));

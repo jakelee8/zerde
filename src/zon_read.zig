@@ -46,8 +46,8 @@ const Frame = struct { node: Ast.Node.Index, index: usize = 0, array: bool };
 const Item = union(enum) {
     null,
     bool: bool,
-    int: Literal,
-    float: Literal,
+    int: Integer,
+    float: Float,
     char: u21,
     inf: bool,
     nan,
@@ -59,7 +59,15 @@ const Item = union(enum) {
     object,
 };
 
-const Literal = struct { negative: bool, text: []const u8 };
+/// `text` is the literal without the sign.
+const Integer = struct {
+    negative: bool,
+    text: []const u8,
+    /// The base stands for a magnitude beyond a `u64`.
+    magnitude: union(enum) { small: u64, big: std.zig.number_literal.Base },
+};
+
+const Float = struct { negative: bool, text: []const u8 };
 
 /// A name written with an escape: its token, and where its text is in `names`.
 const DecodedName = struct { token: Ast.TokenIndex, start: u32, len: u32 };
@@ -237,12 +245,11 @@ pub fn ZonDeserializer(comptime Config: type) type {
             return value;
         }
 
-        fn floatOfInteger(self: *Self, comptime T: type, literal: Literal) !T {
-            const magnitude: T = switch (std.zig.parseNumberLiteral(literal.text)) {
+        fn floatOfInteger(self: *Self, comptime T: type, literal: Integer) !T {
+            const magnitude: T = switch (literal.magnitude) {
                 // An `f128` holds every `u64`, so this rounds once.
-                .int => |value| @floatCast(@as(f128, @floatFromInt(value))),
-                .big_int => float_text.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber),
-                .float, .failure => unreachable, // `itemOf` makes these no integer
+                .small => |value| @floatCast(@as(f128, @floatFromInt(value))),
+                .big => float_text.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber),
             };
             return if (literal.negative) -magnitude else magnitude;
         }
@@ -645,13 +652,14 @@ fn word(text: []const u8) ?Item {
 
 /// What `node` is, in a tree that `validate` accepted.
 fn itemOf(ast: *const Ast, node: Ast.Node.Index) Item {
-    const text = ast.tokenSlice(ast.nodeMainToken(node));
+    // Zig's tokenizer finds the end of a token again, so its text is asked for only where the kind needs it.
+    const token = ast.nodeMainToken(node);
     return switch (ast.nodeTag(node)) {
         .string_literal, .multiline_string_literal => .string,
         .enum_literal => .name,
-        .number_literal => numberOf(false, text),
-        .char_literal => .{ .char = std.zig.parseCharLiteral(text).success },
-        .identifier => word(text).?,
+        .number_literal => numberOf(false, ast.tokenSlice(token)),
+        .char_literal => .{ .char = std.zig.parseCharLiteral(ast.tokenSlice(token)).success },
+        .identifier => word(ast.tokenSlice(token)).?,
         .negation => blk: {
             const operand = ast.nodeData(node).node;
             if (ast.nodeTag(operand) == .identifier) break :blk .{ .inf = true };
@@ -666,17 +674,21 @@ fn itemOf(ast: *const Ast, node: Ast.Node.Index) Item {
 }
 
 fn numberOf(negative: bool, text: []const u8) Item {
-    const literal: Literal = .{ .negative = negative, .text = text };
-    return if (std.zig.parseNumberLiteral(text) == .float) .{ .float = literal } else .{ .int = literal };
+    return switch (std.zig.parseNumberLiteral(text)) {
+        .int => |value| .{ .int = .{ .negative = negative, .text = text, .magnitude = .{ .small = value } } },
+        .big_int => |base| .{ .int = .{ .negative = negative, .text = text, .magnitude = .{ .big = base } } },
+        .float => .{ .float = .{ .negative = negative, .text = text } },
+        .failure => unreachable, // `checkNumber` refused it
+    };
 }
 
-fn integerOf(comptime T: type, literal: Literal) !T {
-    switch (std.zig.parseNumberLiteral(literal.text)) {
-        .int => |magnitude| {
+fn integerOf(comptime T: type, literal: Integer) !T {
+    switch (literal.magnitude) {
+        .small => |magnitude| {
             const value: i65 = magnitude;
             return std.math.cast(T, if (literal.negative) -value else value) orelse error.IntegerOverflow;
         },
-        .big_int => |base| {
+        .big => |base| {
             if (base == .decimal) return number_text.integerFromDecimal(T, literal.negative, literal.text);
             // One bit more than `T`: the magnitude of the smallest signed value fits.
             const Magnitude = @Int(.unsigned, @typeInfo(T).int.bits + 1);
@@ -687,14 +699,13 @@ fn integerOf(comptime T: type, literal: Literal) !T {
             const value: @Int(.signed, @typeInfo(T).int.bits + 2) = magnitude;
             return std.math.cast(T, if (literal.negative) -value else value) orelse error.IntegerOverflow;
         },
-        .float, .failure => unreachable, // `itemOf` makes these no integer
     }
 }
 
 /// The integer that a float literal has as its exact value, from its text. A decimal literal goes to
 /// `number_text.integerFromDecimal`, a hex float to `integerFromHexFloat`, so no value is rounded, and a literal with
 /// a fraction left is `error.UnexpectedType`, one out of range `error.IntegerOverflow`.
-fn integerFromFloatLiteral(comptime T: type, literal: Literal) !T {
+fn integerFromFloatLiteral(comptime T: type, literal: Float) !T {
     const text = literal.text;
     if (text.len > 1 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) {
         return number_text.integerFromHexFloat(T, literal.negative, text);

@@ -2397,7 +2397,7 @@ fn rawKeyIs(raw: []const u8, name: []const u8) bool {
 /// JSON has no way to write and no field means, so it is `error.FloatOutOfRange`. One too small
 /// rounds to zero or a subnormal, a loss of precision RFC 8259 §6 leaves to the implementation.
 fn parseFiniteFloat(comptime T: type, slice: []const u8) error{ InvalidNumber, FloatOutOfRange }!T {
-    const value = float_text.parse(T, slice) catch return error.InvalidNumber;
+    const value = float_text.parsePlain(T, slice) catch return error.InvalidNumber;
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;
 }
