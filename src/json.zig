@@ -12,7 +12,7 @@ const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
 const number_text = @import("number_text.zig");
-const wide_float = @import("wide_float.zig");
+const float_text = @import("float_text.zig");
 const repeat = @import("repeat.zig");
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -1976,7 +1976,7 @@ fn canonicalFloatText(buffer: *[float_text_max]u8, value: anytype) error{ NonFin
     const text = canonicalNumberText(buffer, wide);
     // A reader takes an `f80` or an `f128` from the text itself, not through `f64`, so the text must give this value back as that type.
     if (comptime T != comptime_float and @bitSizeOf(T) > 64) {
-        const back = wide_float.parse(T, text) catch return error.InexactNumber;
+        const back = float_text.parse(T, text) catch return error.InexactNumber;
         if (back != value) return error.InexactNumber;
     }
     return text;
@@ -2397,7 +2397,7 @@ fn rawKeyIs(raw: []const u8, name: []const u8) bool {
 /// JSON has no way to write and no field means, so it is `error.FloatOutOfRange`. One too small
 /// rounds to zero or a subnormal, a loss of precision RFC 8259 §6 leaves to the implementation.
 fn parseFiniteFloat(comptime T: type, slice: []const u8) error{ InvalidNumber, FloatOutOfRange }!T {
-    const value = wide_float.parse(T, slice) catch return error.InvalidNumber;
+    const value = float_text.parse(T, slice) catch return error.InvalidNumber;
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;
 }

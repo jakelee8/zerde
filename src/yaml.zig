@@ -13,6 +13,7 @@ const read_impl = @import("yaml_read.zig");
 const json_format = @import("json.zig");
 const bulk = @import("bulk.zig");
 const document = @import("document.zig");
+const float_text = @import("float_text.zig");
 const root = @import("root.zig");
 const diagnostic_mod = @import("diagnostic.zig");
 
@@ -249,7 +250,7 @@ pub fn YamlSerializer(comptime Config: type) type {
         }
 
         fn pushObject(self: *Self, frame: ObjectFrame) !void {
-            self.depth = try deeper(self.depth);
+            self.depth = try document.deeper(self.depth, error.YamlNestingTooDeep);
             self.object_stack[self.object_len] = frame;
             self.object_len += 1;
         }
@@ -265,7 +266,7 @@ pub fn YamlSerializer(comptime Config: type) type {
         }
 
         fn pushArray(self: *Self, frame: ArrayFrame) !void {
-            self.depth = try deeper(self.depth);
+            self.depth = try document.deeper(self.depth, error.YamlNestingTooDeep);
             self.array_stack[self.array_len] = frame;
             self.array_len += 1;
         }
@@ -311,7 +312,7 @@ const InlineSerializer = struct {
 
     pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
         _ = Child;
-        self.depth = try deeper(self.depth);
+        self.depth = try document.deeper(self.depth, error.YamlNestingTooDeep);
         try self.writer.writeAll(if (len == 0) "[" else "[ ");
     }
 
@@ -332,11 +333,6 @@ const InlineSerializer = struct {
         try self.writer.writeAll(if (len == 0) "]" else " ]");
     }
 };
-
-/// The depth inside one more container. The reader refuses one that is deeper, and the stacks of `YamlSerializer` are that large.
-fn deeper(depth: usize) error{YamlNestingTooDeep}!usize {
-    return if (depth == document.max_nesting) error.YamlNestingTooDeep else depth + 1;
-}
 
 fn writeScalarString(writer: *std.Io.Writer, value: []const u8) !void {
     if (isPlainScalarString(value)) {
@@ -491,7 +487,7 @@ fn isPlainScalarString(value: []const u8) bool {
     // Zig's float words, `inf`, `infinity` and `nan`, start with one of two letters, and its numbers with none.
     switch (value[0]) {
         'a'...'h', 'j'...'m', 'o'...'z', 'A'...'H', 'J'...'M', 'O'...'Z' => {},
-        else => if (std.fmt.parseFloat(f64, value)) |_| return false else |_| {},
+        else => if (float_text.parse(f64, value)) |_| return false else |_| {},
     }
 
     // An indicator, a space, or `...`, which ends a document.

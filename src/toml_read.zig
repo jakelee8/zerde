@@ -12,6 +12,7 @@ const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 
 const document = @import("document.zig");
+const float_text = @import("float_text.zig");
 const StringToken = typed.StringToken;
 const Node = document.Node;
 const Array = document.Array;
@@ -238,7 +239,7 @@ const Parser = struct {
     }
 
     fn lastTable(array: *Array) Error!*Table {
-        if (array.items.items.len == 0) return error.InvalidTomlState;
+        if (array.items.items.len == 0) return error.DuplicateField;
         return switch (array.items.items[array.items.items.len - 1]) {
             .table => |table| table,
             else => error.UnexpectedType,
@@ -333,7 +334,7 @@ const Parser = struct {
     /// `_` may stand between two digits, and nowhere else. A decimal integer part has no leading zero (`0123`, `00.5`), a
     /// fraction or an exponent needs a digit (`1.`, `1e`), and a prefixed integer has no sign. The text is never rounded to
     /// decide what a number is: an integer and a float are each parsed from the text (`parseInt` skips the `_` that
-    /// `scanDigits` accepted, `parseFloat` takes them).
+    /// `scanDigits` accepted, `parseDecimal` takes them).
     fn parseNumber(self: *Parser) Error!Node {
         const start = self.index;
         const negative = self.peek() == '-';
@@ -827,9 +828,8 @@ fn parseInteger(text: []const u8, base: u8) error{InvalidNumber}!i128 {
     return std.fmt.parseInt(i128, text, base) catch error.InvalidNumber;
 }
 
-/// The float of a decimal text whose `_` stand between digits (`parseFloat` takes those), in place: no copy, so no number is
-/// refused for its length.
+/// The float of a decimal text whose `_` stand between digits, in place: no copy, so no number is refused for its length.
 fn parseFloatText(text: []const u8) error{InvalidNumber}!Float {
-    const value = std.fmt.parseFloat(f64, text) catch return error.InvalidNumber;
+    const value = float_text.parseDecimal(f64, text) catch return error.InvalidNumber;
     return .{ .value = value, .text = text };
 }

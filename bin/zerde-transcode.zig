@@ -24,7 +24,16 @@ const WireFormat = enum {
     }
 };
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) void {
+    run(init) catch |err| {
+        // Nothing is left to do when stderr fails too.
+        var stderr_writer = std.Io.File.stderr().writer(init.io, &.{});
+        stderr_writer.interface.print("error: {t}\n", .{err}) catch {};
+        std.process.exit(1);
+    };
+}
+
+fn run(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
@@ -41,7 +50,7 @@ pub fn main(init: std.process.Init) !void {
     var to: ?WireFormat = null;
     var input_path: ?[]const u8 = null;
     var canonical = false;
-    var max_output: ?usize = null;
+    var max_output: usize = std.math.maxInt(usize);
 
     var index: usize = 1;
     while (index < args.len) : (index += 1) {
@@ -81,34 +90,47 @@ pub fn main(init: std.process.Init) !void {
     else blk: {
         var stdin_buffer: [4096]u8 = undefined;
         var stdin_reader = std.Io.File.stdin().reader(io, &stdin_buffer);
-        break :blk try stdin_reader.interface.allocRemaining(arena, .limited(max_input_bytes));
+        break :blk stdin_reader.interface.allocRemaining(arena, .limited(max_input_bytes)) catch |err|
+            return if (err == error.ReadFailed) stdin_reader.err.? else err;
     };
 
     // The output is held until it is whole: a value that the format cannot hold leaves nothing on stdout.
-    var growing: std.Io.Writer.Allocating = .init(arena);
-    var fixed: std.Io.Writer = undefined;
-    if (max_output) |limit| fixed = .fixed(outputBlock(limit) orelse return fail(stderr, error.OutOfMemory));
-    const output = if (max_output == null) &growing.writer else &fixed;
-    transcode(arena, from.?, to.?, canonical, input, output) catch |err| {
-        // A fixed writer fails only when its block is full.
-        return fail(stderr, if (max_output != null and err == error.WriteFailed) error.OutputTooLarge else err);
-    };
-    try stdout.writeAll(output.buffered());
-    try stdout.flush();
+    var output: Output = .{ .limit = max_output };
+    transcode(init.gpa, arena, from.?, to.?, canonical, input, &output.writer) catch |err|
+        return if (err == error.WriteFailed) output.err.? else err;
+    stdout.writeAll(output.writer.buffered()) catch return stdout_writer.err.?;
+    stdout.flush() catch return stdout_writer.err.?;
 }
 
-/// Room for `limit` bytes of output. It is not filled as `alloc` does in a safe build, so the pages that no output reaches take no memory.
-fn outputBlock(limit: usize) ?[]u8 {
-    if (limit == 0) return &.{};
-    const block = std.heap.page_allocator.rawAlloc(limit, .@"1", @returnAddress()) orelse return null;
-    return block[0..limit];
-}
+/// Holds the output, which it refuses past `limit` bytes. Its memory grows with the output, so a large limit costs nothing.
+const Output = struct {
+    limit: usize,
+    writer: std.Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain, .flush = std.Io.Writer.noopFlush, .rebase = rebase } },
+    /// Why the writer failed (`error.WriteFailed`).
+    err: ?error{ OutputTooLarge, OutOfMemory } = null,
 
-fn fail(stderr: *std.Io.Writer, err: anyerror) !void {
-    try stderr.print("error: {t}\n", .{err});
-    try stderr.flush();
-    std.process.exit(1);
-}
+    fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const len = std.Io.Writer.countSplat(data, splat);
+        try rebase(writer, writer.end, len);
+        for (data[0 .. data.len - 1]) |bytes| writer.writeAll(bytes) catch unreachable; // there is room
+        for (0..splat) |_| writer.writeAll(data[data.len - 1]) catch unreachable;
+        return len;
+    }
+
+    /// Makes room for `len` more bytes.
+    fn rebase(writer: *std.Io.Writer, _: usize, len: usize) std.Io.Writer.Error!void {
+        const self: *Output = @fieldParentPtr("writer", writer);
+        if (len > self.limit - writer.end) return self.fail(error.OutputTooLarge);
+        const capacity = @min(self.limit, std.ArrayList(u8).growCapacity(writer.end + len));
+        if (capacity <= writer.buffer.len) return;
+        writer.buffer = std.heap.page_allocator.realloc(writer.buffer, capacity) catch |err| return self.fail(err);
+    }
+
+    fn fail(self: *Output, err: error{ OutputTooLarge, OutOfMemory }) std.Io.Writer.Error {
+        self.err = err;
+        return error.WriteFailed;
+    }
+};
 
 fn refuseArguments(stderr: *std.Io.Writer, comptime reason: []const u8, args: anytype) !void {
     try stderr.print(reason, args);
@@ -117,9 +139,10 @@ fn refuseArguments(stderr: *std.Io.Writer, comptime reason: []const u8, args: an
     std.process.exit(1);
 }
 
-fn transcode(arena: std.mem.Allocator, from: WireFormat, to: WireFormat, canonical: bool, input: []const u8, writer: *std.Io.Writer) !void {
+/// `gpa` takes back the buffers of a canonical write, which hold each object once more at every level around it.
+fn transcode(gpa: std.mem.Allocator, arena: std.mem.Allocator, from: WireFormat, to: WireFormat, canonical: bool, input: []const u8, writer: *std.Io.Writer) !void {
     const value = try parseValue(arena, from, input);
-    if (canonical) return zerde.value.serializeJsonCanonical(arena, writer, value);
+    if (canonical) return zerde.value.serializeJsonCanonical(gpa, writer, value);
     try writeValue(writer, to, value);
 }
 

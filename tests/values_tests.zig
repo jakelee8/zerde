@@ -514,40 +514,49 @@ test "a TOML header has a path of at most 128 bytes, and a table with a longer o
     try expectTomlText("{\"a\":{\"" ++ k129 ++ "\":{},\"b\":{}},\"c\":{}}", "[a]\n" ++ k129 ++ " = {}\n\n[a.b]\n\n[c]\n");
 }
 
-test "a TOML write of a dynamic value counts every container that its read opens" {
+/// `value` inside `count` lists, or tables, or a table around a list for each, and a table around all when `rooted`.
+fn wrapped(arena: std.mem.Allocator, value: zerde.Value, count: usize, lists: bool, tables: bool, rooted: bool) !zerde.Value {
+    var outer = value;
+    for (0..count) |level| {
+        // Each inner value is copied before `outer` changes.
+        if (lists) {
+            const items = try arena.dupe(zerde.Value, &.{outer});
+            outer = .{ .array = items };
+        }
+        if (tables or (rooted and level + 1 == count)) {
+            const entries = try arena.dupe(zerde.value.Entry, &.{.{ .key = .{ .bytes = "a", .allocated = false }, .value = outer }});
+            outer = .{ .object = entries };
+        }
+    }
+    return outer;
+}
+
+/// `most` levels of `wrapped` are written and read back, and one more is `err`.
+fn expectMostLevels(comptime Format: type, err: anyerror, value: zerde.Value, lists: bool, tables: bool, rooted: bool, most: usize) !void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const Value = zerde.Value;
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try zerde.value.serialize(Format, &out.writer, try wrapped(arena, value, most, lists, tables, rooted));
+    _ = try zerde.value.parseSlice(Format, arena, out.written());
+    try std.testing.expectError(err, zerde.value.serialize(Format, &out.writer, try wrapped(arena, value, most + 1, lists, tables, rooted)));
+}
+
+test "a text write of a dynamic value counts every container that its read opens" {
+    const number: zerde.Value = .{ .integer = 1 };
+    const bytes: zerde.Value = .{ .bytes = .{ .bytes = "x", .allocated = false } };
     // The root is one container, a list of tables is two, and bytes are read back as a list.
-    const Case = struct { value: Value, lists: bool, tables: bool, most: usize };
-    for ([_]Case{
-        .{ .value = .{ .integer = 1 }, .lists = true, .tables = false, .most = 127 },
-        .{ .value = .{ .object = &.{} }, .lists = true, .tables = true, .most = 63 },
-        .{ .value = .{ .integer = 1 }, .lists = false, .tables = true, .most = 128 },
-        .{ .value = .{ .bytes = .{ .bytes = "x", .allocated = false } }, .lists = false, .tables = true, .most = 127 },
-    }) |case| for ([_]usize{ case.most, case.most + 1 }) |count| {
-        var value = case.value;
-        for (0..count) |level| {
-            if (case.lists) {
-                const items = try arena.dupe(Value, &.{value});
-                value = .{ .array = items };
-            }
-            // The outermost container is the root table.
-            if (case.tables or level + 1 == count) {
-                const entries = try arena.dupe(zerde.value.Entry, &.{.{ .key = .{ .bytes = "a", .allocated = false }, .value = value }});
-                value = .{ .object = entries };
-            }
+    try expectMostLevels(zerde.toml, error.TomlNestingTooDeep, number, true, false, true, 127);
+    try expectMostLevels(zerde.toml, error.TomlNestingTooDeep, .{ .object = &.{} }, true, true, true, 63);
+    try expectMostLevels(zerde.toml, error.TomlNestingTooDeep, number, false, true, true, 128);
+    try expectMostLevels(zerde.toml, error.TomlNestingTooDeep, bytes, false, true, true, 127);
+    inline for (.{ zerde.json, zerde.yaml, zerde.zon }, .{ error.JsonNestingTooDeep, error.YamlNestingTooDeep, error.ZonNestingTooDeep }) |Format, err| {
+        for ([_]bool{ true, false }) |lists| {
+            try expectMostLevels(Format, err, number, lists, !lists, false, 128);
+            try expectMostLevels(Format, err, bytes, lists, !lists, false, 127);
         }
-        var out: std.Io.Writer.Allocating = .init(arena);
-        const result = zerde.value.serialize(zerde.toml, &out.writer, value);
-        if (count > case.most) {
-            try std.testing.expectError(error.TomlNestingTooDeep, result);
-        } else {
-            try result;
-            _ = try zerde.value.parseSlice(zerde.toml, arena, out.written());
-        }
-    };
+        try expectMostLevels(Format, err, number, true, true, false, 64);
+    }
 }
 
 test "a dynamic value's keys, text and numbers are refused where the format cannot hold them" {

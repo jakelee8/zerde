@@ -88,7 +88,7 @@ pub const TomlSerializer = struct {
 
     pub fn beginStruct(self: *Self, comptime T: type) !void {
         _ = T;
-        self.depth = try deeper(self.depth);
+        self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);
     }
 
     pub fn structPassCount(comptime T: type) usize {
@@ -159,7 +159,7 @@ pub const TomlSerializer = struct {
     /// The list is of structs: `serializeSequence` writes every other one.
     pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
         if (comptime !isStructType(Child)) unreachable;
-        self.depth = try deeper(self.depth);
+        self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);
         if (len == 0) return error.EmptyTomlArrayOfTables;
     }
 
@@ -281,7 +281,7 @@ const InlineSerializer = struct {
 
     pub fn beginStruct(self: *Self, comptime T: type) !void {
         _ = T;
-        self.depth = try deeper(self.depth);
+        self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);
         try self.writer.writeByte('{');
         self.first_member = true;
     }
@@ -311,7 +311,7 @@ const InlineSerializer = struct {
     pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
         _ = Child;
         _ = len;
-        self.depth = try deeper(self.depth);
+        self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);
         try self.writer.writeByte('[');
     }
 
@@ -333,11 +333,6 @@ const InlineSerializer = struct {
         self.depth -= 1;
     }
 };
-
-/// The depth inside one more container. The reader refuses one that is deeper, and the stacks of `TomlSerializer` are that large.
-pub fn deeper(depth: usize) error{TomlNestingTooDeep}!usize {
-    return if (depth == document.max_nesting) error.TomlNestingTooDeep else depth + 1;
-}
 
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {
     try serializeWith(writer, value, .{}, .{});

@@ -183,6 +183,13 @@ test "every CBOR entry point applies mode, limits and refuse_non_finite" {
     try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceAliasedWith(struct { a: zerde.cbor.Raw }, allocator, &.{ 0xa1, 0x61, 'a', 0x81, 0x01 }, .{}, .{ .max_depth = 1 }));
 }
 
+test "an array in a map inside a CBOR key counts each of its items once" {
+    // {{[1]: 2}: 3} is six items.
+    const input = [_]u8{ 0xa1, 0xa1, 0x81, 0x01, 0x02, 0x03 };
+    _ = try zerde.cbor.parseSliceWith(struct {}, allocator, &input, .{}, .{ .max_items = 6 });
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(struct {}, allocator, &input, .{}, .{ .max_items = 5 }));
+}
+
 test "every JSON entry point applies the limits" {
     const input = "{\"a\":1}";
     const limits = .{ .max_items = 1 };

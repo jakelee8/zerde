@@ -1,8 +1,12 @@
-//! The float of a decimal text, correctly rounded, for the types wider than a double.
+//! The float of a number text, correctly rounded, in every float type and for every reader.
 //!
-//! `std.fmt.parseFloat` does not serve them. It converts what its short path does not take by shifting a decimal of up to 11,564 digits, at most
-//! 60 bits at a time: `1e-4900` takes hundreds of thousands of digit steps for seven bytes. Its short path rounds twice for an `f80` whose
-//! digits pass 2^64. And it rounds a hex text of more digits than the mantissa holds from too few bits, in every type.
+//! `std.fmt.parseFloat` is right for an `f32` or an `f64` whose text has no `_`, and only such a text goes to it. Else it has four faults:
+//!
+//! - Its decimal path takes the offset without the `_` for an index into the text, so it counts zeros inside the number as trailing ones.
+//!   Some 80 bytes give a wrong value, stop a safe build and keep an unsafe one in a loop.
+//! - Its short path rounds an `f16` tie up, and rounds twice for an `f80` whose digits pass 2^64.
+//! - It shifts a decimal of up to 11,564 digits at most 60 bits at a time: `1e-4900` takes hundreds of thousands of digit steps.
+//! - It rounds a hex text of more digits than the mantissa holds from too few bits, in every type.
 //!
 //! Here a decimal is `D * 10^e`. When a `T` holds both `D` and the power of ten exactly, one product or quotient of two floats is
 //! the nearest `T`. Else it is one product or one division of integers, rounded once. A power near the end of the range has some 180 limbs,
@@ -17,7 +21,7 @@ const number_text = @import("number_text.zig");
 /// the value lies above the digits kept.
 const max_digits = 11564;
 
-/// The decimal exponents of `0.1 <= d < 1` in `d * 10^point` outside which every `f80` and `f128` is infinite or zero.
+/// The decimal exponents of `0.1 <= d < 1` in `d * 10^point` outside which every float is infinite or zero.
 const max_point = 4933;
 const min_point = -4965;
 
@@ -29,15 +33,10 @@ const max_bits = (max_digits + 1) * 3322 / 1000 + 1 + 128;
 const limb_bits = @bitSizeOf(Limb);
 const max_limbs = max_bits / limb_bits + 2;
 
-/// `text` as a `T`: an optional sign, then a decimal number (digits with `_` between them, at most one point, an optional exponent), or a
-/// number with the prefix `0x`, `0o` or `0b` (with a point and a binary exponent after `p`), or a word that `std.fmt.parseFloat` takes. A
-/// value too large for `T` is infinite and one too small is zero.
+/// `text` as a `T`: a decimal number or a word, as `parseDecimal` takes it, or a number with the prefix `0x`, `0o` or `0b` (with a point and
+/// a binary exponent after `p`).
 pub fn parse(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
-    // `parseFloat` takes a float type of a stated size, which `c_longdouble` is not.
-    const Fixed = std.meta.Float(@bitSizeOf(T));
-    const negative = text.len != 0 and text[0] == '-';
-    const start: usize = @intFromBool(text.len != 0 and (text[0] == '-' or text[0] == '+'));
-    const unsigned = text[start..];
+    const negative, const unsigned = splitSign(text);
     if (unsigned.len > 2 and unsigned[0] == '0') {
         const digit_bits: ?u3 = switch (unsigned[1]) {
             'x', 'X' => 4,
@@ -46,19 +45,44 @@ pub fn parse(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
             else => null,
         };
         if (digit_bits) |bits| {
-            const magnitude = try parseBinary(Fixed, unsigned[2..], bits);
+            const magnitude = try parseBinary(Fixed(T), unsigned[2..], bits);
             return @floatCast(if (negative) -magnitude else magnitude);
         }
     }
-    if (comptime @bitSizeOf(T) <= 64) return @floatCast(try std.fmt.parseFloat(Fixed, text));
+    return parseDecimal(T, text);
+}
 
-    const decimal = Decimal.of(unsigned) orelse return @floatCast(try std.fmt.parseFloat(Fixed, text));
+/// `text` as a `T`: an optional sign, then digits with at most one point, a `_` only between two digits, and an optional exponent. Or a word
+/// that `std.fmt.parseFloat` takes. A value too large for `T` is infinite and one too small is zero.
+pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
+    const F = Fixed(T);
+    if ((F == f32 or F == f64) and std.mem.indexOfScalar(u8, text, '_') == null) return @floatCast(try std.fmt.parseFloat(F, text));
+
+    const negative, const unsigned = splitSign(text);
+    // A word, or a text that `parseFloat` refuses too.
+    const decimal = Decimal.of(unsigned) orelse return @floatCast(try std.fmt.parseFloat(F, text));
     if (decimal.count == 0) return if (negative) -0.0 else 0.0;
-    if (exact(Fixed, decimal)) |magnitude| return @floatCast(if (negative) -magnitude else magnitude);
+    if (exact(F, decimal)) |magnitude| return @floatCast(if (negative) -magnitude else magnitude);
 
     const point = decimal.exponent + @as(i64, @intCast(decimal.count));
-    const magnitude: Fixed = if (point > max_point) std.math.inf(Fixed) else if (point < min_point) 0 else convert(Fixed, decimal);
+    const magnitude: F = if (point > max_point) std.math.inf(F) else if (point < min_point) 0 else convert(F, decimal);
     return @floatCast(if (negative) -magnitude else magnitude);
+}
+
+/// `T` by its size: `parseFloat` does not take `c_longdouble`.
+fn Fixed(comptime T: type) type {
+    return std.meta.Float(@bitSizeOf(T));
+}
+
+/// Whether a `-` starts `text`, and the text after a sign.
+fn splitSign(text: []const u8) struct { bool, []const u8 } {
+    const signed = text.len != 0 and (text[0] == '-' or text[0] == '+');
+    return .{ signed and text[0] == '-', text[@intFromBool(signed)..] };
+}
+
+/// Whether the `_` at `at` stands between two digits.
+fn separates(text: []const u8, at: usize) bool {
+    return at != 0 and at + 1 != text.len and std.ascii.isDigit(text[at - 1]) and std.ascii.isDigit(text[at + 1]);
 }
 
 /// The number whose digits of `digit_bits` bits each are in `text`, with a binary exponent after `p`.
@@ -97,11 +121,11 @@ fn parseBinary(comptime T: type, text: []const u8, digit_bits: u3) std.fmt.Parse
     return round(T, mantissa, inexact, exponent);
 }
 
-/// Whether `text` is an optional sign and digits, which may have `_` between them.
+/// Whether `text` is an optional sign and digits, with a `_` only between two of them.
 fn validExponent(text: []const u8) bool {
-    const digits = if (text.len != 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
+    _, const digits = splitSign(text);
     if (digits.len == 0) return false;
-    for (digits) |c| if (c != '_' and !std.ascii.isDigit(c)) return false;
+    for (digits, 0..) |c, at| if (!std.ascii.isDigit(c) and (c != '_' or !separates(digits, at))) return false;
     return true;
 }
 
@@ -114,7 +138,6 @@ const Decimal = struct {
 
     /// Null for a text that is no decimal number, such as `inf`.
     fn of(text: []const u8) ?Decimal {
-        if (text.len == 0 or text[text.len - 1] == '_') return null;
         var any = false;
         var first: ?usize = null;
         var last: usize = 0;
@@ -136,7 +159,7 @@ const Decimal = struct {
                 count += pending_zeros + 1;
                 pending_zeros = 0;
             },
-            '_' => {},
+            '_' => if (!separates(text, at)) return null,
             '.' => {
                 if (in_fraction) return null;
                 in_fraction = true;
@@ -314,10 +337,10 @@ fn expectNearest(comptime T: type, text: []const u8) !void {
     errdefer std.debug.print("{s} {s}: {x}\n", .{ @typeName(T), text[0..@min(text.len, 80)], value });
     const fraction = std.math.floatFractionalBits(T);
     const lowest = std.math.floatExponentMin(T) - fraction;
-    const start: usize = @intFromBool(text[0] == '-' or text[0] == '+');
-    const decimal = Decimal.of(text[start..]).?;
+    const negative, const unsigned = splitSign(text);
+    const decimal = Decimal.of(unsigned).?;
     if (decimal.count == 0) return std.testing.expectEqual(@as(T, 0), value);
-    try std.testing.expectEqual(text[0] == '-', std.math.signbit(value));
+    try std.testing.expectEqual(negative, std.math.signbit(value));
 
     // An exponent this far out leaves the range whatever the digits are, and its power of five is too large to compare.
     if (@abs(decimal.exponent) > 40_000) return std.testing.expectEqual(if (decimal.exponent > 0) std.math.inf(T) else 0, @abs(value));
@@ -338,6 +361,19 @@ fn expectNearest(comptime T: type, text: []const u8) !void {
     const closer = mantissa == @as(u128, 1) << fraction and exponent > lowest;
     const below = if (closer) try orderOf(decimal, 4 * mantissa - 1, exponent - 2) else try orderOf(decimal, 2 * mantissa - 1, exponent - 1);
     try std.testing.expect(if (odd) below == .gt else below != .lt);
+}
+
+/// `expectNearest` for `text`, and for the same number with a `_` between some of its digits.
+fn expectNearestSeparated(comptime T: type, random: std.Random, text: []const u8) !void {
+    try expectNearest(T, text);
+    var buffer: [40_000]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    const often = random.uintAtMost(u8, 4);
+    for (text, 0..) |c, at| {
+        const between = std.ascii.isDigit(c) and at + 1 != text.len and std.ascii.isDigit(text[at + 1]);
+        if (between and random.uintLessThan(u8, 4) < often) try writer.print("{c}_", .{c}) else try writer.writeByte(c);
+    }
+    try expectNearest(T, writer.buffered());
 }
 
 /// How the exact value of `decimal` compares with `mantissa * 2^exponent`.
@@ -365,8 +401,8 @@ fn orderOf(decimal: Decimal, mantissa: u128, exponent: i32) !std.math.Order {
     return left.order(right);
 }
 
-test "a wide float is the nearest one, at the ends of the range and for every spelling" {
-    inline for (.{ f80, f128 }) |T| {
+test "a float is the nearest one, at the ends of the range and for every spelling" {
+    inline for (.{ f16, f32, f64, f80, f128 }) |T| {
         for ([_][]const u8{
             "0",                                                 "-0",                                               "0e9999",                                      "1e-4900",                                                                             "-1e-4900",
             "+1e4900",                                           "1e4932",                                           "1.18973149535723176508575932662800702e4932",  "1.2e4932",                                                                            "1e4933",
@@ -378,26 +414,36 @@ test "a wide float is the nearest one, at the ends of the range and for every sp
         try std.testing.expectEqual(std.math.inf(T), try parse(T, "inf"));
         // Digits between 2^64 and 2^65, which an `f80` does not hold.
         for ([_][]const u8{ "312359419379619.32563", "196992588451897.25433e-14", "18446744073709551617", "36893488147419103231e-3" }) |text| try expectNearest(T, text);
+        // Faults of `std.fmt.parseFloat`: zeros and `_` that it counts wrongly, and ties of an `f16`.
+        for ([_][]const u8{
+            "0.0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0000000000000000000012345678901234569755", "0.0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0000000000000000012345678901234569505",
+            "73_899_125_200_000.000_000_000_000_000_000_009e6",                                   "9_007_199_254_740_993.00000000001",
+            "1.000000059604644775_39062500001",                                                   "1_0.37890625000000000001",
+            "7450580596923828.125e-22",                                                           "0.0000008642673492431640625",
+        }) |text| try expectNearest(T, text);
         for ([_][]const u8{ "1_000.5", "+1_000.5", "-1.", ".5", "1_0e+1_0", "1_0e-4_9_0_0" }) |text| try expectNearest(T, text);
-        for ([_][]const u8{ "", "-", ".", "e5", "1x", "1e", "1e+", "1.2.3", "0x", "0xg", "0x1.2.3", "0x1p", "0b2", "0o8" }) |text| {
+        for ([_][]const u8{ "", "-", ".", "e5", "1x", "1e", "1e+", "1.2.3", "_1.5", "1_.5", "1._5", "1.5_", "1__0.5", "1.5_e1", "1.5e_1", "1.5e1_", "1.5e1__0", "0x", "0xg", "0x1.2.3", "0x1p", "0b2", "0o8" }) |text| {
             try std.testing.expectError(error.InvalidCharacter, parse(T, text));
         }
     }
 }
 
-test "a wide float is the nearest one, for random digits, midpoints and their neighbours" {
+test "a float is the nearest one, for random digits, midpoints and their neighbours" {
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const random = prng.random();
     var buffer: [17_000]u8 = undefined;
-    inline for (.{ f80, f128 }) |T| {
+    inline for (.{ f16, f32, f64, f80, f128 }) |T| {
+        const fraction = std.math.floatFractionalBits(T);
+        const lowest = std.math.floatExponentMin(T) - fraction;
+        const highest = std.math.floatExponentMax(T);
         for (0..400) |_| {
             var writer: std.Io.Writer = .fixed(&buffer);
             for (0..random.intRangeAtMost(usize, 1, if (random.uintLessThan(u8, 20) == 0) 2000 else 60)) |index| {
                 if (index == 1) try writer.writeByte('.');
                 try writer.writeByte('0' + random.uintLessThan(u8, 10));
             }
-            try writer.print("e{d}", .{random.intRangeAtMost(i32, -5000, 4940)});
-            try expectNearest(T, writer.buffered());
+            try writer.print("e{d}", .{random.intRangeAtMost(i32, @divTrunc(lowest * 31, 100) - 10, @divTrunc(highest * 31, 100) + 5)});
+            try expectNearestSeparated(T, random, writer.buffered());
         }
         // Digits and exponents around the ends of what `exact` takes.
         for (0..4000) |_| {
@@ -405,24 +451,23 @@ test "a wide float is the nearest one, for random digits, midpoints and their ne
             try writer.writeByte('1' + random.uintLessThan(u8, 9));
             for (0..random.intRangeAtMost(usize, 15, 36)) |_| try writer.writeByte('0' + random.uintLessThan(u8, 10));
             try writer.print("e{d}", .{random.intRangeAtMost(i32, -52, 52)});
-            try expectNearest(T, writer.buffered());
+            try expectNearestSeparated(T, random, writer.buffered());
         }
         // The exact decimal text of the midpoint after a random value, then the same text just below and just above it.
         for (0..60) |round_index| {
-            const fraction = std.math.floatFractionalBits(T);
             const mantissa: u128 = (@as(u128, 1) << fraction) | random.uintLessThan(u128, @as(u128, 1) << fraction);
-            const limit: i32 = if (round_index % 6 == 0) std.math.floatExponentMin(T) - fraction - 1 else -200;
-            const exponent = random.intRangeAtMost(i32, limit, if (round_index % 6 == 0) limit + 40 else 200);
+            const limit: i32 = if (round_index % 6 == 0) lowest - 1 else @max(lowest - 1, -200);
+            const exponent = random.intRangeAtMost(i32, limit, if (round_index % 6 == 0) limit + 10 else @min(highest - fraction - 1, 200));
             var writer: std.Io.Writer = .fixed(buffer[0 .. buffer.len - 1]);
             try writeExact(&writer, 2 * mantissa + 1, exponent);
             const middle = writer.buffered();
-            try expectNearest(T, middle);
+            try expectNearestSeparated(T, random, middle);
             buffer[middle.len] = '1';
-            try expectNearest(T, buffer[0 .. middle.len + 1]);
+            try expectNearestSeparated(T, random, buffer[0 .. middle.len + 1]);
             // The last digit of a midpoint below one is 5, so 4 in its place is just below.
             if (exponent < 0) {
                 buffer[middle.len - 1] -= 1;
-                try expectNearest(T, buffer[0..middle.len]);
+                try expectNearestSeparated(T, random, buffer[0..middle.len]);
             }
         }
     }
@@ -457,7 +502,7 @@ fn writeExact(writer: *std.Io.Writer, mantissa: u128, exponent: i32) !void {
     try writer.writeAll(text[whole..]);
 }
 
-test "a wide float drops only digits that cannot change it" {
+test "a float drops only digits that cannot change it" {
     // More digits than are kept, zeros and then a last one that decides a tie: 2^113 + 1 is halfway between two `f128`.
     var text: [max_digits + 40]u8 = undefined;
     const tie = "10384593717069655257060992658440193";

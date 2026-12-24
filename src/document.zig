@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
 const bulk = @import("bulk.zig");
-const wide_float = @import("wide_float.zig");
+const float_text = @import("float_text.zig");
 
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -19,6 +19,11 @@ const ValueKind = typed.ValueKind;
 
 /// The most containers a document may hold open at once.
 pub const max_nesting = 128;
+
+/// The depth inside one more container, `too_deep` when a reader refuses it. A writer that counts with this has stacks of `max_nesting`.
+pub fn deeper(depth: usize, comptime too_deep: anytype) @TypeOf(too_deep)!usize {
+    return if (depth == max_nesting) too_deep else depth + 1;
+}
 
 /// A float: its value as a double, and the number's text in the input, from which a field wider than a double reads it. The
 /// text is empty for the words for infinity and NaN.
@@ -330,12 +335,11 @@ pub fn Deserializer(comptime Dialect: type) type {
             return switch (self.currentNode().*) {
                 // In one step: by way of a float it would be rounded twice.
                 .integer => |value| finiteFloat(T, @floatFromInt(value)),
-                .float => |float| if (@bitSizeOf(T) > 64 and float.text.len != 0)
-                    wideFloat(T, float.text)
-                else if (float.outOfRange())
-                    error.FloatOutOfRange
+                // From its text, since `value` is rounded to a double already. A word has no text.
+                .float => |float| if (float.text.len != 0)
+                    finiteFloat(T, if (@bitSizeOf(T) == 64) @floatCast(float.value) else float_text.parseDecimal(T, float.text) catch return error.InvalidNumber)
                 else
-                    typed.narrowFloat(T, float.value),
+                    @floatCast(float.value),
                 else => error.UnexpectedType,
             };
         }
@@ -463,11 +467,6 @@ pub fn Deserializer(comptime Dialect: type) type {
 fn finiteFloat(comptime T: type, value: T) !T {
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;
-}
-
-/// The number that `text`, a float the parser accepted, is as a `T` wider than a double.
-fn wideFloat(comptime T: type, text: []const u8) !T {
-    return finiteFloat(T, wide_float.parse(T, text) catch return error.InvalidNumber);
 }
 
 /// Where the first byte that is not UTF-8 is, for the diagnostics of a text that is refused.

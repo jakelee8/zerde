@@ -60,13 +60,13 @@
 - `json.canonicalize`, `json.serializeCanonical` and a JSON read of extras report that memory ran out as `error.OutOfMemory`. It was `error.WriteFailed`. So do the JSON and CBOR value writers when a map or array they hold in memory cannot grow.
 - A `cbor.valueWriter` without `deterministic` refuses a repeated key (`error.DuplicateField`).
 - A JSON write refuses a `Raw` or extras item that closes an array with `}` or an object with `]` (`error.UnexpectedToken`).
-- A CBOR write refuses extras with a key that is not definite text with the shortest head (`error.UnexpectedType`, `error.NonDeterministicEncoding`), and, where it merges them among the declared members, extras whose keys do not ascend.
+- A CBOR write refuses extras with a key that is not definite text with the shortest head (`error.UnexpectedType`, `error.NonDeterministicEncoding`), and, where it merges them among the declared members, extras whose keys do not ascend or repeat (`error.DuplicateField`).
 - The YAML reader takes a stated subset of YAML 1.2 and refuses the rest, which it read with data dropped or changed: anchors, aliases, tags, block scalars, flow mappings other than `{}`, complex keys, directives and a second document (`error.UnsupportedYamlFeature`), a line that nothing takes or that continues a scalar (`error.InvalidYamlIndentation`), text after a value and a plain scalar that holds `: ` or starts with an indicator (`error.UnexpectedToken`), an empty item of a flow sequence (`error.InvalidYamlFlowSequence`, `[1,]` is `[1]`) and a control character other than a tab (`error.InvalidYamlCharacter`).
 - YAML `yes`, `no`, `on`, `off`, `y` and `n` without quotes are text, which a `bool` field also reads. Booleans are `true` and `false`, capitalized or in capitals too; other spellings such as `tRue` are text. `Null` and `NULL` are null. A plain `# ...` after a value is a comment.
 - TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML counts it, through headers and dotted keys (`error.DuplicateField`).
-- TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers, in YAML and in TOML arrays also in a value that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
+- TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers, in YAML and in TOML arrays and inline tables also in a value that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
 - The YAML writer quotes more strings and keys (a leading space or indicator, a bool word such as `y` or `no`, `<<`, a text that starts with `...` and a space) and escapes every control character (`\xNN`, `\uNNNN` for C1, U+2028, U+2029, U+FEFF). `indent_width` is at least 2, a sequence item pads its `-` to the width, and a struct that writes no field is `{}`.
-- TOML and YAML writes refuse an integer outside the range of `i128` (`error.IntegerOverflow`) and more than 128 open containers, which their readers refuse.
+- TOML and YAML writes refuse an integer outside the range of `i128` (`error.IntegerOverflow`) and more than 128 open containers, which their readers refuse. So does a JSON or ZON write of a `zerde.Value` (`error.JsonNestingTooDeep`, `error.ZonNestingTooDeep`). Bytes in a `zerde.Value` count as a container in all four.
 - A YAML integer outside the range of `i128` is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
 - TOML and YAML writes refuse text that is not UTF-8 (`error.InvalidUtf8`), byte arrays and `ByteString` included.
 - `yaml.ReadConfig.borrow_strings` is removed. `parseSliceAliased` borrows, and a deserializer borrows when its field `can_borrow_strings` is set.
@@ -230,7 +230,8 @@
 - A TOML write of a `zerde.Value` left out a null and an array that holds an object among other items, without an error. A null is `error.TomlNullUnsupported`, and such an array has inline tables.
 - A `zerde.Value` write did not compile for a 32-bit target, and one in BSON not for wasm32-freestanding.
 - A CBOR write of the least `i128` in a `zerde.Value` overflowed.
-- An `f80` read from JSON, TOML or YAML could be off by one in its last bit, for a number of 20 digits: `std.fmt.parseFloat` rounds those twice.
+- A TOML, YAML or ZON number with `_` in it could give a wrong float, and some 80 bytes of such a number stopped a safe build or kept an unsafe one busy without end. A typed YAML write of a string with that text did the same.
+- A TOML or YAML read into an `f16` or `f32` rounded the number twice. An `f16` read from JSON rounded a tie up. An `f80` read from JSON, TOML or YAML could be off by one in its last bit, for a number of 20 digits. Each float is the nearest one of its type.
 - A short number such as `1e-4900` took milliseconds to read as an `f80` or an `f128`, in JSON, TOML and YAML in a field of such a type and in ZON anywhere in the document. It takes microseconds.
 - ZON field names chosen to collide in the hash table of Zig's `ZonGen` made a read quadratic, and a document of invalid words built a list of errors some 88 times its size. The reader checks Zig's syntax tree itself and stops at the first error. A document with more than one error can report another one's location.
 - A ZON number is rounded once, in the type of its field, and a hex number of more digits than an `f128` holds is no longer rounded from too few bits.
@@ -241,7 +242,7 @@
 - A streaming canonical JSON write (`zerdeEncode`) accepted a repeated empty key.
 - The `check` of a type read by `wire.decode` saw an undefined sentinel in a `[N:s]T` whose element is not `u8`.
 - `Diagnostic.format` trapped on an integer out of the range of a signed type wider than 128 bits. For an unsigned type of 128 bits or more it said that a number too large must be at least 0. Both say `value is out of range`.
-- The tree of a TOML or YAML document takes some 80 times the text at most, where it took some 140 times.
+- The tree of a TOML or YAML document takes some 80 times the text at most, where it took some 140 times. An arena can keep some 115 times.
 
 ## 0.1.0
 

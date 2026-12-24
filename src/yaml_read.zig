@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const document = @import("document.zig");
+const float_text = @import("float_text.zig");
 
 const StringToken = typed.StringToken;
 const Node = document.Node;
@@ -571,7 +572,7 @@ fn isSequenceLine(content: []const u8) bool {
 /// string that reads back as anything else is quoted. `null` (`null`, `Null`, `NULL`, `~` or nothing), a bool (`true` and
 /// `false`, also capitalized and in capitals), a bool word (`y`, `yes`, `on`, `n`, `no`, `off` in any case: a string that a
 /// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
-/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `parseFloat`
+/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `float_text.parseDecimal`
 /// takes, or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An integer
 /// that does not fit `i128` is no string: the reader refuses it.
 pub const Scalar = union(enum) {
@@ -595,7 +596,7 @@ pub fn classifyScalar(text: []const u8) Scalar {
     if (!hex) {
         if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
         if (looksLikeFloat(text)) {
-            const value = std.fmt.parseFloat(f64, text) catch return .string;
+            const value = float_text.parseDecimal(f64, text) catch return .string;
             return .{ .float = .{ .value = value, .text = text } };
         }
     }

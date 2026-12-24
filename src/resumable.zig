@@ -15,8 +15,8 @@
 //! `Decoder(T, serde_cfg, cbor_cfg)` is the same for a read: strict CBOR fed in chunks, as a request body arrives,
 //! into a `T` (`Reading` for another layout, `wire.Reading` for `wire.Wire(T)`). `feed(chunk)` takes a whole chunk
 //! and says whether the value is complete; the state is fixed by the config's `max_depth`, and every string is
-//! copied once into the allocator it is given, which must be an arena or a fixed buffer, as nothing is freed on an
-//! error. The value is the one the whole-input strict read gives, for every way the input is cut.
+//! copied into the allocator it is given, which must be an arena or a fixed buffer, as nothing is freed on an error. A string of more than
+//! 64 KiB grows as its bytes arrive, so an arena can keep up to twice its length more. The value is the one the whole-input strict read gives, for every way the input is cut.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
