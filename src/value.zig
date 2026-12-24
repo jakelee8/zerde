@@ -184,12 +184,12 @@ fn readWhole(allocator: Allocator, deserializer: anytype) !Value {
 }
 
 pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: Value) !void {
-    if (Format == json_format) return writeJson(writer, value);
+    if (Format == json_format) return writeJson(writer, value, 0);
     if (Format == toml_format) return writeToml(writer, value);
     if (Format == yaml_format) return writeYaml(writer, value);
-    if (Format == cbor_format) return writeCbor(writer, value);
+    if (Format == cbor_format) return writeCbor(writer, value, 0);
     if (Format == bson_format) return writeBson(writer, value);
-    if (Format == msgpack_format) return writeMsgpack(writer, value);
+    if (Format == msgpack_format) return writeMsgpack(writer, value, 0);
     if (Format == zon_format) return writeZon(writer, value);
     @compileError("zerde.Value serialization is only supported for JSON, TOML, YAML, ZON, CBOR, BSON, and MessagePack");
 }
@@ -276,7 +276,8 @@ fn parseObjectValue(allocator: Allocator, deserializer: anytype) anyerror!Value 
     return .{ .object = try entries.toOwnedSlice(allocator) };
 }
 
-fn writeJson(writer: *std.Io.Writer, value: Value) !void {
+/// `depth` containers are open around the value.
+fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
@@ -288,22 +289,27 @@ fn writeJson(writer: *std.Io.Writer, value: Value) !void {
             try writer.writeAll(json_format.floatTextPointed(&buffer, n));
         },
         .string => |s| try json_format.writeEscapedString(writer, s.bytes),
-        .bytes => |bytes| try writeByteArray(writer, bytes.bytes, ","),
+        .bytes => |bytes| {
+            _ = try document.deeper(depth, error.JsonNestingTooDeep);
+            try writeByteArray(writer, bytes.bytes, ",");
+        },
         .array => |items| {
+            const inner = try document.deeper(depth, error.JsonNestingTooDeep);
             try writer.writeByte('[');
             for (items, 0..) |item, index| {
                 if (index != 0) try writer.writeByte(',');
-                try writeJson(writer, item);
+                try writeJson(writer, item, inner);
             }
             try writer.writeByte(']');
         },
         .object => |entries| {
+            const inner = try document.deeper(depth, error.JsonNestingTooDeep);
             try writer.writeByte('{');
             for (entries, 0..) |entry, index| {
                 if (index != 0) try writer.writeByte(',');
                 try json_format.writeEscapedString(writer, entry.key.bytes);
                 try writer.writeByte(':');
-                try writeJson(writer, entry.value);
+                try writeJson(writer, entry.value, inner);
             }
             try writer.writeByte('}');
         },
@@ -352,15 +358,20 @@ fn writeYaml(writer: *std.Io.Writer, value: Value) !void {
     try writeYamlValue(writer, value, 0);
 }
 
-fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
+/// `depth` containers are open around the value. Each indents by two columns.
+fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| try yaml_format.writeFloat(writer, n),
         .string => |s| try yaml_format.writeQuotedString(writer, s.bytes),
-        .bytes => |bytes| try writeByteArray(writer, bytes.bytes, ", "),
+        .bytes => |bytes| {
+            _ = try document.deeper(depth, error.YamlNestingTooDeep);
+            try writeByteArray(writer, bytes.bytes, ", ");
+        },
         .array => |items| {
+            const inner = try document.deeper(depth, error.YamlNestingTooDeep);
             if (items.len == 0) {
                 try writer.writeAll("[]");
                 return;
@@ -368,18 +379,14 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
 
             for (items, 0..) |item, index| {
                 if (index != 0) try writer.writeByte('\n');
-                try writeIndent(writer, indent);
+                try writeIndent(writer, 2 * depth);
                 try writer.writeByte('-');
-                if (isYamlInline(item)) {
-                    try writer.writeByte(' ');
-                    try writeYamlValue(writer, item, indent + 2);
-                } else {
-                    try writer.writeByte('\n');
-                    try writeYamlValue(writer, item, indent + 2);
-                }
+                try writer.writeByte(if (isYamlInline(item)) ' ' else '\n');
+                try writeYamlValue(writer, item, inner);
             }
         },
         .object => |entries| {
+            const inner = try document.deeper(depth, error.YamlNestingTooDeep);
             if (entries.len == 0) {
                 try writer.writeAll("{}");
                 return;
@@ -387,16 +394,11 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
 
             for (entries, 0..) |entry, index| {
                 if (index != 0) try writer.writeByte('\n');
-                try writeIndent(writer, indent);
+                try writeIndent(writer, 2 * depth);
                 try yaml_format.writeQuotedString(writer, entry.key.bytes);
                 try writer.writeByte(':');
-                if (isYamlInline(entry.value)) {
-                    try writer.writeByte(' ');
-                    try writeYamlValue(writer, entry.value, indent + 2);
-                } else {
-                    try writer.writeByte('\n');
-                    try writeYamlValue(writer, entry.value, indent + 2);
-                }
+                try writer.writeByte(if (isYamlInline(entry.value)) ' ' else '\n');
+                try writeYamlValue(writer, entry.value, inner);
             }
         },
     }
@@ -455,7 +457,7 @@ const TomlTables = struct {
 
         for (entries) |entry| {
             const child = try TomlPath.of(path, entry) orelse continue;
-            const inner = try toml_format.deeper(depth);
+            const inner = try document.deeper(depth, error.TomlNestingTooDeep);
             switch (entry.value) {
                 .object => |members| {
                     try self.writeHeader(&child, "[", "]\n");
@@ -463,7 +465,7 @@ const TomlTables = struct {
                 },
                 .array => |items| for (items) |item| {
                     try self.writeHeader(&child, "[[", "]]\n");
-                    try self.write(&child, item.object, try toml_format.deeper(inner));
+                    try self.write(&child, item.object, try document.deeper(inner, error.TomlNestingTooDeep));
                 },
                 else => unreachable, // `TomlPath.of` gave a path
             }
@@ -493,11 +495,11 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
         .bytes => |bytes| {
-            _ = try toml_format.deeper(depth);
+            _ = try document.deeper(depth, error.TomlNestingTooDeep);
             try writeByteArray(writer, bytes.bytes, ", ");
         },
         .array => |items| {
-            const inner = try toml_format.deeper(depth);
+            const inner = try document.deeper(depth, error.TomlNestingTooDeep);
             try writer.writeByte('[');
             for (items, 0..) |item, index| {
                 if (index != 0) try writer.writeAll(", ");
@@ -506,7 +508,7 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
             try writer.writeByte(']');
         },
         .object => |entries| {
-            const inner = try toml_format.deeper(depth);
+            const inner = try document.deeper(depth, error.TomlNestingTooDeep);
             try writer.writeByte('{');
             for (entries, 0..) |entry, index| {
                 try writer.writeAll(if (index == 0) " " else ", ");
@@ -517,7 +519,8 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
     }
 }
 
-fn writeCbor(writer: *std.Io.Writer, value: Value) !void {
+/// `depth` containers are open around the value.
+fn writeCbor(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try writer.writeByte(0xf6),
         .bool => |b| try writer.writeByte(if (b) 0xf5 else 0xf4),
@@ -529,20 +532,23 @@ fn writeCbor(writer: *std.Io.Writer, value: Value) !void {
             try writer.writeAll(bytes.bytes);
         },
         .array => |items| {
+            const inner = try document.deeper(depth, error.CborNestingTooDeep);
             try cbor_format.writeMajorValue(writer, 4, items.len);
-            for (items) |item| try writeCbor(writer, item);
+            for (items) |item| try writeCbor(writer, item, inner);
         },
         .object => |entries| {
+            const inner = try document.deeper(depth, error.CborNestingTooDeep);
             try cbor_format.writeMajorValue(writer, 5, entries.len);
             for (entries) |entry| {
                 try cbor_format.encodeText(writer, entry.key.bytes, false);
-                try writeCbor(writer, entry.value);
+                try writeCbor(writer, entry.value, inner);
             }
         },
     }
 }
 
-fn writeMsgpack(writer: *std.Io.Writer, value: Value) !void {
+/// `depth` containers are open around the value.
+fn writeMsgpack(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try writer.writeByte(0xc0),
         .bool => |b| try writer.writeByte(if (b) 0xc3 else 0xc2),
@@ -554,14 +560,16 @@ fn writeMsgpack(writer: *std.Io.Writer, value: Value) !void {
             try writer.writeAll(bytes.bytes);
         },
         .array => |items| {
+            const inner = try document.deeper(depth, error.MsgpackNestingTooDeep);
             try msgpack_format.writeArrayHeader(writer, items.len);
-            for (items) |item| try writeMsgpack(writer, item);
+            for (items) |item| try writeMsgpack(writer, item, inner);
         },
         .object => |entries| {
+            const inner = try document.deeper(depth, error.MsgpackNestingTooDeep);
             try msgpack_format.writeMapHeader(writer, entries.len);
             for (entries) |entry| {
                 try msgpack_format.writeText(writer, entry.key.bytes, false);
-                try writeMsgpack(writer, entry.value);
+                try writeMsgpack(writer, entry.value, inner);
             }
         },
     }
@@ -572,10 +580,11 @@ fn writeZon(writer: *std.Io.Writer, value: Value) !void {
         .writer = writer,
         .options = .{ .whitespace = false },
     };
-    try writeZonValue(&serializer, value);
+    try writeZonValue(&serializer, value, 0);
 }
 
-fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
+/// `depth` containers are open around the value.
+fn writeZonValue(serializer: *std.zon.Serializer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try serializer.writer.writeAll("null"),
         .bool => |bool_value| try serializer.writer.print("{}", .{bool_value}),
@@ -587,6 +596,7 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
         } else try serializer.float(float_value),
         .string => |token| try zon_format.writeText(serializer, token.bytes),
         .bytes => |token| {
+            _ = try document.deeper(depth, error.ZonNestingTooDeep);
             var tuple = try serializer.beginTuple(.{
                 .whitespace_style = .{ .fields = token.bytes.len },
             });
@@ -596,16 +606,18 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
             try tuple.end();
         },
         .array => |items| {
+            const inner = try document.deeper(depth, error.ZonNestingTooDeep);
             var tuple = try serializer.beginTuple(.{
                 .whitespace_style = .{ .fields = items.len },
             });
             for (items) |item| {
                 try tuple.fieldPrefix();
-                try writeZonValue(serializer, item);
+                try writeZonValue(serializer, item, inner);
             }
             try tuple.end();
         },
         .object => |entries| {
+            const inner = try document.deeper(depth, error.ZonNestingTooDeep);
             var object = try serializer.beginStruct(.{
                 .whitespace_style = .{ .fields = entries.len },
             });
@@ -614,7 +626,7 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value) !void {
                 if (entry.key.bytes.len == 0 or std.mem.indexOfScalar(u8, entry.key.bytes, 0) != null) return error.InvalidZonKey;
                 if (!bulk.validUtf8(entry.key.bytes)) return error.InvalidUtf8;
                 try object.fieldPrefix(entry.key.bytes);
-                try writeZonValue(serializer, entry.value);
+                try writeZonValue(serializer, entry.value, inner);
             }
             try object.end();
         },
@@ -628,12 +640,13 @@ fn writeBson(writer: *std.Io.Writer, value: Value) !void {
     var buffer: std.ArrayListUnmanaged(u8) = .empty;
     defer buffer.deinit(std.heap.page_allocator);
 
-    try appendBsonContainer(&buffer, value);
+    try appendBsonContainer(&buffer, value, 0);
     try writer.writeAll(buffer.items);
 }
 
-/// Appends the document of an object, or of an array, whose keys are the indexes of its items.
-fn appendBsonContainer(buffer: *std.ArrayListUnmanaged(u8), value: Value) anyerror!void {
+/// Appends the document of an object, or of an array, whose keys are the indexes of its items. `depth` containers are open around it.
+fn appendBsonContainer(buffer: *std.ArrayListUnmanaged(u8), value: Value, depth: usize) anyerror!void {
+    const inner = try document.deeper(depth, error.BsonNestingTooDeep);
     const start = buffer.items.len;
     try bson_format.appendInt32Payload(buffer, 0);
     switch (value) {
@@ -641,16 +654,16 @@ fn appendBsonContainer(buffer: *std.ArrayListUnmanaged(u8), value: Value) anyerr
             // A key ends at its NUL byte.
             if (std.mem.indexOfScalar(u8, entry.key.bytes, 0) != null) return error.InvalidBsonKey;
             if (!bulk.validUtf8(entry.key.bytes)) return error.InvalidUtf8;
-            try appendBsonElement(buffer, .{ .field = entry.key.bytes }, entry.value);
+            try appendBsonElement(buffer, .{ .field = entry.key.bytes }, entry.value, inner);
         },
-        .array => |items| for (items, 0..) |item, index| try appendBsonElement(buffer, .{ .array_index = index }, item),
+        .array => |items| for (items, 0..) |item, index| try appendBsonElement(buffer, .{ .array_index = index }, item, inner),
         else => unreachable,
     }
     try buffer.append(std.heap.page_allocator, 0x00);
     try bson_format.writeInt32Prefix(buffer.items[start..][0..4], buffer.items.len - start);
 }
 
-fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.ElementSlot, value: Value) anyerror!void {
+fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.ElementSlot, value: Value, depth: usize) anyerror!void {
     const allocator = std.heap.page_allocator;
     switch (value) {
         .null => try bson_format.appendElementHeader(buffer, .null, slot),
@@ -683,11 +696,11 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
         },
         .array => {
             try bson_format.appendElementHeader(buffer, .array, slot);
-            try appendBsonContainer(buffer, value);
+            try appendBsonContainer(buffer, value, depth);
         },
         .object => {
             try bson_format.appendElementHeader(buffer, .document, slot);
-            try appendBsonContainer(buffer, value);
+            try appendBsonContainer(buffer, value, depth);
         },
     }
 }

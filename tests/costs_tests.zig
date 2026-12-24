@@ -257,6 +257,35 @@ test "an extra may not stand in for a declared member that a write in key order 
     try std.testing.expectEqualStrings("{\"b\":1,\"d\":2,\"e\":3}", out.written());
 }
 
+test "extras that a write merges among the declared members ascend, also after the last member" {
+    const T = struct {
+        m: u8,
+        rest: zerde.cbor.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const Case = struct { keys: *const [2]u8, merged: ?anyerror };
+    for ([_]Case{
+        .{ .keys = "ab", .merged = null },                           .{ .keys = "yz", .merged = null },
+        .{ .keys = "ba", .merged = error.NonDeterministicEncoding }, .{ .keys = "zy", .merged = error.NonDeterministicEncoding },
+        .{ .keys = "za", .merged = error.NonDeterministicEncoding }, .{ .keys = "aa", .merged = error.DuplicateField },
+        .{ .keys = "zz", .merged = error.DuplicateField },
+    }) |case| {
+        const value: T = .{ .m = 1, .rest = .{ .bytes = &.{ 0xa2, 0x61, case.keys[0], 1, 0x61, case.keys[1], 2 } } };
+        out.clearRetainingCapacity();
+        const written = zerde.serializeWith(zerde.cbor, &out.writer, value, .{ .field_order = .encoded_key }, .{});
+        if (case.merged) |err| {
+            try std.testing.expectError(err, written);
+            // The check comes before the first byte of the map.
+            try std.testing.expectEqual(0, out.written().len);
+        } else {
+            try written;
+            zerde.free(allocator, try zerde.parseSlice(zerde.cbor, T, allocator, out.written()));
+        }
+    }
+}
+
 test "a resumable decoder may move between two chunks" {
     const T = struct {
         hash: [6]u8,

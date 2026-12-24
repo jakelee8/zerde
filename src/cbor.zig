@@ -385,20 +385,29 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
             state.started = true;
         }
 
-        /// How many entries an extras map holds, for the head of the map it joins.
-        pub fn extrasCount(self: *Self, bytes: []const u8) !usize {
+        /// How many entries an extras map holds, for the head of the map it joins. The keys must ascend when the entries are `merged` among
+        /// the declared members: an entry after a larger one could pass the member that it repeats.
+        pub fn extrasCount(self: *Self, bytes: []const u8, comptime merged: bool) !usize {
             // The extras map's entries join the struct's map, which is not open yet, so it is that map and no more.
             if (bytes.len != 0) try verifyItem(bytes, deterministic, self.normalizesZero(), self.depth);
             var cursor = try extrasHead(bytes);
             const count: usize = @intCast(cursor.remaining);
             // A key is definite text with the shortest head, as a read leaves it: the form in which a declared name is compared
             // with it byte for byte, and the only kind of key that a read takes back.
+            var previous: []const u8 = &.{};
             while (cursor.remaining > 0) : (cursor.remaining -= 1) {
                 var at = cursor.pos;
-                const key = try parseHeader(bytes, &at);
-                if (key.major != 3) return error.UnexpectedType;
-                if (key.indefinite or !isShortestHead(key)) return error.NonDeterministicEncoding;
-                cursor.pos = (try extrasEntry(bytes, cursor.pos)).end;
+                const head = try parseHeader(bytes, &at);
+                if (head.major != 3) return error.UnexpectedType;
+                if (head.indefinite or !isShortestHead(head)) return error.NonDeterministicEncoding;
+                const entry = try extrasEntry(bytes, cursor.pos);
+                const key = bytes[cursor.pos..entry.key_end];
+                if (merged) switch (std.mem.order(u8, previous, key)) {
+                    .lt => previous = key,
+                    .eq => return error.DuplicateField,
+                    .gt => return error.NonDeterministicEncoding,
+                };
+                cursor.pos = entry.end;
             }
             return count;
         }
@@ -411,8 +420,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         /// Writes the entries whose key sorts before `encoded`, the encoded key of the next declared
-        /// member, so the whole map stays in key order. An entry with that very key repeats a member, and one that sorts before
-        /// the entry written ahead of it could pass the member it repeats, so it is refused (`error.NonDeterministicEncoding`).
+        /// member, so the whole map stays in key order. An entry with that very key repeats a member.
         pub fn emitExtrasBefore(self: *Self, cursor: *ExtrasCursor, comptime encoded: []const u8) !void {
             while (cursor.remaining > 0) {
                 const entry = try extrasEntry(cursor.bytes, cursor.pos);
@@ -422,8 +430,6 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
                     .eq => return error.DuplicateField,
                     .gt => return,
                 }
-                if (std.mem.order(u8, key, cursor.last) == .lt) return error.NonDeterministicEncoding;
-                cursor.last = key;
                 try self.writer.writeAll(cursor.bytes[cursor.pos..entry.end]);
                 cursor.pos = entry.end;
                 cursor.remaining -= 1;
@@ -1703,8 +1709,6 @@ pub const ExtrasCursor = struct {
     bytes: []const u8,
     pos: usize,
     remaining: u64,
-    /// The key of the entry last written among the declared members (`emitExtrasBefore`).
-    last: []const u8 = &.{},
 };
 
 fn extrasHead(bytes: []const u8) !ExtrasCursor {

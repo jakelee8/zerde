@@ -99,7 +99,12 @@ test "canonicalizeInto moves the items of an indefinite array up when their coun
 }
 
 test "canonicalizeInto refuses what canonicalize refuses, and a map key that is an array or a map" {
+    // A count that the input cannot hold is the fault of the input, whatever room the output and the scratch have.
+    try std.testing.expectError(error.UnexpectedEndOfInput, zerde.cbor.canonicalizeInto(&.{}, &.{}, &.{ 0x9a, 0xff, 0xff, 0xff, 0xff }));
+    try std.testing.expectError(error.UnexpectedEndOfInput, zerde.cbor.canonicalizeInto(&.{}, &.{}, &.{ 0xba, 0xff, 0xff, 0xff, 0xff, 0x01, 0x01 }));
     try canonicalError(error.UnexpectedTag, &.{ 0xc1, 0x01 });
+    try canonicalError(error.UnexpectedTag, &.{ 0xd9, 0xd9, 0xf7, 0x00 });
+    try std.testing.expectError(error.UnexpectedTag, zerde.cbor.canonicalize(allocator, &.{ 0xd9, 0xd9, 0xf7, 0x00 }));
     try canonicalError(error.UnexpectedTag, &.{ 0xa1, 0x01, 0xc1, 0x01 });
     try canonicalError(error.InvalidUtf8, &.{ 0x62, 0xc3, 0x28 });
     try canonicalError(error.InvalidUtf8, &.{ 0xa1, 0x62, 0xc3, 0x28, 0x00 });

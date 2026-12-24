@@ -154,7 +154,7 @@ Then use it like:
 ./zig-out/bin/zerde-transcode --from json --to yaml crew.json
 ```
 
-It currently supports `json`, `zon`, `toml`, `yaml`, `cbor`, `bson`, and `msgpack`. `--canonical` with `--to json` writes RFC 8785 text (see [Canonical JSON](docs/formats.md#canonical-json-rfc-8785)); `--help` says which numbers it refuses. `--max-output BYTES` bounds the output (`error: OutputTooLarge`). Set it for input that is not trusted: TOML can take some 45 times the bytes of a JSON input and 134 times those of a CBOR one. For BSON it bounds the output and not the memory, because a BSON write builds the document first.
+It currently supports `json`, `zon`, `toml`, `yaml`, `cbor`, `bson`, and `msgpack`. `--canonical` with `--to json` writes RFC 8785 text (see [Canonical JSON](docs/formats.md#canonical-json-rfc-8785)); `--help` says which numbers it refuses. `--max-output BYTES` bounds the output (`error: OutputTooLarge`). Set it for input that is not trusted: YAML can take some 130 times the bytes of a JSON input and 260 times those of a MessagePack one. For BSON and `--canonical` it bounds the output and not the memory, because these writes build the document first.
 
 When the input does not parse, or the output format cannot hold the value, it prints `error: NAME` to stderr, writes nothing to stdout and exits with status 1. The same rules hold for a write of a `zerde.Value`: a null has no form in TOML (`error.TomlNullUnsupported`), an infinity or a NaN none in JSON (`error.NonFiniteFloat`), a key with a NUL byte none in BSON and ZON (`error.InvalidBsonKey`, `error.InvalidZonKey`), and text is UTF-8 everywhere (`error.InvalidUtf8`).
 

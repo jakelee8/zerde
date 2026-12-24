@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Mutation check of the guards in the typed layer and the readers of each format.
 
-Each mutant removes or weakens one guard, and a step of `zig build` must then fail. A compile error, a crash or a run without
-an end counts: the guard is structural. A mutant that survives is a guard without a test.
+Each mutant removes or weakens one guard, and a step of `zig build` must then fail. A crash, a run without an end and an error of the type
+checker count: the guard is structural. A mutant that survives is a guard without a test. A mutant is a file and one or more edits, each a text and
+its replacement. The edits after the first keep the file legal, such as a discard of a name that the first leaves unused, so that it is the guard
+that a kill proves.
 
     python3 tests/mutants.py              # every mutant
     python3 tests/mutants.py 3 17         # by index
     python3 tests/mutants.py --jobs 3     # three at a time
-    python3 tests/mutants.py --check      # every pattern is still in the source (run it after editing src/)
+    python3 tests/mutants.py --check      # every pattern is still in the source, and every mutant is legal Zig (run it after editing src/)
 
-Each worker changes a copy of the checkout under tmp/mutants/, so the checkout can be edited during a run. A job has
+Each worker changes a copy of the checkout under tmp/, in a directory of the run's own, so the checkout can be edited during a run. A job has
 two processes at once. Each takes some 300 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT, so a job needs at most 4 GiB. This
 caps a run of one job on a systemd host:
 
@@ -17,7 +19,8 @@ caps a run of one job on a systemd host:
 
 A verdict needs only exit statuses:
 
-- A step kills a mutant when it fails twice in a row, so that a failure from outside, such as a loaded host, does not count.
+- A step kills a mutant when it fails twice in a row, so that a failure from outside does not count.
+- A run without an end is stopped at CPU_LIMIT seconds of processor time, which a loaded host does not use up.
 - A control runs before a worker's first mutant, after every CONTROL_EVERY and after its last: the source without a mutant must pass the whole
   test step from an empty cache. A control that fails voids the verdicts since the one before.
 
@@ -29,6 +32,7 @@ part that its output names is the one that must fail again. A run writes the hin
 """
 import argparse
 import collections
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -37,8 +41,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
-import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -63,7 +67,7 @@ MUTANTS = [
     ("cbor.zig", "self.keys.items.len = keys_base;", "self.keys.items.len = self.keys.items.len;"),
     ("cbor.zig", "try self.recordText(token);\n                    return .unknown;", "return .unknown;"),
     ("cbor.zig", "try self.recordText(token);\n            return token;", "return token;"),
-    ("cbor.zig", "try self.keys.append(self.allocator, .{ .kind = if (header.major == 0) .uint else .nint, .a = header.value });\n                    return .unknown;", "return .unknown;"),
+    ("cbor.zig", "if (!self.isStrict()) try self.keys.append(self.allocator, .{ .kind = if (header.major == 0) .uint else .nint, .a = header.value });\n                    return .unknown;", "return .unknown;"),
     ("cbor.zig", "const value: i128 = if (header.major == 0) header.value else -@as(i128, header.value) - 1;", "const value: i128 = if (header.major == 0) header.value else header.value;"),
     ("cbor.zig", "return if (wide == 0) 0 else @bitCast(wide);", "return @bitCast(wide);"),
     ("cbor.zig", "return (@as(u64, 0x7ff) << 52) | (significand << (52 - sig_bits));", "return 0x7ff8_0000_0000_0000;"),
@@ -89,7 +93,7 @@ MUTANTS = [
     ("typed.zig", ".length_first => if (a.len != b.len) a.len < b.len else std.mem.lessThan(u8, a, b),", ".length_first => std.mem.lessThan(u8, a, b),"),
     ("meta.zig", "if (comptime fieldOverrideHas(cfg, field_name, \"key\")) return .{ .integer = fieldOverride(cfg, field_name, \"key\") };", "if (comptime fieldOverrideHas(cfg, field_name, \"key\") and false) return .{ .integer = fieldOverride(cfg, field_name, \"key\") };"),
     ("meta.zig", "if (comptime fieldOverrideHas(cfg, field_name, \"optional\")) return fieldOverride(cfg, field_name, \"optional\");", "if (comptime fieldOverrideHas(cfg, field_name, \"optional\") and false) return fieldOverride(cfg, field_name, \"optional\");"),
-    ("json.zig", "    if (is_float) {\n        const negative = text[0] == '-';", "    if (false) {\n        const negative = text[0] == '-';"),
+    ("json.zig", "    if (is_float) {\n        const negative = text[0] == '-';", "    if (false) {\n        const negative = text[0] == '-';", "fn intFromNumberText(comptime T: type, is_float: bool, text: []const u8) !T {", "fn intFromNumberText(comptime T: type, is_float: bool, text: []const u8) !T {\n    _ = is_float;"),
     ("json.zig", "if (std.math.isInf(value)) return error.FloatOutOfRange;", "_ = 0;"),
     ("json.zig", "if (!std.math.isFinite(value)) return error.NonFiniteFloat;", "_ = 0;"),
     ("json.zig", "if (!bulk.validUtf8(value)) return error.InvalidUtf8;\n            try writeQuoted(writer, value);", "try writeQuoted(writer, value);"),
@@ -129,10 +133,10 @@ MUTANTS = [
     ("cbor.zig", "return @as(f64, single) != double;", "_ = single;\n            return true;"),
     ("cbor.zig", "if (report_repeat and std.mem.eql(u8, before, key)) return error.DuplicateField;", "if (report_repeat and std.mem.eql(u8, before, key) and false) return error.DuplicateField;"),
     ("cbor.zig", "if (!std.mem.lessThan(u8, before, key)) return error.NonDeterministicEncoding;", "if (!std.mem.lessThan(u8, before, key) and false) return error.NonDeterministicEncoding;"),
-    ("cbor.zig", "try self.checkKeyOrder(&frame.order, start);\n            return result;", "return result;"),
+    ("cbor.zig", "try self.checkKeyOrder(&frame.order, start);\n            return result;", "return result;", "            if (try self.beginObjectEntry()) return .end;\n\n            const frame = self.current();", "            if (try self.beginObjectEntry()) return .end;\n\n            const frame = self.current(); _ = &frame;"),
     ("cbor.zig", "try self.orderFrameKey(start);\n            return token;\n        }\n\n        /// A text string read into", "_ = start;\n            return token;\n        }\n\n        /// A text string read into"),
     ("cbor.zig", "0, 1 => {\n                    try self.checkKeyKind(header);\n                    try self.orderFrameKey(start);", "0, 1 => {\n                    try self.checkKeyKind(header);"),
-    ("cbor.zig", "try self.checkKeyOrder(&order, key_start);\n                            try self.skipItem(depth + 1);\n                        }\n                    }\n", "_ = key_start;\n                            try self.skipItem(depth + 1);\n                        }\n                    }\n"),
+    ("cbor.zig", "try self.checkKeyOrder(&order, key_start);\n                            try self.skipItem(depth + 1);\n                        }\n                    }\n", "_ = key_start;\n                            try self.skipItem(depth + 1);\n                        }\n                    }\n", "                    var order: KeyOrder = .{};", "                    var order: KeyOrder = .{}; _ = &order;"),
     ("cbor.zig", "if (self.items > self.max_items) return error.TooManyItems;", "if (self.items > self.max_items and false) return error.TooManyItems;"),
     ("cbor.zig", "if (header.value > self.max_string_len) return error.StringTooLong;\n            return self.takeBytes(header.value);", "return self.takeBytes(header.value);"),
     ("cbor.zig", "const raw = try self.takeSized(header);", "const raw = try self.takeBytes(header.value);"),
@@ -164,8 +168,7 @@ MUTANTS = [
     ("typed.zig", "            try checkLength(bounds, items.items.len);\n", "            _ = 0;\n"),
     ("typed.zig", "                try checkLength(bounds, len);\n                // Where an item takes no input", "                // Where an item takes no input"),
     ("typed.zig", "                try checkLength(bounds, token.bytes.len);\n                // An aliased", "                // An aliased"),
-    ("typed.zig", "    errdefer token.deinit(allocator);\n    try checkLength(bounds, token.bytes.len);\n", "    errdefer token.deinit(allocator);\n    _ = bounds;\n"),
-    ("typed.zig", "    try checkLength(bounds, token.bytes.len);\n    if (borrowsStrings(deserializer))", "    _ = bounds;\n    if (borrowsStrings(deserializer))"),
+    ("typed.zig", "    errdefer token.deinit(allocator);\n    try checkLength(bounds, token.bytes.len);\n", "    errdefer token.deinit(allocator);\n    \n"),
     ("typed.zig", "if (comptime @hasDecl(T, \"check\")) try result.check();", "_ = result;"),
     ("typed.zig", "        try s.check(T, allocator, dest);\n        return;\n    }\n\n    while (try deserializer.nextObjectField(allocator)) |object_field|", "        return;\n    }\n\n    while (try deserializer.nextObjectField(allocator)) |object_field|"),
     ("typed.zig", "        try s.check(T, allocator, dest);\n        return;\n    }\n\n    assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));", "        _ = 0;\n        return;\n    }\n\n    assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));"),
@@ -178,7 +181,7 @@ MUTANTS = [
     ("typed.zig", "                                try serializer.emitExtrasBefore(&extras, comptime Format.encodeKey(key));", "                                _ = &extras;"),
     ('typed.zig', 'try serializer.emitExtrasBeforeName(&extras, comptime key.text);', '_ = &extras;'),
     ("typed.zig", "            if (comptime extras_name != null) try serializer.finishExtras(&extras, comptime declaredKeys(T, info, cfg));", "            _ = &extras;"),
-    ("typed.zig", "var field_count: usize = if (comptime extras_name != null) try serializer.extrasCount(extras_bytes) else 0;", "var field_count: usize = 0;"),
+    ("typed.zig", "var field_count: usize = if (comptime extras_name != null) try serializer.extrasCount(extras_bytes, merge_extras) else 0;", "var field_count: usize = 0;"),
     ("typed.zig", "                        const key = try deserializer.unknownKey(allocator);\n                        defer key.deinit(allocator);\n                        try deserializer.captureExtra(key.bytes);", "                        try deserializer.skipValue(allocator);"),
     ("cbor.zig", "                    .eq => return error.DuplicateField,", "                    .eq => {},"),
     ("cbor.zig", "                    .gt => return,", "                    .gt => {},"),
@@ -207,7 +210,7 @@ MUTANTS = [
     ("cbor.zig", "pub fn next(self: *Self) !?typed.Event {\n            self.release();\n            const d = self.d;", "pub fn next(self: *Self) !?typed.Event {\n            const d = self.d;"),
     ("cbor.zig", "            if (token.allocated) self.scratch = @constCast(token.bytes);\n            return token.bytes;", "            _ = self;\n            return token.bytes;"),
     ("cbor.zig", "            if (!self.done) return error.UnexpectedEndOfInput;\n            try self.d.finish();", "            try self.d.finish();"),
-    ("cbor.zig", "return .{ .map_begin = if (frame.indefinite) null else frame.remaining };", "return .{ .map_begin = null };"),
+    ("cbor.zig", "return .{ .map_begin = if (frame.indefinite) null else frame.remaining };", "return .{ .map_begin = null };", "                    const frame = d.current();", "                    const frame = d.current(); _ = &frame;"),
     ("json.zig", "const key = (try d.nextObjectField(self.allocator)) orelse {\n                        self.done = d.stack_len == self.base;\n                        return .map_end;", "const key = (try d.nextObjectField(self.allocator)) orelse {\n                        return .map_end;"),
     ("json.zig", "                    self.want_value[depth] = true;\n                    return .{ .text = self.keep(key) };", "                    return .{ .text = self.keep(key) };"),
     ("json.zig", "const event = try self.valueEvent();\n                if (d.stack_len == self.base) self.done = true;\n                return event;", "const event = try self.valueEvent();\n                return event;"),
@@ -218,7 +221,7 @@ MUTANTS = [
     ("cbor.zig", "body[entry.key_start..entry.key_end])) return error.DuplicateField;", "body[entry.key_start..entry.key_end]) and false) return error.DuplicateField;"),
     ("cbor.zig", "        if (!frame.expect_key) return error.UnbalancedContainers;", "        _ = 0;"),
     ("cbor.zig", "    pub fn finish(self: *ValueWriter) !void {\n        if (self.depth != 0) return error.UnbalancedContainers;", "    pub fn finish(self: *ValueWriter) !void {\n        if (self.depth != 0 and false) return error.UnbalancedContainers;"),
-    ("cbor.zig", "if (self.depth == 0 or self.frames[self.depth - 1].kind != kind) return error.UnbalancedContainers;", "if (self.depth == 0) return error.UnbalancedContainers;"),
+    ("cbor.zig", "if (self.depth == 0 or self.frames[self.depth - 1].kind != kind) return error.UnbalancedContainers;", "if (self.depth == 0) return error.UnbalancedContainers;", "    fn close(self: *Encoder, kind: ContainerKind) !void {", "    fn close(self: *Encoder, kind: ContainerKind) !void {\n        _ = kind;"),
     ("cbor.zig", "const write = if (self.deterministic) writePreferredFloat(out, written) else encodeFloat(out, written);", "const write = encodeFloat(out, written);"),
     ("cbor.zig", "if (frame.kind == .object and frame.expect_key) frame.key_start = frame.buf.written().len;", "_ = frame;"),
     ("cbor.zig", "writeMajorValue(out, 5, frame.count) catch", "writeMajorValue(out, 5, frame.count + 1) catch"),
@@ -228,7 +231,7 @@ MUTANTS = [
     ('json.zig', 'if (ctx.canonical) return meta.utf16Order(x, y) == .lt;', 'if (ctx.canonical) return std.mem.lessThan(u8, x, y);'),
     ("json.zig", "if (!self.sort_keys and !self.canonical) std.sort.pdq", "if (!self.sort_keys) std.sort.pdq"),
     ("json.zig", "keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;", "keys[entry.key_start..][0..entry.key_len]) and false) return error.DuplicateField;"),
-    ("json.zig", "            if (index != 0) try out.writeByte(',');\n            try out.writeAll(body[entry.start..entry.end]);", "            try out.writeAll(body[entry.start..entry.end]);"),
+    ("json.zig", "            if (index != 0) try out.writeByte(',');\n            try out.writeAll(body[entry.start..entry.end]);", "            try out.writeAll(body[entry.start..entry.end]);", "        try out.writeByte('{');\n        for (entries, 0..) |entry, index| {", "        try out.writeByte('{');\n        for (entries, 0..) |entry, index| {\n            _ = index;"),
     ("json.zig", "if (!frame.first) try self.put(\",\");", "_ = 0;"),
     ("json.zig", "            .object => if (frame.expect_key) return error.UnexpectedType,", "            .object => {},"),
     ("json.zig", "    pub fn writeFloat(self: *ValueWriter, value: f64) !void {\n        if (!std.math.isFinite(value)) return error.NonFiniteFloat;", "    pub fn writeFloat(self: *ValueWriter, value: f64) !void {"),
@@ -238,28 +241,27 @@ MUTANTS = [
     ("json.zig", "    pub fn writeFloat(self: *Encoder, value: f64) !void {\n        if (!std.math.isFinite(value)) return error.NonFiniteFloat;", "    pub fn writeFloat(self: *Encoder, value: f64) !void {"),
     ("typed.zig", "            return error.HookIncomplete;", "            return decoded;"),
     ("typed.zig", "        var reader = deserializer.pullView(allocator);\n        defer reader.deinit();", "        var reader = deserializer.pullView(allocator);"),
-    ("typed.zig", "        if (!borrowed_strings) value.zerdeFree(allocator);", "        _ = value;"),
+    ("typed.zig", "        if (!borrowed_strings) value.zerdeFree(allocator);", "        "),
     ("cbor.zig", "            return .{ .d = d, .owns = false, .base = d.stack_len, .allocator = allocator };", "            return .{ .d = d, .owns = false, .base = 0, .allocator = allocator };"),
     ("cbor.zig", "            return .{ .d = d, .owns = false, .base = d.stack_len, .allocator = allocator };", "            return .{ .d = d, .owns = true, .base = d.stack_len, .allocator = allocator };"),
     ("json.zig", "            return .{ .d = d, .owns = false, .base = d.stack_len, .allocator = allocator };", "            return .{ .d = d, .owns = false, .base = 0, .allocator = allocator };"),
     ('json.zig', "                    if (!frame.first) try self.writer.writeByte(',');\n                    try writeStringText(self.writer, value, self.trusted_text);", '                    try writeStringText(self.writer, value, self.trusted_text);'),
     ('json.zig', 'if (self.canonical) try self.acceptKey(frame, value);', '_ = 0;'),
     ('json.zig', "                if (!frame.first and self.buffered == null) try self.writer.writeByte(',');\n                frame.first = false;\n            },", '                frame.first = false;\n            },'),
-    ("json.zig", "            .object => if (frame.expect_key) return error.UnexpectedType,\n        }\n    }\n\n    fn afterValue(self: *Encoder) void {", "            .object => {},\n        }\n    }\n\n    fn afterValue(self: *Encoder) void {"),
-    ("json.zig", "        if (frame.kind == .object) frame.expect_key = true;\n    }\n\n    fn push(self: *Encoder", "        _ = frame;\n    }\n\n    fn push(self: *Encoder"),
+    ("json.zig", "        if (frame.kind == .object) frame.expect_key = true;\n    }\n\n    fn push(self: *Encoder", "        \n    }\n\n    fn push(self: *Encoder"),
     ("reflect.zig", "if (comptime hasAnyHook(T)) return .hook;", "if (comptime hasAnyHook(T) and false) return .hook;"),
     ("reflect.zig", "        .array => |info| if (info.child == u8) .byte_array else .array,", "        .array => .array,"),
     ("reflect.zig", "            .slice => if (info.child == u8) .text else .list,", "            .slice => .list,"),
     ("reflect.zig", "                .wire = meta.effectiveFieldKey(T, name, cfg),\n                .type = FieldType,", "                .wire = .{ .text = name },\n                .type = FieldType,"),
     ("reflect.zig", "                .bounds = meta.effectiveBounds(T, name, cfg),", "                .bounds = .{},"),
     ("reflect.zig", "                .optional = meta.effectiveOptionalPolicy(T, name, cfg),", "                .optional = .lenient,"),
-    ("reflect.zig", "                .has_default = attrs.defaultValue(FieldType) != null,", "                .has_default = false,"),
+    ("reflect.zig", "                .has_default = attrs.defaultValue(FieldType) != null,", "                .has_default = false,", "        for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, index| {", "        for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, index| {\n            _ = attrs;"),
     ("reflect.zig", "                .extras = meta.isExtrasField(T, name),", "                .extras = false,"),
     ("reflect.zig", "                .nested_optional = typed.isNestedOptional(FieldType),", "                .nested_optional = false,"),
     ("reflect.zig", "            if (meta.isExtrasField(T, info.field_names[index])) continue;", "            _ = 0;"),
     ("reflect.zig", "                .wire = meta.effectiveFieldKey(T, name, cfg),\n                .type = PayloadType,", "                .wire = .{ .text = name },\n                .type = PayloadType,"),
-    ("reflect.zig", "return .{ .repr = meta.effectiveEnumRepr(T, cfg), .values = &final };", "return .{ .repr = .name, .values = &final };"),
-    ("reflect.zig", "        const order = typed.structFieldOrder(T, Format, info, cfg, policy);", "        const order = typed.structFieldOrder(T, Format, info, cfg, meta.FieldOrderPolicy{});"),
+    ("reflect.zig", "return .{ .repr = meta.effectiveEnumRepr(T, cfg), .values = &final };", "return .{ .repr = .name, .values = &final };", "pub fn enumInfo(comptime T: type, comptime cfg: anytype) EnumInfo {", "pub fn enumInfo(comptime T: type, comptime cfg: anytype) EnumInfo {\n    _ = cfg;"),
+    ("reflect.zig", "        const order = typed.structFieldOrder(T, Format, info, cfg, policy);", "        const order = typed.structFieldOrder(T, Format, info, cfg, meta.FieldOrderPolicy{});", "        const policy = if (@hasDecl(Format, \"fieldOrderPolicy\")) Format.fieldOrderPolicy(format_cfg) else meta.FieldOrderPolicy{};", "        const policy = if (@hasDecl(Format, \"fieldOrderPolicy\")) Format.fieldOrderPolicy(format_cfg) else meta.FieldOrderPolicy{}; _ = &policy;"),
     ("bulk.zig", "if (hasZero(word ^ (ones * '\"')) or hasZero(word ^ (ones * '\\\\')) or hasBelow(word, 0x20)) break;", "if (hasZero(word ^ (ones * '\\\\')) or hasBelow(word, 0x20)) break;"),
     ("bulk.zig", "if (hasZero(word ^ (ones * '\"')) or hasZero(word ^ (ones * '\\\\')) or hasBelow(word, 0x20)) break;", "if (hasZero(word ^ (ones * '\"')) or hasBelow(word, 0x20)) break;"),
     ("bulk.zig", "if (hasZero(word ^ (ones * '\"')) or hasZero(word ^ (ones * '\\\\')) or hasBelow(word, 0x20)) break;", "if (hasZero(word ^ (ones * '\"')) or hasZero(word ^ (ones * '\\\\'))) break;"),
@@ -286,12 +288,12 @@ MUTANTS = [
     ("cbor.zig", "    if (deterministic) {\n        try checkDeterministicHead(header);", "    if (deterministic) {\n        if (header.indefinite or !isShortestHead(header)) return error.NonDeterministicEncoding;"),
     ("cbor.zig", "try requireAscending(self.input[order.start..order.end], key, true);", "try requireAscending(self.input[order.start..order.end], key, false);"),
     ("cbor.zig", "if (chunk.major != header.major or chunk.indefinite) return error.InvalidStringChunk;\n                try checkString", "try checkString"),
-    ("cbor.zig", "if (check_text and header.major == 3 and !bulk.validUtf8(input[index.*..end])) return error.InvalidUtf8;", "_ = end;"),
+    ("cbor.zig", "if (check_text and header.major == 3 and !bulk.validUtf8(input[index.*..end])) return error.InvalidUtf8;", "", "fn checkString(input: []const u8, index: *usize, header: Header, check_text: bool) !void {", "fn checkString(input: []const u8, index: *usize, header: Header, check_text: bool) !void {\n    _ = check_text;"),
     ("cbor.zig", "            if (depth >= max_nesting) return error.CborNestingTooDeep;\n            const per: u64", "            const per: u64"),
     ("cbor.zig", "try checkItem(input, &index, depth, deterministic, refuse_zero, &zero, check);\n    if (index != input.len) return error.TrailingCharacters;\n}", "try checkItem(input, &index, depth, deterministic, refuse_zero, &zero, check);\n}"),
-    ("cbor.zig", "    if (self.canon_det) return error.UnexpectedTag;", "    _ = self;"),
+    ("cbor.zig", "    if (self.canon_det) return error.UnexpectedTag;", "    "),
     ("cbor.zig", "                    25, 26, 27 => if (self.canon_det) {", "                    25, 26, 27 => if (false) {"),
-    ("cbor.zig", "if (std.mem.eql(u8, keys[a.start..a.key_end], keys[b.start..b.key_end])) return error.DuplicateField;", "_ = keys;"),
+    ("cbor.zig", "if (std.mem.eql(u8, keys[a.start..a.key_end], keys[b.start..b.key_end])) return error.DuplicateField;", "", "            if (entries.items.len > 1) for (entries.items[0 .. entries.items.len - 1], entries.items[1..]) |a, b| {", "            if (entries.items.len > 1) for (entries.items[0 .. entries.items.len - 1], entries.items[1..]) |a, b| {\n                _ = b;", "            if (entries.items.len > 1) for (entries.items[0 .. entries.items.len - 1], entries.items[1..]) |a, b| {", "            if (entries.items.len > 1) for (entries.items[0 .. entries.items.len - 1], entries.items[1..]) |a, b| {\n                _ = a;"),
     ("cbor.zig", "        if (self.depth == 0) {\n            if (self.root_done) return error.LengthMismatch;\n            return;\n        }\n        if (self.frames[self.depth - 1].remaining == 0) return error.LengthMismatch;", "        if (self.depth == 0) return;"),
     ("cbor.zig", "        if (self.depth == 0) {\n            if (self.root_done) return error.LengthMismatch;\n            return;\n        }\n        if (self.frames", "        if (self.depth == 0) {\n            return;\n        }\n        if (self.frames"),
     ("cbor.zig", "        if (frame.remaining != 0) return error.LengthMismatch;\n        self.key_top = frame.keys;", "        self.key_top = frame.keys;"),
@@ -313,7 +315,7 @@ MUTANTS = [
     ("json.zig", "            } else {\n                try verifyText(bytes, outer);\n            }", "            } else {}"),
     ("json.zig", "            } else if (comptime canonical) {\n                try verifyCanonicalAt(bytes, outer);", "            } else if (comptime canonical) {"),
     ("json.zig", "                const owned = try canonicalizeItem(self.allocator, bytes, outer);", "                const owned = try self.allocator.dupe(u8, bytes);"),
-    ("json.zig", "    if (parser.index != text.len) return error.TrailingCharacters;", "    _ = text;"),
+    ("json.zig", "    if (parser.index != text.len) return error.TrailingCharacters;", "    "),
     ("json.zig", "    var parser: Parser = .{ .input = text, .checked = true };", "    var parser: Parser = .{ .input = text };"),
     ("json.zig", "                    else => return error.InvalidStringEscape,\n                },\n                0...31 => return error.InvalidStringCharacter,\n                else => {},\n            }\n        }\n    }\n\n    /// Steps over a value", "                    else => {},\n                },\n                0...31 => return error.InvalidStringCharacter,\n                else => {},\n            }\n        }\n    }\n\n    /// Steps over a value"),
     ("json.zig", "        } else if (std.unicode.utf16IsLowSurrogate(first)) {\n            return error.InvalidUnicodeSurrogate;\n        }\n\n        return codepoint;", "        }\n\n        return codepoint;"),
@@ -331,10 +333,10 @@ MUTANTS = [
     ("cbor.zig", "if (!self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;\n", "if (!bulk.validUtf8(raw)) return error.InvalidUtf8;\n"),
     ("cbor.zig", "                .trusted_text = readOption(cfg, \"trusted_text\", false),\n                .max_depth = limit(cfg, \"max_depth\", max_nesting),", "                .max_depth = limit(cfg, \"max_depth\", max_nesting),"),
     ("cbor.zig", "                .trusted_text = readOption(cfg, \"trusted_text\", false),\n                .max_depth", "                .trusted_text = !owns_input and readOption(cfg, \"trusted_text\", false),\n                .max_depth"),
-    ("cbor.zig", "    if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;", "    if (!bulk.validUtf8(value)) return error.InvalidUtf8;"),
+    ("cbor.zig", "    if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;", "    if (!bulk.validUtf8(value)) return error.InvalidUtf8;", "pub fn encodeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !void {", "pub fn encodeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !void {\n    _ = trusted;"),
     ("cbor.zig", "try encodeText(self.writer, value, readOption(self.cfg, \"trusted_text\", false));", "try encodeText(self.writer, value, false);"),
     ("cbor.zig", ", .trusted_text = readOption(self.cfg, \"trusted_text\", false)", ", .trusted_text = false"),
-    ("cbor.zig", "readOption(cfg, \"trusted_text\", false));\n    result.max_container_bytes", "false));\n    result.max_container_bytes"),
+    ("cbor.zig", "readOption(cfg, \"trusted_text\", false));\n    result.max_container_bytes", "false);\n    result.max_container_bytes"),
     ("json.zig", "if (high and !self.trusted_text and !bulk.validUtf8(bytes)) return error.InvalidUtf8;", "if (high and !(self.trusted_text and false) and !bulk.validUtf8(bytes)) return error.InvalidUtf8;"),
     ("json.zig", "if (high and !self.trusted_text and !bulk.validUtf8(bytes)) return error.InvalidUtf8;", "if (high == !high and !self.trusted_text and !bulk.validUtf8(bytes)) return error.InvalidUtf8;"),
     ("json.zig", ".trusted_text = readLimitFlag(cfg, \"trusted_text\", false) },", ".trusted_text = false },"),
@@ -367,7 +369,7 @@ MUTANTS = [
     ("meta.zig", " and self.elem == null and self.validate == null;", " and self.elem == null;"),
     ("meta.zig", "const bound_options = .{ \"min_len\", \"max_len\", \"min\", \"max\", \"validate\", \"validate_bytes\" };", "const bound_options = .{ \"min_len\", \"max_len\", \"min\", \"max\" };"),
     ("wire.zig", "    if (address < base) return error.OffsetOutOfRange;\n", "    if (false) return error.OffsetOutOfRange;\n"),
-    ("wire.zig", "    if (end > std.math.maxInt(u32)) return error.OffsetOutOfRange;\n", "    _ = bytes;\n"),
+    ("wire.zig", "    if (end > std.math.maxInt(u32)) return error.OffsetOutOfRange;\n", "    \n", "    const end = std.math.add(usize, offset, bytes.len) catch return error.OffsetOutOfRange;", "    const end = std.math.add(usize, offset, bytes.len) catch return error.OffsetOutOfRange; _ = &end;"),
     ("wire.zig", "    if (bytes.len == 0) return .{ .offset = 0, .len = 0 };\n    const address", "    const address"),
     ("wire.zig", "    if (span.len == 0) return &.{};\n", "    if (false) return &.{};\n"),
     ("wire.zig", "    return .{ .offset = bytes.offset, .len = @intCast(items.len) };", "    return bytes;"),
@@ -384,7 +386,7 @@ MUTANTS = [
     ("json.zig", "            if (self.done or self.d.stack_len != self.base) return error.InvalidJsonState;\n", "            _ = self.done;\n"),
     ("json.zig", "            const value = try typed.deserialize(T, allocator, self.d, serde_cfg);\n            self.done = self.d.stack_len == self.base;", "            const value = try typed.deserialize(T, allocator, self.d, serde_cfg);\n            _ = &self.done;"),
     ("wire.zig", "        if (start & (alignment - 1) != 0) return error.OffsetOutOfRange;\n", "        if (start & (alignment - 1) != 0 and false) return error.OffsetOutOfRange;\n"),
-    ("wire.zig", "            if (start >= low and end <= low + region.len) {", "            if (start >= low) {"),
+    ("wire.zig", "            if (start >= low and end <= low + region.len) {", "            if (start >= low) {", "        const end = std.math.add(usize, start, length) catch return error.OffsetOutOfRange;", "        const end = std.math.add(usize, start, length) catch return error.OffsetOutOfRange; _ = &end;"),
     ("wire.zig", "            if (start >= low and end <= low + region.len) {", "            if (end <= low + region.len) {"),
     ("wire.zig", "            if (comptime isScalarList(Elem)) {\n                dest.*", "            if (comptime false) {\n                dest.*"),
     ("wire.zig", "    if (comptime isScalarList(Elem)) return source;", "    if (comptime false) return source;"),
@@ -409,7 +411,7 @@ MUTANTS = [
     ("bulk.zig", "            return 6;\n        },\n    }\n    return 2;", "            return 5;\n        },\n    }\n    return 2;"),
     ("bulk.zig", "        if (spare >= escape.len) {", "        if (spare >= length) {"),
     ("json.zig", "            if (self.len > self.max) return error.StringTooLong;\n", ""),
-    ("json.zig", "            if (max < saved) self.parser.max_string_len = max;\n            return read(self, allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;", "            return read(self, allocator);"),
+    ("json.zig", "            if (max < saved) self.parser.max_string_len = max;\n            return read(self, allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;", "            return read(self, allocator);", "        fn readWithin(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {", "        fn readWithin(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {\n            _ = max;"),
     ("json.zig", "                .base64, .base64url => std.math.add(usize, max / 3 * 4, 8) catch std.math.maxInt(usize),", "                .base64, .base64url => max,"),
     ("wire.zig", "            1 => true,\n            else => error.InvalidTag,\n        },", "            1 => true,\n            else => true,\n        },"),
     ("wire.zig", "        .bool => @intFromBool(value),", "        .bool => 1,"),
@@ -420,28 +422,28 @@ MUTANTS = [
     ("wire.zig", "            const levels = @min(limits.max_depth -| (depth + 1), n / 4 + 1);", "            const levels: usize = 1;"),
     ("sizing.zig", "        total += capacity * size + alignment - 1;\n    }\n    return total + n * size + alignment - 1;", "        total += capacity * size + alignment - 1;\n    }\n    return total;"),
     ("wire.zig", "        text = @min(text, input);", "        text = @min(text, 2 * input);"),
-    ("wire.zig", "        lists = @min(lists, per_item * budget);", "        _ = per_item;"),
-    ("wire.zig", "        if (input.len > format_cfg.max_input_bytes) return error.InputTooLarge;", "        _ = input;"),
+    ("wire.zig", "        lists = @min(lists, per_item * budget);", "        _ = per_item;", "    var lists = if (cost.lists.pool == 0) cost.lists.fixed else cost.lists.total(bound(\"max_items\", limits.max_items, \"the items of the input\"));", "    const lists = if (cost.lists.pool == 0) cost.lists.fixed else cost.lists.total(bound(\"max_items\", limits.max_items, \"the items of the input\"));"),
+    ("wire.zig", "        if (input.len > format_cfg.max_input_bytes) return error.InputTooLarge;", "        "),
     ("wire.zig", "fieldLimit(bounds, limits.max_string_len), what);", "fieldLimit(.{}, limits.max_string_len), what);"),
     ("wire.zig", "            break :blk .{ .text = .{ .fixed = n } };\n        },\n        .raw", "            break :blk .{ .text = .{ .fixed = n / 2 } };\n        },\n        .raw"),
-    ("wire.zig", "        return .{ .fixed = a.fixed * n, .pool = a.pool };", "        return .{ .fixed = a.fixed, .pool = a.pool };"),
+    ("wire.zig", "        return .{ .fixed = a.fixed * n, .pool = a.pool };", "        return .{ .fixed = a.fixed, .pool = a.pool };", "    fn times(a: Amount, n: u64) Amount {", "    fn times(a: Amount, n: u64) Amount {\n        _ = n;"),
     ("wire.zig", "    const output = lists + text + defaults + check + (if (limits.copy) cost.validate else 0) + slack;", "    const output = lists + text + defaults + check + (if (limits.copy) cost.validate else 0) + slack * 0;"),
     ("wire.zig", "        .strict = has_mode and @field(format_cfg, \"mode\") == cbor.Mode.strict,", "        .strict = false,"),
-    ("wire.zig", "    if (!strict) return growth(n, size, alignment);", "    return growth(n, size, alignment);"),
-    ("wire.zig", "    if (!strict) return growthPerItem(budget, size, alignment);", "    return growthPerItem(budget, size, alignment);"),
+    ("wire.zig", "    if (!strict) return growth(n, size, alignment);", "    if (!strict or strict) return growth(n, size, alignment);"),
+    ("wire.zig", "    if (!strict) return growthPerItem(budget, size, alignment);", "    if (!strict or strict) return growthPerItem(budget, size, alignment);"),
     ("wire.zig", "        .text, .byte_string => blk: {\n            // A strict read has only definite strings, which it never rewrites: they are spans of the input.\n            if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};", "        .text, .byte_string => blk: {"),
     ("wire.zig", "            if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};\n            // A string with", "            if (limits.strict and (limits.copy or limits.in_stream)) break :blk .{};\n            // A string with"),
     ("wire.zig", "most.most(typedOwned(variant.type, variant.bounds, cfg, limits, depth + untagged.unionDepth(T)))", "most.most(typedOwned(variant.type, .{}, cfg, limits, depth + untagged.unionDepth(T)))"),
     ("typed.zig", "try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);", "try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, .{}, rc);"),
     ("reflect.zig", "                .bounds = meta.effectiveBounds(T, name, cfg),\n            };\n        }\n        const final = out;\n        return &final;\n    }\n}\n\n/// One value of an enum.", "                .bounds = .{},\n            };\n        }\n        const final = out;\n        return &final;\n    }\n}\n\n/// One value of an enum."),
     ("wire.zig", "    if (depth > limits.max_depth) return .{};\n    return switch (comptime reflect.kindOf(T)) {\n        .bool, .int, .float, .byte_array, .@\"enum\", .@\"packed\", .hook, .none => .{},", "    return switch (comptime reflect.kindOf(T)) {\n        .bool, .int, .float, .byte_array, .@\"enum\", .@\"packed\", .hook, .none => .{},"),
-    ("wire.zig", "    return tighter(ownBound(bounds), limit);", "    return limit;"),
+    ("wire.zig", "    return tighter(ownBound(bounds), limit);", "    return limit;", "fn fieldLimit(comptime bounds: meta.Bounds, limit: ?u64) ?u64 {", "fn fieldLimit(comptime bounds: meta.Bounds, limit: ?u64) ?u64 {\n    _ = bounds;"),
     ("wire.zig", "    if (a) |x| return if (b) |y| @min(x, y) else x;", "    if (a) |x| return x;"),
     ("cbor.zig", "                if (chunk.major != 3 or chunk.indefinite) return error.InvalidStringChunk;\n                if (chunk.value > self.max_string_len - total) return error.StringTooLong;\n                const raw = try self.takeBytes(chunk.value);\n                if (!self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;\n                total += raw.len;", "                if (chunk.indefinite) return error.InvalidStringChunk;\n                if (chunk.value > self.max_string_len - total) return error.StringTooLong;\n                const raw = try self.takeBytes(chunk.value);\n                if (!self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;\n                total += raw.len;"),
     ("cbor.zig", "                if (!long and length + raw.len <= cap) {", "                if (!long and length + raw.len < cap) {"),
     ("cbor.zig", "            return if (long) .long else .{ .text = buffer[0..length] };\n        }\n\n        /// The next key of a union's map", "            return .{ .text = buffer[0..length] };\n        }\n\n        /// The next key of a union's map"),
     ("cbor.zig", "if (header.major == 3 and !self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;\n            return raw;", "if (!self.trusted_text and !bulk.validUtf8(raw)) return error.InvalidUtf8;\n            return raw;"),
-    ("cbor.zig", "                    self.index = resume_at;\n                    const token", "                    const token"),
+    ("cbor.zig", "                    self.index = resume_at;\n                    const token", "                    const token", "                    const resume_at = self.index;", "                    const resume_at = self.index; _ = &resume_at;"),
     ("json.zig", "                        if (total > self.max_string_len) return error.StringTooLong;\n                        return .{ .text = run };", "                        return .{ .text = run };"),
     ("json.zig", "                if (!self.long and self.length + bytes.len <= cap) {", "                if (!self.long and self.length + bytes.len < cap) {"),
     ("json.zig", "                    total += count;\n                    if (total > self.max_string_len) return error.StringTooLong;", "                    if (total > self.max_string_len) return error.StringTooLong;"),
@@ -460,14 +462,13 @@ MUTANTS = [
     ("wire.zig", "        defer self.arena.end_index = mark;\n        const view", "        _ = mark;\n        const view"),
     ("wire.zig", "try toWireInto(T, true, allocator, self.base, value, dest);", "_ = self;\n        _ = allocator;\n        _ = value;\n        @memset(std.mem.asBytes(dest), 0);"),
     ("wire.zig", "            @memset(std.mem.asBytes(dest), 0);\n            dest.present = 1;", "            @memset(std.mem.asBytes(dest), 0);"),
-    ("typed.zig", "        if (comptime @hasDecl(T, \"check\")) try result.check();", "        _ = result;"),
     ("cbor.zig", "            // A strict read compares neighbours and keeps no record.\n            if (self.isStrict()) return;\n", ""),
     ("cbor.zig", "if (!self.isStrict()) try self.keys.append(self.allocator, .{ .kind = if (header.major == 0) .uint else .nint, .a = header.value });", "try self.keys.append(self.allocator, .{ .kind = if (header.major == 0) .uint else .nint, .a = header.value });"),
     ("cbor.zig", "        const may_be_strict = meta.hasField(Config, \"mode\");", "        const may_be_strict = false;"),
     ("cbor.zig", "        const counts_items = meta.hasField(Config, \"max_items\");", "        const counts_items = false;"),
     ("cbor.zig", "                if (isFloatZero(header)) self.zero_float = true;\n", ""),
     ("cbor.zig", "                        if (self.zero_float) return error.NonDeterministicEncoding;\n                        self.zero_float = outer;", "                        self.zero_float = outer;"),
-    ("cbor.zig", "                        self.zero_float = outer;\n", ""),
+    ("cbor.zig", "                        self.zero_float = outer;\n", "", "                        const outer = self.zero_float;", "                        const outer = self.zero_float; _ = &outer;"),
     ("cbor.zig", "            if (key.len == 3 and key[0] == 0xf9 and std.mem.readInt(u16, key[1..3], .big) & 0x7fff == 0) try noteZeroKey(&order.zeros, key);", ""),
     ("cbor.zig", "    if (zeros.* == 3) return error.DuplicateField;", "    if (zeros.* == 3 and false) return error.DuplicateField;"),
     ("cbor.zig", "    if (key.len != 3 or key[0] != 0xf9) return error.NonDeterministicEncoding;\n", ""),
@@ -475,7 +476,7 @@ MUTANTS = [
     ("cbor.zig", "                    zero.* = zero.* or key_zero;\n", ""),
     ("cbor.zig", "                            if (key_zero) try noteZeroKey(&order.zeros, key);\n", ""),
     ("wire.zig", "            if (limits.strict) {\n                // A resumable read copies it, whole, into the output.\n                if (!limits.copy) break :blk .{ .validate = validate };", "            if (false) {\n                // A resumable read copies it, whole, into the output.\n                if (!limits.copy) break :blk .{ .validate = validate };"),
-    ("wire.zig", "    var deserializer = try Format.sliceDeserializer(work.allocator(), input, format_cfg);\n    defer deserializer.deinit(work.allocator());", "    var deserializer = try Format.sliceDeserializer(arena.allocator(), input, format_cfg);\n    defer deserializer.deinit(arena.allocator());"),
+    ("wire.zig", "    var deserializer = try Format.sliceDeserializer(work.allocator(), input, format_cfg);\n    defer deserializer.deinit(work.allocator());", "    var deserializer = try Format.sliceDeserializer(arena.allocator(), input, format_cfg);\n    defer deserializer.deinit(arena.allocator());", "    work: *std.heap.FixedBufferAllocator,\n    base: usize,\n    input: []const u8,\n    comptime serde_cfg: anytype,\n    comptime format_cfg: anytype,\n) !Wire(T) {", "    work: *std.heap.FixedBufferAllocator,\n    base: usize,\n    input: []const u8,\n    comptime serde_cfg: anytype,\n    comptime format_cfg: anytype,\n) !Wire(T) {\n    _ = work;"),
     ("wire.zig", "    return .{ .value = value, .used = out.end_index };", "    return .{ .value = value, .used = 0 };"),
     ("wire.zig", ".scratch = @intCast(scratch) };", ".scratch = 0 };"),
     ("json.zig", "            if (measure.len >= 1 and measure.tail[1] == pad) length -= 1;\n", ""),
@@ -499,12 +500,12 @@ MUTANTS = [
     ("cbor.zig", "        std.sort.pdq(MapEntry, mine, self, entryLess);\n", ""),
     ("cbor.zig", "        return std.mem.order(u8, x.content, y.content);", "        return .eq;"),
     ("cbor.zig", "    if (index != bytes.len) return error.TrailingCharacters;\n    return dst[0..writer.out];", "    return dst[0..writer.out];"),
-    ("cbor.zig", "    if (count > (input.len - index) / per_item) return error.UnexpectedEndOfInput;\n    return count;", "    return count;"),
+    ("cbor.zig", "    if (count > (input.len - index) / per_item) return error.UnexpectedEndOfInput;\n    return count;", "    _ = .{ input, index, per_item };\n    return count;"),
     ("cbor.zig", "            if (chunk.major != header.major or chunk.indefinite) return error.InvalidStringChunk;\n            if (chunk.value > self.input.len - cursor)", "            if (chunk.indefinite) return error.InvalidStringChunk;\n            if (chunk.value > self.input.len - cursor)"),
     ("cbor.zig", "            if (header.major == 3 and !bulk.validUtf8(raw)) return error.InvalidUtf8;\n            try self.put(raw);\n            index.* += raw.len;\n            return;", "            try self.put(raw);\n            index.* += raw.len;\n            return;"),
     ("cbor.zig", "            const chunk = try parseHeader(self.input, index);\n            const raw = self.input[index.*..][0..@intCast(chunk.value)];\n            if (header.major == 3 and !bulk.validUtf8(raw)) return error.InvalidUtf8;", "            const chunk = try parseHeader(self.input, index);\n            const raw = self.input[index.*..][0..@intCast(chunk.value)];"),
     ("cbor.zig", "                    try writePreferredFloat(&fixed, self.float(header));\n                    try self.put(fixed.buffered());", "                    try writePreferredFloat(&fixed, self.float(header));\n                    try self.put(&.{ 0xf9, 0, 0 });"),
-    ("cbor.zig", "                joined_len = try self.joinKey(key, joined_len);", "                _ = try self.joinKey(key, joined_len);"),
+    ("cbor.zig", "                joined_len = try self.joinKey(key, joined_len);", "                _ = try self.joinKey(key, joined_len);", "        var joined_len: usize = 0;", "        const joined_len: usize = 0;"),
     ("cbor.zig", "    if (bytes.len > std.math.maxInt(u32)) return error.InputTooLarge;\n    const skip", "    const skip"),
     ("typed.zig", "        if (self.depth == self.levels.len) return error.ResumeTooDeep;\n", ""),
     ("typed.zig", "        if (w.buffer.len - w.end < n) return error.WindowFull;", "        if (w.buffer.len - w.end < n / 2) return error.WindowFull;"),
@@ -524,7 +525,7 @@ MUTANTS = [
     ("typed.zig", "                        try serializer.endStruct(T);\n                        level.* = .{};", "                        try serializer.endStruct(T);"),
     ("typed.zig", "    try @field(SerializerType, part)(serializer, bytes, &rc.leaf);\n    rc.leaf = .{};", "    try @field(SerializerType, part)(serializer, bytes, &rc.leaf);"),
     ("json.zig", "        if (room < 6) return error.WindowFull;", "        if (room < 5) return error.WindowFull;"),
-    ("json.zig", "        if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;\n        if (w.buffer.len == w.end) return error.WindowFull;", "        if (w.buffer.len == w.end) return error.WindowFull;"),
+    ("json.zig", "        if (!trusted and !bulk.validUtf8(value)) return error.InvalidUtf8;\n        if (w.buffer.len == w.end) return error.WindowFull;", "        if (w.buffer.len == w.end) return error.WindowFull;", "pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.TextState, trusted: bool) !void {", "pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.TextState, trusted: bool) !void {\n    _ = trusted;"),
     ("json.zig", "    if (w.buffer.len == w.end) return error.WindowFull;\n    w.buffer[w.end] = '\"';\n    w.end += 1;\n}\n\n/// Bytes as a JSON string", "    w.buffer[w.end] = '\"';\n    w.end += 1;\n}\n\n/// Bytes as a JSON string"),
     ("json.zig", "        const groups = @min(remaining / 3, room / 4);", "        const groups = @min(remaining / 3, room / 3);"),
     ("json.zig", "        } else if (remaining < 3 and room >= encoder.calcSize(remaining)) {", "        } else if (remaining < 3) {"),
@@ -537,15 +538,14 @@ MUTANTS = [
     ("resumable.zig", "            if (self.finished) return .{ .len = 0, .done = true };\n", ""),
     ("resumable.zig", "            self.finished = true;\n", ""),
     ("resumable.zig", "                error.WindowFull => return .{ .len = writer.end, .done = false },", "                error.WindowFull => return .{ .len = writer.end, .done = true },"),
-    ("cbor.zig", "        if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;\n    }\n\n    pub fn writeNull", "    }\n\n    pub fn writeNull"),
+    ("cbor.zig", "        if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;\n    }\n\n    pub fn writeNull", "    }\n\n    pub fn writeNull", "        const used = self.frames[self.depth - 1].buf.written().len;", "        const used = self.frames[self.depth - 1].buf.written().len; _ = &used;", "    fn room(self: *ValueWriter, add: usize) !void {", "    fn room(self: *ValueWriter, add: usize) !void {\n        _ = add;"),
     ("cbor.zig", "        if (self.depth == 0) return;\n        const used = self.frames[self.depth - 1].buf.written().len;", "        const used = self.frames[self.depth - 1].buf.written().len;"),
     ("cbor.zig", "try self.room(9 + value.len);\n        const out = self.sink();\n        encodeText", "const out = self.sink();\n        encodeText"),
-    ("cbor.zig", "        try self.room(9 + value.len);\n        const out = self.sink();", "        const out = self.sink();"),
     ("cbor.zig", "try self.parentRoom(9 + frame.buf.written().len);\n        const out = self.parentSink();\n        writeMajorValue(out, 4", "const out = self.parentSink();\n        writeMajorValue(out, 4"),
     ("cbor.zig", "        try self.parentRoom(9 + frame.buf.written().len);\n        const out = self.parentSink();\n        const body", "        const out = self.parentSink();\n        const body"),
-    ("cbor.zig", "        if (self.depth <= 1) return;\n        const used = self.frames[self.depth - 2].buf.written().len;\n        if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;", "        if (self.depth <= 1) return;"),
+    ("cbor.zig", "        if (self.depth <= 1) return;\n        const used = self.frames[self.depth - 2].buf.written().len;\n        if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;", "        if (self.depth <= 1) return;", "    fn parentRoom(self: *ValueWriter, add: usize) !void {", "    fn parentRoom(self: *ValueWriter, add: usize) !void {\n        _ = add;"),
     ("cbor.zig", "    result.max_container_bytes = readOption(cfg, \"max_container_bytes\", std.math.maxInt(usize));\n", ""),
-    ("json.zig", "            if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;\n            return;", "            _ = used;\n            return;"),
+    ("json.zig", "            if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;\n            return;", "            _ = used;\n            return;", "    fn roomAt(self: *ValueWriter, level: usize, add: usize) !void {", "    fn roomAt(self: *ValueWriter, level: usize, add: usize) !void {\n        _ = add;"),
     ("json.zig", "            if (self.frames[at - 1].kind != .object) continue;\n", ""),
     ("json.zig", "                try self.roomText(value, 3 + 1);\n", ""),
     ("json.zig", "try self.roomText(value, 1);\n        const out = self.sink();\n        writeStringText", "const out = self.sink();\n        writeStringText"),
@@ -563,9 +563,9 @@ MUTANTS = [
     ("gather.zig", "    if (gathered.len() > dst.len) return error.NoSpaceLeft;\n", ""),
     ("gather.zig", "        const bytes = try memory.bytesOf(.{ .offset = ref.offset, .len = ref.len });", "        const bytes = @as([*]const u8, @ptrFromInt(memory.base + ref.offset))[0..ref.len];"),
     ("number_text.zig", "            if (count != 0) pending_zeros += 1;", "            if (count != 0) pending_zeros += 0;"),
-    ("number_text.zig", "        if (in_fraction) fraction_digits += 1;\n", ""),
+    ("number_text.zig", "        if (in_fraction) fraction_digits += 1;\n", "", "    var fraction_digits: i64 = 0;", "    const fraction_digits: i64 = 0;"),
     ("number_text.zig", "    if (count == 0) return 0;\n", ""),
-    ("number_text.zig", "        value = @min(value * 10 + (text[at] - '0'), cap);", "        value = value * 10 + (text[at] - '0');"),
+    ("number_text.zig", "        value = @min(value * 10 + (text[at] - '0'), cap);", "        value = value * 10 + (text[at] - '0');", "    const cap = 1 << 50;", "    const cap = 1 << 50; _ = &cap;"),
     ("number_text.zig", "    return if (negative) -value else value;", "    return value;"),
     ("number_text.zig", "    if (scale < 0) return error.UnexpectedType;\n", ""),
     ("number_text.zig", "    if (@as(i64, @intCast(count)) + scale > max_digits - 1) return error.IntegerOverflow;\n", ""),
@@ -573,12 +573,12 @@ MUTANTS = [
     ("number_text.zig", "    const scale = exponent - fraction_digits + @as(i64, @intCast(pending_zeros));", "    const scale = exponent - fraction_digits;"),
     ("typed.zig", "        if (deserializer.keysAscend()) return mergeStruct(", "        if (false) return mergeStruct("),
     ("typed.zig", "                            if (absent >= cursor) {", "                            if (true) {"),
-    ("typed.zig", "        if (i < cursor) s.free(field_type, allocator, @field(dest.*, field_name), borrowed_strings);", "        if (false) s.free(field_type, allocator, @field(dest.*, field_name), borrowed_strings);"),
+    ("typed.zig", "        if (i < cursor) s.free(field_type, allocator, @field(dest.*, field_name), borrowed_strings);", "        if (false) s.free(field_type, allocator, @field(dest.*, field_name), borrowed_strings);", "    errdefer inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {", "    errdefer inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {\n        _ = i;"),
     ("typed.zig", "        if (i >= cursor) {\n            try fillField", "        if (false) {\n            try fillField"),
     ("typed.zig", "                if (meta.effectiveDenyUnknownFields(T, cfg)) return unknownField(allocator, deserializer, null, diagnostics, track_diagnostics);\n                try deserializer.skipValue(allocator);\n            },\n            .field_index => |field_index| {\n                inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {\n                    if (field_index == i) {\n                        inline for (0..i)", "                try deserializer.skipValue(allocator);\n            },\n            .field_index => |field_index| {\n                inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {\n                    if (field_index == i) {\n                        inline for (0..i)"),
     ("typed.zig", "if (!std.mem.lessThan(u8, before, key)) return .{ .field = name, .previous = previous_name };", "if (std.mem.lessThan(u8, key, before)) return .{ .field = name, .previous = previous_name };"),
     ("cbor.zig", "        pub fn keysAscend(self: *Self) bool {\n            return self.isStrict();", "        pub fn keysAscend(self: *Self) bool {\n            _ = self;\n            return true;"),
-    ("meta.zig", "    if (comptime serdeHasField(T, name)) return @field(T.serde, name);\n", ""),
+    ("meta.zig", "    if (comptime serdeHasField(T, name)) return @field(T.serde, name);\n", "", "fn callSiteFirst(comptime Option: type, comptime T: type, comptime cfg: anytype, comptime name: []const u8, comptime default: Option) Option {", "fn callSiteFirst(comptime Option: type, comptime T: type, comptime cfg: anytype, comptime name: []const u8, comptime default: Option) Option {\n    _ = T;"),
     ("typed.zig", "            try checkLength(bounds, count);\n            try items.ensureTotal", "            try items.ensureTotal"),
     ("typed.zig", "            .eq => return error.DuplicateField,\n            // A strict CBOR read refuses", "            .eq => {},\n            // A strict CBOR read refuses"),
     ("typed.zig", "    if (unsorted) try sortEntries(s, Out(Entry), items.items);\n", ""),
@@ -586,15 +586,15 @@ MUTANTS = [
     ("typed.zig", "        var owned = !borrowed_strings and !token.allocated;", "        var owned = false;"),
     ("sorted.zig", "    if (a.len != b.len) return std.math.order(a.len, b.len);\n", ""),
     ("sorted.zig", "                    .lt => low = middle + 1,\n                    .gt => high = middle,", "                    .lt => low = middle + 1,\n                    .gt => high = middle + 1,"),
-    ("cbor.zig", "            return if (frame.indefinite) null else frame.remaining;", "            return null;"),
+    ("cbor.zig", "            return if (frame.indefinite) null else frame.remaining;", "            return null;", "        pub fn objectLen(self: *Self) ?usize {\n            const frame = self.current();", "        pub fn objectLen(self: *Self) ?usize {\n            const frame = self.current(); _ = &frame;"),
     ("typed.zig", "        if (items.items.len >= bounds.max_len) return error.LengthOutOfBounds;\n        const key: []const u8", "        const key: []const u8"),
     ("typed.zig", "    if (comptime @hasDecl(@TypeOf(deserializer.*), \"nextSortedKey\")) return deserializer.nextSortedKey(allocator);\n", ""),
     ("number_text.zig", "    const cap = 1 << 50;", "    const cap = 1_000_000;"),
     ("json.zig", "if (k <= point and point <= 21) {", "if (k <= point and point <= 22) {"),
     ("json.zig", "} else if (-6 < point and point <= 0) {", "} else if (-7 < point and point <= 0) {"),
     ("json.zig", "        if (exponent > 0) {\n            buffer[length] = '+';", "        if (exponent > 1000) {\n            buffer[length] = '+';"),
-    ("chunk.zig", "if (total > self.maxInputBytes()) return error.InputTooLarge;", "_ = total;"),
-    ("chunk.zig", "if (items > self.maxItems()) return error.TooManyItems;", "_ = 0;"),
+    ("chunk.zig", "if (total > self.maxInputBytes()) return error.InputTooLarge;", ""),
+    ("chunk.zig", "if (items > self.maxItems()) return error.TooManyItems;", "_ = 0;", "        fn refuseHead(self: *const Self, header: Header, items: usize) !void {", "        fn refuseHead(self: *const Self, header: Header, items: usize) !void {\n            _ = items;", "        fn refuseHead(self: *const Self, header: Header, items: usize) !void {", "        fn refuseHead(self: *const Self, header: Header, items: usize) !void {\n            _ = self;"),
     ("chunk.zig", "if (header.major == 6) return error.UnexpectedTag;", "_ = 0;"),
     ("chunk.zig", "try cbor.checkDeterministicHead(header);", "if (header.indefinite) return error.NonDeterministicEncoding;\n            if (header.major == 7 and !cbor.isPreferredFloat(header)) return error.NonDeterministicEncoding;"),
     ("chunk.zig", "try cbor.checkDeterministicHead(header);", "if (header.indefinite or !cbor.isShortestHead(header)) return error.NonDeterministicEncoding;"),
@@ -607,13 +607,13 @@ MUTANTS = [
     ("chunk.zig", "if (header.value > @min(own_max, configured)) return", "if (header.value > configured) return"),
     ("chunk.zig", "if (header.value > self.maxInputBytes() - @min(self.position, self.maxInputBytes())) return error.UnexpectedEndOfInput;", "_ = 0;"),
     ("chunk.zig", "                        if (self.open >= self.maxDepth()) return error.CborNestingTooDeep;\n                        if (count > 0) {", "                        if (count > 0) {"),
-    ("chunk.zig", "                scan.open -= 1;\n                self.open -= 1;", "                scan.open -= 1;"),
+    ("chunk.zig", "                scan.open -= 1;\n                self.open -= 1;", "                scan.open -= 1;", "        fn itemDone(self: *Self, scan: anytype) bool {", "        fn itemDone(self: *Self, scan: anytype) bool {\n            _ = self;"),
     ("chunk.zig", "if (needed > self.cap) return error.LengthOutOfBounds;", "_ = 0;"),
     ("chunk.zig", "                    if (scan.body > 0) return error.NeedMore;\n                    if (self.itemDone(scan)) return;", "                    if (self.itemDone(scan)) return;"),
     ("chunk.zig", "                21 => true,", "                21 => false,"),
     ("cbor.zig", "1 => .{ .integer = -@as(i128, @intCast(header.value)) - 1 },", "1 => .{ .integer = -@as(i128, @intCast(header.value)) },"),
-    ("chunk.zig", "            if (header.major != major) return error.UnexpectedType;\n            const count", "            const count"),
-    ("chunk.zig", "            if (header.major != major) return error.UnexpectedType;\n            return self.stringLen(header, own_max);", "            return self.stringLen(header, own_max);"),
+    ("chunk.zig", "            if (header.major != major) return error.UnexpectedType;\n            const count", "            const count", "        fn beginContainer(self: *Self, comptime major: u8, comptime per: usize) !usize {", "        fn beginContainer(self: *Self, comptime major: u8, comptime per: usize) !usize {\n            _ = major;"),
+    ("chunk.zig", "            if (header.major != major) return error.UnexpectedType;\n            return self.stringLen(header, own_max);", "            return self.stringLen(header, own_max);", "        pub fn beginString(self: *Self, comptime major: u8, own_max: usize) !usize {", "        pub fn beginString(self: *Self, comptime major: u8, own_max: usize) !usize {\n            _ = major;"),
     ("chunk.zig", "if (header.major == 6) return error.UnexpectedTag;\n            return cbor.headerKind(header);", "return cbor.headerKind(header);"),
     ("cbor.zig", "if (cfg.refuse_non_finite and exponent_all_ones) return error.NonFiniteFloat;", "if (exponent_all_ones) return error.NonFiniteFloat;"),
     ("typed_resume.zig", "    if (major == 3 and !deserializer.trustedText() and !bulk.validUtf8(bytes)) return error.InvalidUtf8;\n    try typed.checkLength(bounds, bytes.len);", "    try typed.checkLength(bounds, bytes.len);"),
@@ -623,22 +623,22 @@ MUTANTS = [
     ("typed_resume.zig", "    try typed.checkLength(bounds, rc.scan.filled);\n", ""),
     ("typed_resume.zig", ".cap = @min(bounds.max_len, deserializer.maxStringLen(), deserializer.inputLeft())", ".cap = @min(deserializer.maxStringLen(), deserializer.inputLeft())"),
     ("typed_resume.zig", ".cap = @min(bounds.max_len, deserializer.maxStringLen(), deserializer.inputLeft())", ".cap = @min(bounds.max_len, deserializer.maxStringLen())"),
-    ("typed_resume.zig", "    if (check_text and !deserializer.trustedText() and !bulk.validUtf8(bytes)) return error.InvalidUtf8;", "    _ = bytes;"),
-    ("typed_resume.zig", "if (check_text and !deserializer.trustedText() and !leaf.utf8.feed(piece)) return error.InvalidUtf8;", "_ = piece;"),
+    ("typed_resume.zig", "    if (check_text and !deserializer.trustedText() and !bulk.validUtf8(bytes)) return error.InvalidUtf8;", "    "),
+    ("typed_resume.zig", "if (check_text and !deserializer.trustedText() and !leaf.utf8.feed(piece)) return error.InvalidUtf8;", ""),
     ("typed_resume.zig", "if (check_text and !deserializer.trustedText() and unfinished) return error.InvalidUtf8;", "_ = unfinished;"),
     ("typed_resume.zig", ".string => if (comptime meta.effectiveEnumRepr(T, cfg) == .integer) return error.UnexpectedType,", ".string => {},"),
     ("typed.zig", "orelse return error.InvalidEnumTag;\n    const value = std.enums.fromInt(T, cast_tag) orelse return error.InvalidEnumTag;", "orelse unreachable;\n    const value = std.enums.fromInt(T, cast_tag) orelse return error.InvalidEnumTag;"),
-    ("typed_resume.zig", "if (count == 0) return error.LengthMismatch;", "_ = count;"),
-    ("typed_resume.zig", "if (!integer_keys) return error.UnexpectedType;\n                level.phase = 4;", "level.phase = 4;"),
+    ("typed_resume.zig", "if (count == 0) return error.LengthMismatch;", ""),
+    ("typed_resume.zig", "if (!integer_keys) return error.UnexpectedType;\n                level.phase = 4;", "level.phase = 4;", "    const integer_keys = comptime typed.unionHasIntegerKeys(T, info, cfg);", "    const integer_keys = comptime typed.unionHasIntegerKeys(T, info, cfg); _ = &integer_keys;"),
     ("typed_resume.zig", "if (key == .other) return error.UnexpectedType;", "_ = 0;"),
     ("typed_resume.zig", "if (!matched) return error.InvalidEnumTag;\n        level.phase = 2;", "level.phase = 2;"),
     ("typed_resume.zig", "if (level.count != 1) return error.LengthMismatch;", "_ = 0;"),
-    ("typed_resume.zig", "if (FieldType != void and matches) {\n                matched = true;\n                level.pick = index;", "if (matches) {\n                matched = true;\n                level.pick = index;"),
+    ("typed_resume.zig", "if (FieldType != void and matches) {\n                matched = true;\n                level.pick = index;", "if (matches) {\n                matched = true;\n                level.pick = index;", "        inline for (info.field_names, info.field_types, 0..) |name, FieldType, index| {", "        inline for (info.field_names, info.field_types, 0..) |name, FieldType, index| {\n            _ = FieldType;"),
     ("typed_resume.zig", "if (level.index > 0 and rank < level.cursor) return if (rank + 1 == level.cursor) error.DuplicateField else error.NonDeterministicEncoding;", "if (level.index > 0 and rank < level.cursor) return error.NonDeterministicEncoding;"),
     ("typed_resume.zig", "if (level.index > 0 and rank < level.cursor) return", "if (false) return"),
     ("typed_resume.zig", "if (level.missing) return error.MissingField;", "_ = 0;"),
     ("typed_resume.zig", "        error.MissingField => level.missing = true,\n        else => return err,", "        error.MissingField => return err,\n        else => return err,"),
-    ("typed_resume.zig", "if (level.index == 0) return error.UnknownField;", "_ = level;"),
+    ("typed_resume.zig", "if (level.index == 0) return error.UnknownField;", ""),
     ("typed_resume.zig", "        .lt => error.UnknownField,", "        .lt => error.NonDeterministicEncoding,"),
     ("typed_resume.zig", ".other => |major| return if (major > prior[0] >> 5) error.UnknownField else error.NonDeterministicEncoding,", ".other => return error.UnknownField,"),
     ("typed_resume.zig", "        const len = try deserializer.beginArrayLen();\n        try typed.checkLength(bounds, len);", "        const len = try deserializer.beginArrayLen();"),
@@ -649,14 +649,14 @@ MUTANTS = [
     ("typed_resume.zig", "if (level.index > 0) try sorted.checkNext(level.prev, key);", "if (false) try sorted.checkNext(level.prev, key);"),
     ("resumable.zig", ".done => return if (bytes.len != 0) self.fail(error.TrailingCharacters) else true,", ".done => return true,"),
     ("resumable.zig", "if (!self.reader.atEnd()) return self.fail(error.TrailingCharacters);", "_ = 0;"),
-    ("resumable.zig", "return wrapFrames(T) + depth * mostFrames(T, cfg, &.{});", "return wrapFrames(T) + depth;"),
-    ("resumable.zig", "const own: usize = if (nested or absent) 1 else 0;", "const own: usize = 0;"),
+    ("resumable.zig", "return wrapFrames(T) + depth * mostFrames(T, cfg, &.{});", "return wrapFrames(T) + depth;", "fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) usize {", "fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) usize {\n    _ = cfg;"),
+    ("resumable.zig", "const own: usize = if (nested or absent) 1 else 0;", "const own: usize = 0;", "                    const absent = @typeInfo(FieldType) == .optional and meta.effectiveOptionalPolicy(T, name, cfg) == .absent;", "                    const absent = @typeInfo(FieldType) == .optional and meta.effectiveOptionalPolicy(T, name, cfg) == .absent; _ = &absent;", "                    const nested = typed.isNestedOptional(FieldType);", "                    const nested = typed.isNestedOptional(FieldType); _ = &nested;"),
     ("resumable.zig", "comptime path: []const type) usize {\n    @setEvalBranchQuota(1_000_000);\n    inline for (path) |Seen| if (Seen == T) return 0;\n    const inner = path ++ &[_]type{T};\n    return comptime blk: {\n        var longest", "comptime path: []const type) usize {\n    @setEvalBranchQuota(1_000_000);\n    inline for (path) |Seen| if (Seen == T and false) return 0;\n    const inner = path ++ &[_]type{T};\n    return comptime blk: {\n        var longest"),
     ("resumable.zig", "comptime path: []const type) usize {\n    @setEvalBranchQuota(1_000_000);\n    inline for (path) |Seen| if (Seen == T) return 0;\n    const inner = path ++ &[_]type{T};\n    return comptime blk: {\n        var most", "comptime path: []const type) usize {\n    @setEvalBranchQuota(1_000_000);\n    inline for (path) |Seen| if (Seen == T and false) return 0;\n    const inner = path ++ &[_]type{T};\n    return comptime blk: {\n        var most"),
     ("bulk.zig", "            if (self.len < need) return true;", "            if (false) return true;"),
-    ("bulk.zig", "            if (need > back + 1) end = rest.len - 1 - back;", "            _ = need;"),
+    ("bulk.zig", "            if (need > back + 1) end = rest.len - 1 - back;", "            _ = need;", "        var end = rest.len;", "        const end = rest.len;"),
     ("bulk.zig", "            if (!std.unicode.utf8ValidateSlice(self.tail[0..need])) return false;\n", ""),
-    ("bulk.zig", "        return self.len == 0;", "        return true;"),
+    ("bulk.zig", "        return self.len == 0;", "        return true;", "    pub fn done(self: Utf8Stream) bool {", "    pub fn done(self: Utf8Stream) bool {\n        _ = self;"),
     ("cbor.zig", "try requireAscending(input[order.start..order.end], key, check != .write);", "try requireAscending(input[order.start..order.end], key, false);"),
     ("cbor.zig", "try checkString(input, index, header, check != .read_trusted),", "try checkString(input, index, header, true),"),
     ("wire.zig", "            dest.tag = variantIndex(T, name);\n        }\n        return &@field(dest.payload, name);", "        }\n        return &@field(dest.payload, name);"),
@@ -729,8 +729,8 @@ MUTANTS = [
     ("cbor.zig", "canonicalizeItem(self.allocator, bytes, self.normalize_zero, self.depth)", "canonicalizeItem(self.allocator, bytes, false, self.depth)"),
     ("cbor.zig", "try validateItem(self.allocator, bytes, self.normalize_zero, self.depth);", "try validateItem(self.allocator, bytes, false, self.depth);"),
     ("cbor.zig", ".{ .refuse_negative_zero = refuse_zero });", ".{});\n    _ = refuse_zero;"),
-    ("cbor.zig", "return canonicalizeItem(allocator, bytes, readOption(cfg, \"normalize_negative_zero\", false), 0);", "_ = cfg;\n    return canonicalizeItem(allocator, bytes, false, 0);"),
-    ("cbor.zig", ".unsigned_zero = readOption(cfg, \"normalize_negative_zero\", false) };", ".unsigned_zero = false };\n    _ = cfg;"),
+    ("cbor.zig", "return canonicalizeItem(allocator, bytes, readOption(cfg, \"normalize_negative_zero\", false), 0);", "\n    return canonicalizeItem(allocator, bytes, false, 0);"),
+    ("cbor.zig", ".unsigned_zero = readOption(cfg, \"normalize_negative_zero\", false) };", ".unsigned_zero = false };\n    "),
     ("cbor.zig", "if (self.canon_zero) unsignedZero(floatValue(header)) else floatValue(header)", "floatValue(header)"),
     ("cbor.zig", "try writePreferredFloat(&fixed, self.float(header));\n                    try self.put(fixed.buffered());", "try writePreferredFloat(&fixed, floatValue(header));\n                    try self.put(fixed.buffered());"),
     ("cbor.zig", "try writePreferredFloat(&fixed, self.float(header));\n                    image.head_len = fixed.end;", "try writePreferredFloat(&fixed, floatValue(header));\n                    image.head_len = fixed.end;"),
@@ -789,16 +789,15 @@ MUTANTS = [
     ("wire.zig", ".array => holdsStreamText(@typeInfo(T).array.child, cfg, limits, depth + 1),", ".array => false,"),
     ("wire.zig", ".optional => holdsStreamText(@typeInfo(T).optional.child, cfg, limits, depth),", ".optional => false,"),
     ("wire.zig", "if (holdsStreamText(field.type, cfg, limits, depth + 1)) break :blk true;", "if (false) break :blk true;"),
-    ("wire.zig", "if (variant.type != void and holdsStreamText(variant.type, cfg, limits, depth + untagged.unionDepth(T))) break :blk true;", "if (false) break :blk true;"),
+    ("wire.zig", "if (variant.type != void and holdsStreamText(variant.type, cfg, limits, depth + untagged.unionDepth(T))) break :blk true;", "if (false) break :blk true;", "        .@\"union\" => blk: {\n            for (reflect.variants(T, cfg)) |variant| {", "        .@\"union\" => blk: {\n            for (reflect.variants(T, cfg)) |variant| {\n                _ = variant;"),
     ("wire.zig", ".list => checkBytes(@typeInfo(T).pointer.child, cfg, limits, depth + 1),", ".list => 0,"),
     ("wire.zig", ".array => checkBytes(@typeInfo(T).array.child, cfg, limits, depth + 1),", ".array => 0,"),
     ("wire.zig", ".optional => checkBytes(@typeInfo(T).optional.child, cfg, limits, depth),", ".optional => 0,"),
     ("wire.zig", "if (!field.extras) most = @max(most, checkBytes(field.type, cfg, limits, depth + 1));", "_ = field;"),
-    ("wire.zig", "if (variant.type != void) most = @max(most, checkBytes(variant.type, cfg, limits, depth + untagged.unionDepth(T)));", "_ = variant;"),
+    ("wire.zig", "if (variant.type != void) most = @max(most, checkBytes(variant.type, cfg, limits, depth + untagged.unionDepth(T)));", "_ = variant;", "        .@\"union\" => blk: {\n            var most: u64 = 0;", "        .@\"union\" => blk: {\n            const most: u64 = 0;"),
     ("wire.zig", "    if (depth > limits.max_depth) return 0;\n    return switch (comptime reflect.kindOf(T)) {\n        .list => checkBytes(", "    return switch (comptime reflect.kindOf(T)) {\n        .list => checkBytes("),
     ("wire.zig", "    if (depth > limits.max_depth) return .{};\n    return switch (comptime reflect.kindOf(T)) {\n        .bool, .int, .float, .byte_array, .@\"enum\", .@\"packed\", .text,", "    return switch (comptime reflect.kindOf(T)) {\n        .bool, .int, .float, .byte_array, .@\"enum\", .@\"packed\", .text,"),
     ("wire.zig", "            if (comptime isScalarList(Elem)) break :blk .{};\n            const elem_bounds: meta.Bounds = if (bounds.elem) |elem| elem.* else .{};\n            const element = rebuildOwned(", "            const elem_bounds: meta.Bounds = if (bounds.elem) |elem| elem.* else .{};\n            const element = rebuildOwned("),
-    ("wire.zig", "listBytes(n, @sizeOf(Elem), @alignOf(Elem), true);\n                break :blk own.plus(element.times(n));", "listBytes(n, @sizeOf(Elem), @alignOf(Elem), true);\n                break :blk own.plus(element);"),
     ("wire.zig", ".array => rebuildOwned(@typeInfo(T).array.child, .{}, cfg, limits, depth + 1).times(@typeInfo(T).array.len),", ".array => rebuildOwned(@typeInfo(T).array.child, .{}, cfg, limits, depth + 1),"),
     ("wire.zig", ".optional => rebuildOwned(@typeInfo(T).optional.child, bounds, cfg, limits, depth),", ".optional => .{},"),
     ("wire.zig", "            if (comptime typed.isSortedMap(T)) break :blk rebuildOwned([]const T.Entry, bounds, cfg, limits, depth -| 1);\n", ""),
@@ -828,12 +827,12 @@ MUTANTS = [
     ("wire.zig", "break :blk holdsStreamText([]const T.Entry, cfg, limits, depth -| 1);", "break :blk holdsStreamText([]const T.Entry, cfg, limits, depth);"),
     ("wire.zig", "const field_bounds = if (comptime isSortedEntry(T) and std.mem.eql(u8, field.name, \"value\")) bounds else field.bounds;", "const field_bounds = field.bounds;"),
     # a Raw validator under a wire read
-    ("typed.zig", "        if (comptime @hasDecl(Sink, \"fixed_regions\")) {\n            @compileError(\"a validator under a wire read", "        if (false) {\n            @compileError(\"a validator under a wire read"),
+    ("typed.zig", "        if (comptime @hasDecl(Sink, \"fixed_regions\")) {\n            @compileError(\"a validator under a wire read", "        if (false) {\n            @compileError(\"a validator under a wire read", "pub fn runValidate(comptime Sink: type, comptime bounds: meta.Bounds, allocator: Allocator, bytes: []const u8) anyerror!void {", "pub fn runValidate(comptime Sink: type, comptime bounds: meta.Bounds, allocator: Allocator, bytes: []const u8) anyerror!void {\n    _ = Sink;"),
     ("typed.zig", "    defer allocator.free(block);\n    var fixed", "    var fixed"),
     ("typed.zig", "    try validate(fixed.allocator(), bytes);", "    _ = &fixed;\n    try validate(allocator, bytes);"),
     ("typed.zig", "const block = try allocator.alloc(u8, size);", "const block = try allocator.alloc(u8, size + 1);"),
     ("typed.zig", "if (comptime @hasDecl(Sink, \"fixed_regions\")) deserializer.allocator else allocator, token.bytes);", "allocator, token.bytes);"),
-    ("typed_resume.zig", "    if (comptime bounds.validate != null) try typed.runValidate(Sink, bounds, allocator, bytes);\n", ""),
+    ("typed_resume.zig", "    if (comptime bounds.validate != null) try typed.runValidate(Sink, bounds, allocator, bytes);\n", "", "pub fn raw(comptime Sink: type, comptime T: type, allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds, rc: anytype) anyerror![]const u8 {", "pub fn raw(comptime Sink: type, comptime T: type, allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds, rc: anytype) anyerror![]const u8 {\n    _ = Sink;"),
     ("wire.zig", "    pub const fixed_regions = true;\n", ""),
     ("wire.zig", "const validate: u64 = if (bounds.validate != null) bounds.validate_bytes orelse 0 else 0;", "const validate: u64 = 0;"),
     ("wire.zig", "const scratch = cost.scratch + if (limits.copy) 0 else cost.validate;", "const scratch = cost.scratch;"),
@@ -908,8 +907,6 @@ MUTANTS = [
     ("cbor.zig", "if (!kindAllowed(mask, kind)) return error.UnexpectedToken;", "_ = .{ mask, kind };"),
     ("cbor.zig", ".strict = readOption(cfg, \"mode\", Mode.lenient) == .strict,\n                .key_kinds = allowedKinds(Config, cfg, \"allowed_key_kinds\", MapKeyKind),\n                .simple_kinds = allowedKinds(Config, cfg, \"allowed_simple_values\", SimpleKind),\n                .trusted_text", ".strict = readOption(cfg, \"mode\", Mode.lenient) == .strict,\n                .simple_kinds = allowedKinds(Config, cfg, \"allowed_simple_values\", SimpleKind),\n                .trusted_text"),
     ("cbor.zig", ".strict = readOption(cfg, \"mode\", Mode.lenient) == .strict,\n                .key_kinds = allowedKinds(Config, cfg, \"allowed_key_kinds\", MapKeyKind),\n                .simple_kinds = allowedKinds(Config, cfg, \"allowed_simple_values\", SimpleKind),\n                .trusted_text", ".strict = readOption(cfg, \"mode\", Mode.lenient) == .strict,\n                .key_kinds = allowedKinds(Config, cfg, \"allowed_key_kinds\", MapKeyKind),\n                .trusted_text"),
-    ("cbor.zig", ".strict = readOption(cfg, \"mode\", Mode.lenient) == .strict,\n                .key_kinds = allowedKinds(Config, cfg, \"allowed_key_kinds\", MapKeyKind),", ".strict = readOption(cfg, \"mode\", Mode.lenient) == .strict,"),
-    ("cbor.zig", "                .simple_kinds = allowedKinds(Config, cfg, \"allowed_simple_values\", SimpleKind),\n                .trusted_text", "                .trusted_text"),
     ("chunk.zig", "try self.checkSimple(try self.takeHead());", "_ = try self.takeHead();"),
     ("chunk.zig", "try self.checkSimple(header);\n            if (header.major != 7) return error.UnexpectedType;", "if (header.major != 7) return error.UnexpectedType;"),
     ("chunk.zig", "if (restricts_keys and scan.atKey()) try cbor.checkKeyKindHeader(self.key_kinds, header);", "_ = restricts_keys;"),
@@ -944,27 +941,27 @@ MUTANTS = [
     ("zon_read.zig", ".inf => |negative| return if (negative) -std.math.inf(T) else std.math.inf(T),", ".inf => return std.math.inf(T),"),
     ("zon_read.zig", "            return if (literal.negative) -magnitude else magnitude;\n        }", "            return magnitude;\n        }"),
     ("zon_read.zig", "break :blk if (literal.negative) -magnitude else magnitude;", "break :blk magnitude;"),
-    ("number_text.zig", "return @as(comptime_int, @typeInfo(T).int.bits) * 30103 / 100000 + 2;", "return 40;"),
+    ("number_text.zig", "return @as(comptime_int, @typeInfo(T).int.bits) * 30103 / 100000 + 2;", "return 40;", "fn digitCap(comptime T: type) comptime_int {", "fn digitCap(comptime T: type) comptime_int {\n    _ = T;"),
     ("number_text.zig", "        if (c == '_') continue;\n        if (c == '.') {\n            in_fraction = true;\n            continue;\n        }\n        if (in_fraction) fraction_digits += 1;\n        if (c == '0') {", "        if (c == '.') {\n            in_fraction = true;\n            continue;\n        }\n        if (in_fraction) fraction_digits += 1;\n        if (c == '0') {"),
     ("number_text.zig", "        if (text[at] == '_') continue;\n        value =", "        value ="),
-    ("number_text.zig", "    if (shift < 0) return error.UnexpectedType;", "    _ = shift;"),
+    ("number_text.zig", "    if (shift < 0) return error.UnexpectedType;", "    "),
     ("number_text.zig", "if (odd_bits + shift > bits + 1) return error.IntegerOverflow;", "_ = odd_bits;"),
     ("number_text.zig", "    if (digits_seen == 0) return 0;\n    var exponent: i64 = 0;\n    if (at < text.len) exponent = saturatingExponent(text[at + 1 ..]);", "    var exponent: i64 = 0;\n    if (at < text.len) exponent = saturatingExponent(text[at + 1 ..]);"),
-    ("number_text.zig", "const Wide = @Int(.unsigned, @max(bits, 4) + 8);", "const Wide = @Int(.unsigned, bits + 5);"),
+    ("number_text.zig", "const Wide = @Int(.unsigned, @max(bits + 4, 8));", "const Wide = @Int(.unsigned, @max(bits + 3, 8));"),
     ("number_text.zig", "last_zero_bits = @ctz(digit);", "last_zero_bits = 0;"),
-    ("number_text.zig", "        if (in_fraction) fraction_digits += 1;\n        const digit = std.fmt.charToDigit(c, 16)", "        const digit = std.fmt.charToDigit(c, 16)"),
+    ("number_text.zig", "        if (in_fraction) fraction_digits += 1;\n        const digit = std.fmt.charToDigit(c, 16)", "        const digit = std.fmt.charToDigit(c, 16)", "    var last_zero_bits: usize = 0;\n    var fraction_digits: i64 = 0;", "    var last_zero_bits: usize = 0;\n    const fraction_digits: i64 = 0;"),
     ("number_text.zig", "const magnitude: Wide = (mantissa >> @intCast(last_zero_bits)) << @intCast(shift);", "const magnitude: Wide = mantissa << @intCast(shift);"),
-    ("number_text.zig", "const signed: Signed = if (negative) -@as(Signed, @intCast(magnitude)) else @as(Signed, @intCast(magnitude));", "const signed: Signed = @as(Signed, @intCast(magnitude));"),
+    ("number_text.zig", "const signed: Signed = if (negative) -@as(Signed, @intCast(magnitude)) else @as(Signed, @intCast(magnitude));", "const signed: Signed = @as(Signed, @intCast(magnitude));", "pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !T {", "pub fn integerFromHexFloat(comptime T: type, negative: bool, text: []const u8) !T {\n    _ = negative;"),
     ("number_text.zig", "4 * (digits_seen - 1 - last_index) + last_zero_bits", "last_zero_bits"),
-    ("number_text.zig", "return std.math.cast(T, signed) orelse error.IntegerOverflow;", "return @truncate(signed);"),
+    ("number_text.zig", "return std.math.cast(T, signed) orelse error.IntegerOverflow;", "return @bitCast(@as(@Int(.unsigned, @typeInfo(T).int.bits), @truncate(@as(@Int(.unsigned, @typeInfo(@TypeOf(signed)).int.bits), @bitCast(signed)))));"),
     # YAML and TOML numbers, and floats written so that they read back.
     ("yaml_read.zig", "const hex = hasHexPrefix(text);", "const hex = false;"),
     ("yaml_read.zig", "if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };", "if (specialFloat(text)) |value| if (false) return .{ .float = .{ .value = value } };"),
     ("yaml_read.zig", "{ \".inf\", \".Inf\", \".INF\" }", "{ \".inf\", \".Inf\" }"),
     ("yaml_read.zig", "{ \".nan\", \".NaN\", \".NAN\" }", "{ \".nan\", \".NaN\" }"),
-    ("yaml_read.zig", "return if (negative) -std.math.inf(f64) else std.math.inf(f64);", "return std.math.inf(f64);"),
+    ("yaml_read.zig", "return if (negative) -std.math.inf(f64) else std.math.inf(f64);", "return std.math.inf(f64);", "    const negative = text.len > 0 and text[0] == '-';", "    const negative = text.len > 0 and text[0] == '-'; _ = &negative;"),
     ("yaml_read.zig", "for (not_a_number) |name| if (std.mem.eql(u8, text, name)) return std.math.nan(f64);", "for (not_a_number) |name| if (std.mem.eql(u8, withoutSign(text), name)) return std.math.nan(f64);"),
-    ("document.zig", "return std.math.isInf(self.value) and self.text.len != 0;", "return false;"),
+    ("document.zig", "return std.math.isInf(self.value) and self.text.len != 0;", "return false;", "    pub fn outOfRange(self: Float) bool {", "    pub fn outOfRange(self: Float) bool {\n        _ = self;"),
     ("yaml.zig", "if (read_impl.classifyScalar(value) != .string) return false;", "_ = read_impl;"),
     ("yaml.zig", "try writer.writeAll(\".nan\");", "try writer.writeAll(\"nan\");"),
     ("yaml.zig", "try writer.writeAll(if (value < 0) \"-.inf\" else \".inf\");", "try writer.writeAll(if (value < 0) \"-inf\" else \"inf\");"),
@@ -973,9 +970,9 @@ MUTANTS = [
     ("toml.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, value));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], value));"),
     ("value.zig", ".float => |n| try yaml_format.writeFloat(writer, n),", ".float => |n| try writer.print(\"{}\", .{n}),"),
     ("value.zig", ".float => |n| try toml_format.writeFloat(writer, n),", ".float => |n| try writer.print(\"{}\", .{n}),"),
-    ("json.zig", "if (std.mem.indexOfAny(u8, text, \".e\") != null) return text;", "_ = text;"),
+    ("json.zig", "if (std.mem.indexOfAny(u8, text, \".e\") != null) return text;", ""),
     ("toml_read.zig", "if (first == 'i' or first == 'n') return self.parseSpecialFloat(negative);", "if (false) return self.parseSpecialFloat(negative);"),
-    ("toml_read.zig", "if (signed) return error.InvalidNumber;", "_ = signed;"),
+    ("toml_read.zig", "if (signed) return error.InvalidNumber;", ""),
     ("toml_read.zig", "'o' => 8,", "'o' => 10,"),
     ("toml_read.zig", "'b' => 2,", "'b' => 10,"),
     ("toml_read.zig", "'x' => 16,", "'x' => 10,"),
@@ -983,11 +980,10 @@ MUTANTS = [
     ("toml_read.zig", "if (!isDigitOf(self.peek() orelse return error.InvalidNumber, base)) return error.InvalidNumber;\n                _ = self.consume();\n            } else break;", "_ = self.consume();\n            } else break;"),
     ("toml_read.zig", "'1'...'9' => try self.scanDigits(10),", "'1'...'9' => {\n                _ = self.consume();\n                while (self.peek()) |c| {\n                    if (!std.ascii.isDigit(c)) break;\n                    _ = self.consume();\n                }\n            },"),
     ("toml_read.zig", "return .{ .value = value, .text = text };", "return .{ .value = value };"),
-    ("document.zig", "else if (float.outOfRange())\n                    error.FloatOutOfRange", "else if (false)\n                    error.FloatOutOfRange"),
     ("toml_read.zig", "if (negative) -std.math.nan(f64) else std.math.nan(f64)", "std.math.nan(f64)"),
     ("toml_read.zig", "if (negative) -std.math.inf(f64) else std.math.inf(f64)", "std.math.inf(f64)"),
     # Untagged unions.
-    ("untagged.zig", "if (owner[@backingInt(kind)]) |first| {", "if (owner[@backingInt(kind)]) |first| if (first == 9999) {"),
+    ("untagged.zig", "if (owner[@backingInt(kind)]) |first| {", "if (owner[@backingInt(kind)]) |first| { if (first == 9999)"),
     ("untagged.zig", "const bytes_kind: Kind = if (bytes) .bytes else .string;", "const bytes_kind: Kind = .bytes;"),
     ("untagged.zig", ".optional => refuse(Union, variant, \"an optional would take null a second time; a variant without payload takes null\"),", ".optional => KindSet.initOne(.null),"),
     ("untagged.zig", "if (typed.isRaw(Payload)) refuse(Union, variant, \"a Raw item may be of any kind\");", "if (typed.isRaw(Payload) and false) refuse(Union, variant, \"a Raw item may be of any kind\");"),
@@ -995,8 +991,8 @@ MUTANTS = [
     ("untagged.zig", "if (typed.hasHook(Payload, \"zerdeDecode\") or typed.hasHook(Payload, \"zerdeEncode\")) refuse(", "if (false) refuse("),
     ("untagged.zig", "if (meta.unionRepr(Payload) == .untagged) break :blk plan(Payload, cfg, bytes).taken;", "if (false) break :blk plan(Payload, cfg, bytes).taken;"),
     ("untagged.zig", ".text => set.insert(.string),", ".text => set.insert(.object),"),
-    ("untagged.zig", "if (Payload == void or takesNull(Payload)) return true;", "if (false) return true;"),
-    ("untagged.zig", "return if (comptime meta.unionRepr(T) == .untagged) 0 else 1;", "return 1;"),
+    ("untagged.zig", "if (Payload == void or takesNull(Payload)) return true;", "if (false) return true;", "        for (@typeInfo(T).@\"union\".field_types) |Payload| {", "        for (@typeInfo(T).@\"union\".field_types) |Payload| {\n            _ = Payload;"),
+    ("untagged.zig", "return if (comptime meta.unionRepr(T) == .untagged) 0 else 1;", "return 1;", "pub fn unionDepth(comptime T: type) usize {", "pub fn unionDepth(comptime T: type) usize {\n    _ = T;"),
     ("untagged.zig", "if (self.float != null) set.insert(.integer);", "if (self.float != null and false) set.insert(.integer);"),
     ("meta.zig", "if (cfgHasField(cfg, \"union_repr\")) @compileError(", "if (cfgHasField(cfg, \"union_repr\") and false) @compileError("),
     ("meta.zig", "if (serdeHasField(T, \"rename_all\")) @compileError(\"an untagged union", "if (serdeHasField(T, \"rename_all\") and false) @compileError(\"an untagged union"),
@@ -1011,7 +1007,7 @@ MUTANTS = [
     ("untagged.zig", "if (meta.isPacked(Payload)) return meta.PackedInt(Payload);\n    return switch", "return switch"),
     ("untagged.zig", ".@\"enum\" => |info| info.tag_type,", ".@\"enum\" => i128,"),
     ("untagged.zig", ".int => Payload,\n        .@\"enum\"", ".int => i128,\n        .@\"enum\""),
-    ("untagged.zig", "plan(Payload, cfg, bytes).integer_type orelse i128 else i128,", "i128 else i128,"),
+    ("untagged.zig", "plan(Payload, cfg, bytes).integer_type orelse i128 else i128,", "i128 else i128,", "fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) type {", "fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) type {\n    _ = bytes;", "fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) type {", "fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) type {\n    _ = cfg;"),
     ("typed.zig", "return readIntOf(i128, deserializer);", "return decodeIntNumber(i128, try deserializer.readNumber());"),
     ("typed.zig", "return if (try deserializer.peekIntegerFits(plan.integer_type.?)) plan.integer else plan.float;", "return if (try deserializer.peekIntegerFits(plan.integer_type.?)) plan.float else plan.integer;"),
     ("typed.zig", "return plan.integer orelse plan.float;", "return plan.integer;"),
@@ -1021,14 +1017,14 @@ MUTANTS = [
     ("typed.zig", "s.unionDest(T, name, dest, first)", "s.unionDest(T, name, dest, true)"),
     ("typed.zig", "level.pick = index;\n        level.phase = 1;", "level.phase = 1;"),
     ("typed.zig", "error.UnexpectedType, error.UnexpectedToken, error.InvalidNumber, error.UnexpectedTag => {},", "error.InvalidNumber, error.UnexpectedTag => {},"),
-    ("typed.zig", "else => noteFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err),\n        };", "else => {},\n        };"),
+    ("typed.zig", "else => noteFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err),\n        };", "else => {},\n        };", "    comptime track_diagnostics: bool,\n    comptime bounds: meta.Bounds,\n    rc: anytype,\n) anyerror!void {\n    const at = startOf(deserializer, track_diagnostics);", "    comptime track_diagnostics: bool,\n    comptime bounds: meta.Bounds,\n    rc: anytype,\n) anyerror!void {\n    const at = startOf(deserializer, track_diagnostics); _ = &at;"),
     ("json.zig", "    buffer[text.len] = '.';\n    buffer[text.len + 1] = '0';\n    return buffer[0 .. text.len + 2];", "    return text;"),
     ('json.zig', '            if (comptime canonical) return self.emitFloat(value);\n            if (!std.math.isFinite(value)) return error.NonFiniteFloat;', '            if (comptime canonical) return self.emitFloat(value);'),
     ('json.zig', '            if (comptime canonical) return self.emitFloat(value);\n            if (!std.math.isFinite(value)) return error.NonFiniteFloat;', '            if (!std.math.isFinite(value)) return error.NonFiniteFloat;'),
     ("json.zig", "_ = std.fmt.parseInt(T, parsed.slice, 10) catch return false;\n            return true;", "_ = std.fmt.parseInt(T, parsed.slice, 10) catch return true;\n            return true;"),
-    ("cbor.zig", "if (header.major > 1) return false;", "_ = header;"),
-    ("cbor.zig", "return std.math.cast(T, number.integer) != null;", "return true;"),
-    ("chunk.zig", "return cbor.headerIntegerFits(T, (try self.peekHead()).header);", "return false;"),
+    ("cbor.zig", "if (header.major > 1) return false;", ""),
+    ("cbor.zig", "return std.math.cast(T, number.integer) != null;", "return true;", "    const number = headerNumber(header) catch return false;", "    const number = headerNumber(header) catch return false; _ = &number;", "pub fn headerIntegerFits(comptime T: type, header: Header) bool {", "pub fn headerIntegerFits(comptime T: type, header: Header) bool {\n    _ = T;"),
+    ("chunk.zig", "return cbor.headerIntegerFits(T, (try self.peekHead()).header);", "return false;", "        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {", "        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {\n            _ = T;", "        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {", "        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {\n            _ = self;"),
     ("cbor.zig", "pub const supports_unions = true;\n        pub const has_byte_strings = true;\n        pub const supports_integer_keys = true;\n        /// The encoded form", "pub const supports_unions = true;\n        pub const supports_integer_keys = true;\n        /// The encoded form"),
     ("chunk.zig", "pub const has_byte_strings = true;\n        pub const supports_integer_keys = true;", "pub const supports_integer_keys = true;"),
     ("resumable.zig", "if (meta.unionRepr(T) != .untagged) longest = @max", "if (true) longest = @max"),
@@ -1045,9 +1041,9 @@ MUTANTS = [
     ("json.zig", "if (magnitude <= 1 << 53) return null;", "if (magnitude <= 1 << 60) return null;"),
     ("json.zig", "if (rounded >= 0x1p128 or @as(u128, @intFromFloat(rounded)) != magnitude) return error.InexactNumber;", "if (rounded >= 0x1p128) return error.InexactNumber;"),
     ("json.zig", "if (!number_text.sameDecimalValue(canonicalNumberText(buffer, rounded), written)) return error.InexactNumber;", "_ = written;"),
-    ("json.zig", "return canonicalNumberText(buffer, if (negative) -rounded else rounded);", "return canonicalNumberText(buffer, rounded);"),
+    ("json.zig", "return canonicalNumberText(buffer, if (negative) -rounded else rounded);", "return canonicalNumberText(buffer, rounded);", "    const negative = signed and value < 0;", "    const negative = signed and value < 0; _ = &negative;"),
     ("json.zig", "if (value > std.math.maxInt(u128) or value < std.math.minInt(i128)) return error.InexactNumber;", "if (value > std.math.maxInt(u128)) return error.InexactNumber;"),
-    ("json.zig", "if (back != value) return error.InexactNumber;", "_ = 0;"),
+    ("json.zig", "if (back != value) return error.InexactNumber;", "_ = 0;", "        const back = float_text.parse(T, text) catch return error.InexactNumber;", "        const back = float_text.parse(T, text) catch return error.InexactNumber; _ = &back;"),
     ("json.zig", "if (@as(T, wide) != value) return error.InexactNumber;", "_ = 0;"),
     ("json.zig", "'/' => return error.NonCanonicalJson,", "'/' => {},"),
     ("json.zig", "if (self.index != digits + 4 or code >= 0x20) return error.NonCanonicalJson;", "if (self.index != digits + 4 or code > 0x20) return error.NonCanonicalJson;"),
@@ -1056,7 +1052,7 @@ MUTANTS = [
     ("json.zig", "if (!parsed.is_float and text.len <= 15 and !std.mem.eql(u8, text, \"-0\")) return;", "if (!parsed.is_float and text.len <= 16 and !std.mem.eql(u8, text, \"-0\")) return;"),
     ("json.zig", "if (!parsed.is_float and text.len <= 15 and !std.mem.eql(u8, text, \"-0\")) return;", "if (!parsed.is_float and text.len <= 15) return;"),
     ("json.zig", "if (!std.math.isFinite(value)) return error.InexactNumber;\n        var buffer: [float_text_max]u8 = undefined;\n        if (!std.mem.eql", "var buffer: [float_text_max]u8 = undefined;\n        if (!std.mem.eql"),
-    ("json.zig", "if (!std.mem.eql(u8, text, canonicalNumberText(&buffer, value))) return error.NonCanonicalJson;", "_ = 0;"),
+    ("json.zig", "if (!std.mem.eql(u8, text, canonicalNumberText(&buffer, value))) return error.NonCanonicalJson;", "_ = 0;", "        if (!std.math.isFinite(value)) return error.InexactNumber;\n        var buffer: [float_text_max]u8 = undefined;", "        if (!std.math.isFinite(value)) return error.InexactNumber;\n        var buffer: [float_text_max]u8 = undefined; _ = &buffer;"),
     ("json.zig", "            .gt => return error.NonCanonicalJson,\n        };\n        frame.first = false;", "            .gt => {},\n        };\n        frame.first = false;"),
     ("json.zig", "            .lt => {},\n            .eq => return error.DuplicateField,\n            .gt => return error.NonCanonicalJson,\n        };\n        frame.first = false;", "            .lt => {},\n            .eq => {},\n            .gt => return error.NonCanonicalJson,\n        };\n        frame.first = false;"),
     ("json.zig", "if (depth + outer >= stack.len) return error.JsonNestingTooDeep;\n                if (parser.peek()", "_ = &outer;\n                if (parser.peek()"),
@@ -1071,7 +1067,7 @@ MUTANTS = [
     ('json.zig', '            .eq => return error.DuplicateField,\n            .gt => return error.NonCanonicalJson,\n        };\n        std.mem.copyForwards', '            .eq => return error.DuplicateField,\n            .gt => {},\n        };\n        std.mem.copyForwards'),
     ('json.zig', '                    .eq => return error.DuplicateField,\n                    .gt => return,', '                    .eq => {},\n                    .gt => return,'),
     ('json.zig', '                    .eq => return error.DuplicateField,\n                    .gt => return,', '                    .eq => return error.DuplicateField,\n                    .gt => {},'),
-    ('json.zig', 'if (std.mem.eql(u8, entries[order[before]].key, entries[at].key)) return error.DuplicateField;', '_ = at;'),
+    ("json.zig", "if (std.mem.eql(u8, entries[order[before]].key, entries[at].key)) return error.DuplicateField;", "_ = at;", "            for (order[@min(1, order.len)..], 0..) |at, before| {", "            for (order[@min(1, order.len)..], 0..) |at, before| {\n                _ = before;"),
     ('json.zig', 'return meta.utf16Order(ctx.entries[a].key, ctx.entries[b].key) == .lt;', 'return std.mem.lessThan(u8, ctx.entries[a].key, ctx.entries[b].key);'),
     ("json.zig", "        if (self.canonical) {\n            const canonical_text = try canonicalizeItem(self.allocator, text, self.outer + self.depth);", "        if (false) {\n            const canonical_text = try canonicalizeItem(self.allocator, text, self.outer + self.depth);"),
     ('json.zig', 'const text = if (self.canonical) try canonicalIntegerText(&buffer, value) else null;', 'const text: ?[]const u8 = null;\n        _ = &buffer;'),
@@ -1082,21 +1078,21 @@ MUTANTS = [
     ('json.zig', 'if (comptime canonical) return self.writer.writeAll(try canonicalFloatText(&buffer, value));', '_ = 0;'),
     ('json.zig', 'if (readLimitFlag(cfg, "canonical", false)) return .{ .default = .utf16, .required = true };', 'if (readLimitFlag(cfg, "canonical", false)) return .{ .default = .bytewise, .required = true };'),
     ('json.zig', '.canonical_buffered => .indexed,', '.canonical_buffered => .stored,'),
-    ('json.zig', 'result.buffered = &self.values;', '_ = 0;'),
+    ("json.zig", "result.buffered = &self.values;", "_ = 0;", "            var result: Encoder = .{ .writer = self.writer, .encoding = bytesEncoding(Config, self.cfg), .trusted_text = readLimitFlag(self.cfg, \"trusted_text\", false), .canonical = canonical, .outer = self.stack_len };", "            const result: Encoder = .{ .writer = self.writer, .encoding = bytesEncoding(Config, self.cfg), .trusted_text = readLimitFlag(self.cfg, \"trusted_text\", false), .canonical = canonical, .outer = self.stack_len };"),
     ('typed.zig', 'const entry = value.entries[if (comptime sorted_maps == .indexed) order[index] else index];', 'const entry = value.entries[index];'),
     ('typed.zig', '(extras_order == .encoded_key or extras_order == .utf16)', '(extras_order == .encoded_key)'),
     ('typed.zig', '.utf16 => meta.utf16Order(a, b) == .lt,', '.utf16 => std.mem.lessThan(u8, a, b),'),
     ('typed.zig', 'if (comptime sorted_maps == .refused) {', 'if (comptime false) {'),
     ('value.zig', 'var out = json_format.valueWriter(allocator, writer, .{ .canonical = true });', 'var out = json_format.valueWriter(allocator, writer, .{});'),
     ('resumable.zig', 'if (comptime meta.hasField(@TypeOf(json_cfg), "canonical") and json_cfg.canonical) {', 'if (comptime false) {'),
-    ('json.zig', 'if (bytes.len > effectiveMaxInputBytes(read_cfg)) return error.StreamTooLong;', '_ = read_cfg;'),
+    ("json.zig", "if (bytes.len > effectiveMaxInputBytes(read_cfg)) return error.StreamTooLong;", ""),
     ('json.zig', 'if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;', 'if (is_integer and text.len <= 16 and !std.mem.eql(u8, text, "-0")) return text;'),
     ('json.zig', 'if (is_integer and text.len <= 15 and !std.mem.eql(u8, text, "-0")) return text;', 'if (is_integer and text.len <= 15) return text;'),
     ('json.zig', 'const is_integer = std.mem.indexOfAny(u8, text, ".eE") == null;', 'const is_integer = true;'),
     ('json.zig', 'if (!number_text.sameDecimalValue(text, canonical_text)) return error.InexactNumber;', '_ = 0;'),
     ('json.zig', '    try reader.finish();\n    try writer.finish();', '    try writer.finish();'),
     ('json.zig', 'var writer = valueWriter(allocator, &out.writer, .{ .canonical = true, .trusted_text = true });', 'var writer = valueWriter(allocator, &out.writer, .{ .trusted_text = true });'),
-    ('json.zig', 'std.math.cast(u128, value) orelse return error.InexactNumber', '@as(u128, @truncate(value))'),
+    ("json.zig", "std.math.cast(u128, value) orelse return error.InexactNumber", "std.math.cast(u128, value) orelse 0"),
     ("typed.zig", "const value = try deserialize(T, allocator, deserializer, cfg);\n    errdefer freeTypedPartial(T, allocator, value, borrowsStrings(deserializer));", "const value = try deserialize(T, allocator, deserializer, cfg);"),
     ("typed.zig", "diagnostic);\n    errdefer freeTypedPartial(T, allocator, value, borrowsStrings(deserializer));", "diagnostic);"),
     ("typed.zig", "dest.* = try copyDefault(T, allocator, value);", "_ = allocator;\n        dest.* = value;"),
@@ -1107,22 +1103,22 @@ MUTANTS = [
     ("typed.zig", "|end| dest[info.len] = end;", "|end| _ = .{ dest, end };"),
     ("typed.zig", "if ((borrowed_strings and aliases) or token.allocated) {", "_ = aliases;\n                if (borrowed_strings or token.allocated) {"),
     ("typed.zig", "const aliases = comptime info.attrs.@\"const\" or Out(T) != T;", "const aliases = info.attrs.@\"const\";"),
-    ("typed.zig", "return std.enums.tagName(T, value) == null;", "return false;"),
+    ("typed.zig", "return std.enums.tagName(T, value) == null;", "return false;", "pub fn isUnnamed(comptime T: type, value: T) bool {", "pub fn isUnnamed(comptime T: type, value: T) bool {\n    _ = value;"),
     ("typed.zig", "if (comptime strict) if (readsStrict(deserializer) and !isUnnamed(T, value)) return error.NonDeterministicEncoding;", ""),
     ("typed.zig", "if (try deserializer.peekKind() != .number) return error.UnexpectedType;\n            return enumFromNumber", "if (try deserializer.peekKind() != .number) return deserializer.readEnumTag(T);\n            return enumFromNumber"),
     ("typed_resume.zig", "if (comptime @TypeOf(s).Of(T) == T) typed.setSentinel(T, dest);", ""),
-    ("value.zig", "errdefer value.deinit(allocator);\n    if (@hasDecl", "if (@hasDecl"),
+    ("value.zig", "errdefer value.deinit(allocator);\n    if (@hasDecl", "if (@hasDecl", "    var value = try parseFromDeserializer(allocator, deserializer);", "    const value = try parseFromDeserializer(allocator, deserializer);"),
     ("value.zig", "        errdefer item.deinit(allocator);\n        try items.append(allocator, item);", "        _ = &item;\n        try items.append(allocator, item);"),
     ("untagged.zig", "KindSet.initMany(&.{ .string, .integer })", "KindSet.initOne(.string)"),
     ("toml_read.zig", "cfg)));\n    errdefer allocator.free(input);", "cfg)));"),
     ("yaml_read.zig", "cfg)));\n    errdefer allocator.free(input);", "cfg)));"),
-    ("sizing.zig", "const budget = @max(64 * 1024, 4 *| (left orelse 0) / @max(1, depth));", "_ = .{ left, depth };\n    const budget = std.math.maxInt(usize);"),
+    ("sizing.zig", "const budget = @max(64 * 1024, 4 *| (left orelse 0) / @max(1, depth));", "_ = .{ left, depth };\n    const budget = ~@as(usize, 0);"),
     ("sizing.zig", "4 *| (left orelse 0) / @max(1, depth)", "1024 *| (left orelse 0) / @max(1, depth)"),
     ("typed.zig", "try deserializer.claimFreeItems(len, @max(1, @sizeOf(Out(info.child)) + sizeBehind(info.child)));", ""),
     ("typed.zig", "items.* = try allocator.realloc(items.*, @min(len, items.len *| 2));", "items.* = try allocator.realloc(items.*, items.len *| 2 + 0 * len);"),
     ("typed_resume.zig", "level.cap = if (comptime @hasDecl(@TypeOf(s), \"fixed_regions\")) count else sizing.firstItems(count, @sizeOf(Item), null, 1);", "level.cap = count;"),
     ("typed_resume.zig", "level.cap = if (comptime @hasDecl(@TypeOf(s), \"fixed_regions\")) count else", "level.cap ="),
-    ("typed.zig", "if (comptime @hasDecl(Sink, \"fixed_regions\") or !@hasDecl", "if (comptime !@hasDecl"),
+    ("typed.zig", "if (comptime @hasDecl(Sink, \"fixed_regions\") or !@hasDecl", "if (comptime !@hasDecl", "pub fn firstItems(comptime Sink: type, comptime Item: type, deserializer: anytype, len: usize) usize {", "pub fn firstItems(comptime Sink: type, comptime Item: type, deserializer: anytype, len: usize) usize {\n    _ = Sink;"),
     ("msgpack.zig", "if (len > self.bytesLeft() / per_item) return error.UnexpectedEndOfInput;", "_ = per_item;"),
     ("resumable.zig", "longest = @max(longest, typed.longestVariantName(T, info, cfg));", "for (info.field_names) |name| {\n                    longest = @max(longest, name.len);\n                };"),
     ("resumable.zig", "                else => return error.UnexpectedToken,\n            },\n            else => {},", "                else => {},\n            },\n            else => {},"),
@@ -1192,7 +1188,6 @@ MUTANTS = [
     ("bson.zig", "comptime meta.requireUtf8Name(Parent, name);", ""),
     ("msgpack.zig", "typed.requireUtf8FieldNames(T, cfg);\n", ""),
     ("bson.zig", "typed.requireUtf8FieldNames(T, cfg);\n", ""),
-    ("typed.zig", "for (@typeInfo(T).@\"struct\".field_names) |name| branches += 200 * (name.len + 1);", "_ = .{ &branches, name };"),
     ("wire.zig", "try toWireInto(T, true, allocator, self.base, value, dest);", "try toWireInto(T, false, allocator, self.base, value, dest);"),
     ("wire.zig", "lists + text + defaults + check", "lists + text + defaults * 0 + check"),
     ("wire.zig", "            own.text.pool = element.text.fixed;\n            own.defaults.pool = element.defaults.fixed + element.defaults.pool;\n", "            own.text.pool = element.text.fixed;\n"),
@@ -1257,9 +1252,10 @@ MUTANTS = [
     ("json.zig", "return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;", "_ = .{ self, out };\n        return err;"),
     ("cbor.zig", "return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;", "_ = .{ self, out };\n        return err;"),
     ("cbor.zig", "if (!self.deterministic) try self.checkDistinctKeys(body, frame.entries.items);", ""),
-    ("cbor.zig", "if (key.major != 3) return error.UnexpectedType;\n                if (key.indefinite", "if (key.indefinite"),
-    ("cbor.zig", "if (key.indefinite or !isShortestHead(key)) return error.NonDeterministicEncoding;\n                cursor.pos", "cursor.pos"),
-    ("cbor.zig", "if (std.mem.order(u8, key, cursor.last) == .lt) return error.NonDeterministicEncoding;", ""),
+    ("cbor.zig", "if (head.major != 3) return error.UnexpectedType;\n                if (head.indefinite", "if (head.indefinite"),
+    ("cbor.zig", "if (head.indefinite or !isShortestHead(head)) return error.NonDeterministicEncoding;\n                const entry", "const entry"),
+    ("cbor.zig", "                if (merged) switch (std.mem.order(u8, previous, key)) {", "                if (false) switch (std.mem.order(u8, previous, key)) {", "        pub fn extrasCount(self: *Self, bytes: []const u8, comptime merged: bool) !usize {", "        pub fn extrasCount(self: *Self, bytes: []const u8, comptime merged: bool) !usize {\n            _ = merged;"),
+    ("cbor.zig", ".lt => previous = key,\n                    .eq => return error.DuplicateField,", ".lt, .eq => previous = key,"),
     ("document.zig", ".float => |float| if (float.outOfRange()) error.FloatOutOfRange else .{ .float = float.value },", ".float => |float| .{ .float = float.value },"),
     ("document.zig", "if (!bulk.validUtf8(input)) {", "if (false) {"),
     ("document.zig", "if (self.find(key.bytes) != null) return error.DuplicateField;", ""),
@@ -1296,7 +1292,7 @@ MUTANTS = [
     ("yaml_read.zig", "if (rest[0] == ',') return error.InvalidYamlFlowSequence;", ""),
     ("yaml_read.zig", "if (key.len == 0) return error.ExpectedMappingKey;", ""),
     ("yaml_read.zig", "if (char == '#' and end != 0 and isSpace(text[end - 1])) break;", ""),
-    ("yaml_read.zig", "std.math.cast(u21, codepoint) orelse return error.InvalidYamlEscape;", "@truncate(codepoint);"),
+    ("yaml_read.zig", "std.math.cast(u21, codepoint) orelse return error.InvalidYamlEscape;", "@as(u21, @truncate(codepoint));"),
     ("yaml_read.zig", "\"\\xef\\xbb\\xbf\")) 3 else 0;", "\"\\xef\\xbb\\xbf\")) 0 else 0;"),
     ("yaml_read.zig", ".bool_word => |value| .{ .bool_word = .{ .text = plain, .value = value } },", ".bool_word => |value| .{ .bool = value },"),
     ("yaml.zig", "return @max(2, ", "return @max(0, "),
@@ -1304,7 +1300,7 @@ MUTANTS = [
     ("yaml.zig", "' ', '-', '?', ':', '#', '[', ']', '\\'', '\"', '!', '&', '*', '|', '>', '%', '@', '=', '`' => return false,", "'-' => return false,"),
     ("yaml.zig", "if (std.mem.startsWith(u8, value, \"...\") and (value.len == 3 or value[3] == ' ')) return false;", ""),
     ("yaml.zig", "if (std.mem.eql(u8, value, \"<<\")) return false;", ""),
-    ("yaml.zig", "else => if (escapeAt(value, index) != null) return false,", "else => {},"),
+    ("yaml.zig", "else => if (escapeAt(value, index) != null) return false,", "else => {},", "    for (value, 0..) |char, index| {", "    for (value, 0..) |char, index| {\n        _ = index;"),
     ("yaml.zig", "0...31, 127 => .{ .codepoint = rest[0] },", "0...31 => .{ .codepoint = rest[0] },"),
     ("yaml.zig", "0xc2 => if (rest.len > 1 and rest[1] >= 0x80 and rest[1] <= 0x9f)", "0xc2 => if (false)"),
     ("yaml.zig", "0xe2 => if (std.mem.startsWith(u8, rest, \"\\u{2028}\"))", "0xe2 => if (false)"),
@@ -1317,18 +1313,18 @@ MUTANTS = [
     ("toml.zig", "if (!bulk.validUtf8(bytes)) return error.InvalidUtf8;", ""),
     ("yaml.zig", "if (!bulk.validUtf8(value)) return error.InvalidUtf8;", ""),
     ("yaml.zig", "value.len == 0 or !bulk.validUtf8(value)", "value.len == 0"),
-    ("document.zig", "if (@bitSizeOf(T) > 64 and float.text.len != 0)", "if (false)"),
-    ("document.zig", "return finiteFloat(T, wide_float.parse(T, text) catch return error.InvalidNumber);", "return wide_float.parse(T, text) catch return error.InvalidNumber;"),
+    ("document.zig", ".float => |float| if (float.text.len != 0)", ".float => |float| if (false)"),
+    ("document.zig", "finiteFloat(T, if (@bitSizeOf(T) == 64)", "@as(T, if (@bitSizeOf(T) == 64)"),
+    ("document.zig", "if (@bitSizeOf(T) == 64) @floatCast(float.value) else", "if (@bitSizeOf(T) <= 64) @floatCast(float.value) else"),
     ("document.zig", "finiteFloat(T, @floatFromInt(value)),", "typed.narrowFloat(T, @floatFromInt(value)),"),
     ("document.zig", "fn finiteFloat(comptime T: type, value: T) !T {\n    if (std.math.isInf(value)) return error.FloatOutOfRange;", "fn finiteFloat(comptime T: type, value: T) !T {"),
     ("yaml_read.zig", ".integer_overflow => return error.InvalidNumber,", ".integer_overflow => .null,"),
     ("yaml_read.zig", "err == error.Overflow and isDigits(text)", "err == error.Overflow"),
     ("yaml_read.zig", "self.line_index = key_line;", "_ = key_line;"),
     ("toml_read.zig", "        const array_of_tables = self.take('[');\n        self.skipInlineSpace();\n", "        const array_of_tables = self.take('[');\n"),
-    ("toml.zig", "return if (depth == document.max_nesting) error.TomlNestingTooDeep else depth + 1;", "return depth + 1;"),
-    ("toml.zig", "std.math.cast(i128, value) orelse return error.IntegerOverflow", "value"),
-    ("yaml.zig", "return if (depth == document.max_nesting) error.YamlNestingTooDeep else depth + 1;", "return if (depth == document.max_nesting + 1) error.YamlNestingTooDeep else depth + 1;"),
-    ("yaml.zig", "std.math.cast(i128, value) orelse return error.IntegerOverflow", "value"),
+    ("document.zig", "return if (depth == max_nesting) too_deep else depth + 1;", "return if (depth == max_nesting + 1) too_deep else depth + 1;"),
+    ("toml.zig", "_ = std.math.cast(i128, value) orelse return error.IntegerOverflow;", ""),
+    ("yaml.zig", "_ = std.math.cast(i128, value) orelse return error.IntegerOverflow;", ""),
     ("value.zig", "            if (!std.math.isFinite(n)) return error.NonFiniteFloat;", ""),
     ("value.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, n));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], n));"),
     ("value.zig", "try serializer.writer.writeAll(json_format.floatTextPointed(&buffer, float_value));", "try serializer.writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], float_value));"),
@@ -1345,7 +1341,7 @@ MUTANTS = [
     ("msgpack.zig", ".comptime_int, .int => if (value >= 0) {", ".comptime_int, .int => if (@typeInfo(@TypeOf(value)) == .comptime_int or @typeInfo(@TypeOf(value)).int.signedness == .unsigned) {"),
     ("zon_read.zig", "token.loc.end - token.loc.start > max_number_len", "token.loc.end - token.loc.start > max_number_len + 1"),
     ("value.zig", "return if (len > toml_path_max) null else", "return if (len > toml_path_max + 1) null else"),
-    ("meta.zig", "if (typed.hasHook(Reached, hook)) continue;", "if (typed.hasHook(Reached, \"zerdeDecode\") or typed.hasHook(Reached, \"zerdeEncode\")) continue;"),
+    ("meta.zig", "if (typed.hasHook(Reached, hook)) continue;", "if (typed.hasHook(Reached, \"zerdeDecode\") or typed.hasHook(Reached, \"zerdeEncode\")) continue;", "fn reachable(comptime T: type, comptime hook: []const u8) []const type {", "fn reachable(comptime T: type, comptime hook: []const u8) []const type {\n    _ = hook;"),
     ("bulk.zig", "seen |= std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little);", ""),
     ("bulk.zig", "while (i + 8 < bytes.len) : (i += 8) seen |=", "while (i + 16 < bytes.len) : (i += 8) seen |="),
     ("bulk.zig", "std.mem.readInt(u32, bytes[0..4], .little) | std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)", "std.mem.readInt(u32, bytes[0..4], .little)"),
@@ -1359,13 +1355,13 @@ MUTANTS = [
     ("diagnostic.zig", "    if (min == null and max == null) return writer.writeAll(what ++ \" is out of range\");\n", ""),
     ("json.zig", "if (!frame.first) switch (meta.utf16Order(", "if (frame.prev_len != 0) switch (meta.utf16Order("),
     ("wire.zig", "const bits = if (meta.isTargetSized(info.tag_type)) 64 else tag.bits;", "const bits = tag.bits;"),
-    ("wide_float.zig", "    if (decimal.count > digits_max or", "    if (decimal.count > digits_max + 1 or"),
-    ("typed.zig", "                        if (comptime merge_extras) {\n                            const key", "                        if (comptime merge_extras) if (!omitted) {\n                            const key"),
+    ("float_text.zig", "    if (decimal.count > digits_max or", "    if (decimal.count > digits_max + 1 or"),
+    ("typed.zig", "                        if (comptime merge_extras) {\n                            const key", "                        if (comptime !merge_extras) {} else if (!omitted) {\n                            const key"),
     ("cbor.zig", "                    self.in_key = true;\n                    defer self.in_key = false;\n", ""),
     ("cbor.zig", "                    defer self.in_key = false;\n", ""),
     ("cbor.zig", "            const in_order = std.sort.isSorted(CanonicalEntry, entries.items, Sort{ .bytes = keys }, Sort.less);", "            const in_order = true;"),
     ("cbor.zig", "        const joined = entry.joined != not_joined;", "        const joined = false;"),
-    ("cbor.zig", "        self.out += offset;\n        var cursor = at;", "        var cursor = at;"),
+    ("cbor.zig", "        self.out += offset;\n        var cursor = at;", "        var cursor = at;", "    fn joinKey(self: *CanonicalWriter, at: usize, offset: usize) !usize {", "    fn joinKey(self: *CanonicalWriter, at: usize, offset: usize) !usize {\n        _ = offset;"),
     ("typed_resume.zig", "len else sizing.firstItems(len, 1, null, 1));", "len else len);"),
     ("typed_resume.zig", "        try typed.growList(u8, allocator, &leaf.buf, leaf.at, leaf.len);", "        leaf.buf = try allocator.realloc(leaf.buf, leaf.len + 1);"),
     ("document.zig", "            try storage.count(1); // the root\n", ""),
@@ -1379,22 +1375,28 @@ MUTANTS = [
     ("zon_read.zig", "                if (text.len == 0 or std.mem.findScalar(u8, text, 0) != null) return self.refuse(token, 0);", "                if (std.mem.findScalar(u8, text, 0) != null) return self.refuse(token, 0);"),
     ("zon_read.zig", ".identifier => if (word(ast.tokenSlice(token)) == null) return self.refuse(token, 0),", ".identifier => {},"),
     ("zon_read.zig", "if (!std.mem.eql(u8, ast.tokenSlice(operand_token), \"inf\")) return self.refuse(token, 0),", "{},"),
-    ("zon_read.zig", "if (negative and value == 0) return self.refuse(token, 0),", "{ _ = value; },"),
+    ("zon_read.zig", "if (negative and value == 0) return self.refuse(token, 0),", "{ _ = value; },", "        fn checkNumber(self: *Self, token: Ast.TokenIndex, negative: bool) error{ParseZon}!void {", "        fn checkNumber(self: *Self, token: Ast.TokenIndex, negative: bool) error{ParseZon}!void {\n            _ = negative;"),
     ("zon_read.zig", "for (names.items) |earlier| if (std.mem.eql(u8, earlier.text, name.text)) return self.refuse(earlier.token, 0);", ""),
     ("zon_read.zig", "                if (std.mem.eql(u8, a.text, b.text)) return self.refuse(@min(a.token, b.token), 0);", "                _ = .{ a, b };"),
     ("zon_read.zig", "            try self.validate(ast.rootDecls()[0], &field_names);\n", ""),
     ("zon_read.zig", "if (base == .decimal) return number_text.integerFromDecimal(T, literal.negative, literal.text);", "if (base == .decimal) return number_text.integerFromDecimal(T, false, literal.text);"),
-    ("wide_float.zig", "    if (comptime @bitSizeOf(T) <= 64) return @floatCast(try std.fmt.parseFloat(Fixed, text));\n", "    if (true) return @floatCast(try std.fmt.parseFloat(Fixed, text));\n"),
-    ("wide_float.zig", "inexact = inexact or digit != 0;", ""),
-    ("wide_float.zig", "    inexact = inexact or !rest.toConst().eqlZero();\n", ""),
-    ("wide_float.zig", "        inexact = trailingZeros(digits) < -shift;\n", ""),
-    ("wide_float.zig", "        const inexact = trailingZeros(value.toConst()) < cut;", "        const inexact = false;"),
-    ("wide_float.zig", "const up = half and (below or kept & 1 == 1);", "const up = half;"),
-    ("wide_float.zig", "const up = half and (below or kept & 1 == 1);", "const up = half and below;"),
-    ("wide_float.zig", "const digit: Limb = if (taken == count) 1 else digit: {", "const digit: Limb = if (taken == count) 0 else digit: {"),
-    ("wide_float.zig", "@max(exponent + bits - 1, std.math.floatExponentMin(T))", "(exponent + bits - 1)"),
-    ("wide_float.zig", "or @abs(decimal.exponent) >= powers.len) return null;", ") return null;"),
-    ("wide_float.zig", "        while (five < 1 << std.math.floatFractionalBits(T) + 1) : (five *= 5) {", "        while (five < 1 << std.math.floatFractionalBits(T) + 4) : (five *= 5) {"),
+    ("float_text.zig", " and std.mem.indexOfScalar(u8, text, '_') == null)", ")"),
+    ("float_text.zig", "if ((F == f32 or F == f64) and", "if ((F == f16 or F == f32 or F == f64) and"),
+    ("float_text.zig", "return at != 0 and at + 1 != text.len and isDigitOf(text[at - 1], base) and", "return at + 1 != text.len and"),
+    ("float_text.zig", "if (text[at] == '.' and base == 16) {", "if (text[at] == '.') {"),
+    ("float_text.zig", "if (!separates(text, at, base)) return error.InvalidCharacter;", ""),
+    ("float_text.zig", "return decimalExponent(std.math.floatExponentMax(T) + 1) + 1;", "return decimalExponent(std.math.floatExponentMax(T) + 1);"),
+    ("float_text.zig", "std.math.floatFractionalBits(T) - 1);", "std.math.floatFractionalBits(T) - 1) + 2;"),
+    ("float_text.zig", "inexact = inexact or digit != 0;", "", "    var inexact = false;", "    const inexact = false;"),
+    ("float_text.zig", "    inexact = inexact or !rest.toConst().eqlZero();\n", ""),
+    ("float_text.zig", "        inexact = trailingZeros(digits) < -shift;\n", ""),
+    ("float_text.zig", "        const inexact = trailingZeros(value.toConst()) < cut;", "        const inexact = false;"),
+    ("float_text.zig", "const up = half and (below or kept & 1 == 1);", "const up = half;", "    const below = inexact or @ctz(mantissa) < cut - 1;", "    const below = inexact or @ctz(mantissa) < cut - 1; _ = &below;"),
+    ("float_text.zig", "const up = half and (below or kept & 1 == 1);", "const up = half and below;"),
+    ("float_text.zig", "const digit: Limb = if (taken == count) 1 else digit: {", "const digit: Limb = if (taken == count) 0 else digit: {"),
+    ("float_text.zig", "@max(exponent + bits - 1, std.math.floatExponentMin(T))", "(exponent + bits - 1)"),
+    ("float_text.zig", "or @abs(decimal.exponent) >= powers.len) return null;", ") return null;"),
+    ("float_text.zig", "        while (five < 1 << std.math.floatFractionalBits(T) + 1) : (five *= 5) {", "        while (five < 1 << std.math.floatFractionalBits(T) + 4) : (five *= 5) {"),
     ("typed.zig", "orelse return .{ .min = null, .max = null };", "orelse return .{ .min = std.math.minInt(I), .max = null };"),
     ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .inlined => error.DuplicateField,\n            .explicit => .explicit,\n"),
     ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
@@ -1405,7 +1407,7 @@ MUTANTS = [
     ("toml_read.zig", "        const table = try self.newTable(.inlined);", "        const table = try self.newTable(.dotted);"),
     ("toml_read.zig", "if (by == .header) .implicit else .dotted", "if (by == .header) .explicit else .dotted"),
     ("toml_read.zig", "return depth + 1;", "return depth;"),
-    ("toml_read.zig", "        if (self.peek() != close) return error.UnexpectedToken;\n", ""),
+    ("toml_read.zig", "        if (self.peek() != close) return error.UnexpectedToken;\n", "", "    fn endItem(self: *Parser, close: u8) Error!void {", "    fn endItem(self: *Parser, close: u8) Error!void {\n        _ = close;"),
     ("toml_read.zig", "        if (self.eof()) return error.UnexpectedEndOfInput;\n        if (self.peek() != close)", "        if (self.peek() != close)"),
     ("toml_read.zig", "        if (multiline) self.skipFirstNewline();\n", ""),
     ("toml_read.zig", "        if (std.mem.startsWith(u8, rest, \"\\r\\n\")) self.index += 2;\n", ""),
@@ -1416,18 +1418,26 @@ MUTANTS = [
     ("toml_read.zig", "'\\r' => if (!multiline or self.peek() != '\\n') return", "'\\r' => if (!multiline) return"),
     ("toml_read.zig", "'\\\\' => if (quote == '\"') {", "'\\\\' => if (true) {"),
     ("toml_read.zig", "if (!multiline or !try self.skipLineEnd())", "if (!try self.skipLineEnd())"),
-    ("toml_read.zig", "            self.index = start;\n            return false;", "            return true;"),
+    ("toml_read.zig", "            self.index = start;\n            return false;", "            return true;", "    fn skipLineEnd(self: *Parser) Error!bool {\n        const start = self.index;", "    fn skipLineEnd(self: *Parser) Error!bool {\n        const start = self.index; _ = &start;"),
     ("toml_read.zig", "        if (std.mem.startsWith(u8, self.input, \"\\u{feff}\")) self.index = \"\\u{feff}\".len;\n", ""),
     ("toml.zig", "std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)", "std.meta.Elem(Sequence) == u8"),
     ("toml.zig", ".depth = self.depth };", ".depth = 0 };"),
-    ("toml.zig", "        self.first_member = false;\n    }\n\n    pub fn endStruct", "    }\n\n    pub fn endStruct"),
+    ("toml.zig", "        self.first_member = false;\n    }\n\n    pub fn endStruct", "    }\n\n    pub fn endStruct", "        try self.writer.writeAll(if (self.first_member) \" \" else \", \");\n        try writeKey(self.writer, name);\n        try self.writer.writeAll(\" = \");\n        return true;\n    }\n\n    pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {", "        try self.writer.writeAll(if (self.first_member) \" \" else \", \");\n        try writeKey(self.writer, name);\n        try self.writer.writeAll(\" = \");\n        return true;\n    }\n\n    pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {\n        _ = self;"),
     ("value.zig", "path.len + 1 else 0", "path.len else 0"),
-    ("value.zig", "            _ = try toml_format.deeper(depth);\n", ""),
-    ("value.zig", "try self.write(&child, item.object, try toml_format.deeper(inner));", "try self.write(&child, item.object, inner);"),
+    ("value.zig", "            _ = try document.deeper(depth, error.JsonNestingTooDeep);\n", ""),
+    ("value.zig", "            _ = try document.deeper(depth, error.YamlNestingTooDeep);\n", ""),
+    ("value.zig", "            _ = try document.deeper(depth, error.TomlNestingTooDeep);\n", ""),
+    ("value.zig", "            _ = try document.deeper(depth, error.ZonNestingTooDeep);\n", ""),
+    ("value.zig", "const inner = try document.deeper(depth, error.CborNestingTooDeep);", "const inner = depth;"),
+    ("value.zig", "const inner = try document.deeper(depth, error.CborNestingTooDeep);\n            try cbor_format.writeMajorValue(writer, 5, entries.len);", "const inner = depth;\n            try cbor_format.writeMajorValue(writer, 5, entries.len);"),
+    ("value.zig", "const inner = try document.deeper(depth, error.MsgpackNestingTooDeep);", "const inner = depth;"),
+    ("value.zig", "const inner = try document.deeper(depth, error.MsgpackNestingTooDeep);\n            try msgpack_format.writeMapHeader(writer, entries.len);", "const inner = depth;\n            try msgpack_format.writeMapHeader(writer, entries.len);"),
+    ("value.zig", "const inner = try document.deeper(depth, error.BsonNestingTooDeep);", "const inner = depth;"),
+    ("value.zig", "try self.write(&child, item.object, try document.deeper(inner, error.TomlNestingTooDeep));", "try self.write(&child, item.object, inner);"),
     ("toml.zig", "try typed.serializeWithin(&inner, value, cfg, Format, .{});", "_ = cfg;\n        try typed.serializeWithin(&inner, value, .{}, Format, .{});"),
     ("yaml.zig", "try typed.serializeWithin(&inner, value, cfg, Format, .{});", "_ = cfg;\n                try typed.serializeWithin(&inner, value, .{}, Format, .{});"),
-    ("yaml.zig", "try self.writer.writeAll(if (len == 0) \"[\" else \"[ \");", "try self.writer.writeAll(\"[ \");"),
-    ("yaml.zig", "self.depth = try deeper(self.depth);\n        try self.writer.writeAll(if", "self.depth += 1;\n        try self.writer.writeAll(if"),
+    ("yaml.zig", "try self.writer.writeAll(if (len == 0) \"[\" else \"[ \");", "try self.writer.writeAll(\"[ \");", "\n    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {", "\n    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {\n        _ = len;"),
+    ("yaml.zig", "self.depth = try document.deeper(self.depth, error.YamlNestingTooDeep);\n        try self.writer.writeAll(if", "self.depth += 1;\n        try self.writer.writeAll(if"),
     ("yaml.zig", "if (index != 0) try self.writer.writeAll(\", \");", "if (index != 0) try self.writer.writeAll(\" \");"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
@@ -1444,16 +1454,27 @@ MUTANTS = [
 # The most address space that a process of a mutant's run may take. A mutant can remove the bound that keeps a read's memory
 # small, and its test would then take all the memory of the host.
 MEMORY_LIMIT = 2 * 1024**3
+# Of one process. The longest that passes takes some 13 seconds.
+CPU_LIMIT = 60
 CONTROL_EVERY = 25
 LIKELY_PARTS = 4
 HINTS = os.path.join("tests", "mutant_kills.json")
-WORK = os.path.join(ROOT, "tmp", "mutants")
 
 
-def limit_memory():
+def limit_process():
     import resource  # Unix only, and `--check` runs anywhere
 
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT, CPU_LIMIT))
+
+
+def mutate(text, mutant):
+    """The source of a file with the edits of the mutant, or None when a pattern is gone."""
+    for old, new in zip(mutant[1::2], mutant[2::2]):
+        if old not in text:
+            return None
+        text = text.replace(old, new, 1)
+    return text
 
 
 def hint_key(mutant):
@@ -1477,7 +1498,8 @@ class Stopped(Exception):
 class Run:
     """The state that the workers share."""
 
-    def __init__(self, indexes):
+    def __init__(self, indexes, work):
+        self.work = work
         self.lock = threading.Lock()
         self.stopped = False
         self.processes = set()
@@ -1518,9 +1540,8 @@ class Worker(threading.Thread):
     def __init__(self, shared, number):
         super().__init__()
         self.shared = shared
-        self.dir = os.path.join(WORK, str(number))
+        self.dir = os.path.join(shared.work, str(number))
         self.caches = 0
-        self.control_time = None
         self.verdicts = []
 
     def run(self):
@@ -1554,22 +1575,16 @@ class Worker(threading.Thread):
             os.symlink(os.path.join(ROOT, "zig-pkg"), os.path.join(self.dir, "zig-pkg"))
 
     def zig(self, *args):
-        """The exit status and the output of a `zig build`. One without an end is stopped at the limit and has failed."""
+        """The exit status and the output of a `zig build`."""
         shared = self.shared
         command = ["nice", "-n", "19", "zig", "build", *args, "-j2", "--cache-dir", self.cache()]
         with shared.lock:
             if shared.stopped:
                 raise Stopped
             # A process group of its own, so that a stop ends the test binaries too.
-            process = subprocess.Popen(command, cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=limit_memory)
+            process = subprocess.Popen(command, cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=limit_process)
             shared.processes.add(process)
-        try:
-            # One part takes less time than the control, which runs all.
-            limit = self.control_time and self.control_time * (3 if args == ("test",) else 1)
-            output, _ = process.communicate(timeout=limit)
-        except subprocess.TimeoutExpired:
-            kill(process)
-            output, _ = process.communicate()
+        output, _ = process.communicate()
         with shared.lock:
             shared.processes.discard(process)
             if shared.stopped:
@@ -1583,13 +1598,10 @@ class Worker(threading.Thread):
         """The source without a mutant passes, from an empty cache. The mutants' cache goes only after that, so a disk that it filled is found."""
         old = self.cache()
         self.caches += 1
-        started = time.monotonic()
         status, output = self.zig("test")
         if status != 0:
             self.shared.stop(f"the source without a mutant fails:\n{output[-4000:]}")
             raise Stopped
-        if self.control_time is None:
-            self.control_time = time.monotonic() - started
         shutil.rmtree(old, ignore_errors=True)
         with self.shared.lock:
             for index, line, killed, hint in self.verdicts:
@@ -1602,22 +1614,21 @@ class Worker(threading.Thread):
 
     def judge(self, index):
         """The index of a mutant, the line to print, whether it was killed, and its hint."""
-        name, old, new = MUTANTS[index]
+        name, old = MUTANTS[index][:2]
         path = os.path.join(self.dir, "src", name)
         with open(path) as file:
             text = file.read()
-        if old not in text:
-            return index, f"{index} {name}: PATTERN NOT FOUND", False, None
         with open(path, "w") as file:
-            file.write(text.replace(old, new, 1))
-        killer, hint = self.killer(name, self.shared.hints.get(hint_key(MUTANTS[index])))
+            file.write(mutate(text, MUTANTS[index]))
+        killer, hint, reason = self.killer(name, self.shared.hints.get(hint_key(MUTANTS[index])))
         with open(path, "w") as file:
             file.write(text)
-        verdict = "SURVIVED" if killer is None else f"KILLED by {killer}" + (f" {hint[1] or hint[0]!r}" if hint else "")
+        verdict = "SURVIVED" if killer is None else f"KILLED by {killer} {reason}"
         return index, f"{index} {name}: {verdict} | {old[:56]!r}", killer is not None, hint
 
     def killer(self, name, hint):
-        """The step that kills the source as it is now, None when it survives, and the hint for the next run. `hint` is that of an earlier run."""
+        """The step that kills the source as it is now, None when it survives, the hint for the next run, and the test or the first error that the
+        output names. `hint` is that of an earlier run."""
         for part in [hint or (None, None), *self.shared.likely.get(name, []), ("test", None)]:
             if part[0] not in self.steps:
                 continue
@@ -1626,23 +1637,35 @@ class Worker(threading.Thread):
                 continue
             found = hint_of(output, self.steps)
             if self.run_part(*(found or part))[0] != 0:
-                return part[0], found
-        return None, None
+                if found and found[1]:
+                    return part[0], found, repr(found[1])
+                # No test failed, so read the error: is it the guard's, or that of a badly typed edit?
+                error = re.search(r"error: \S.*", output)
+                return part[0], found, f"[{error[0][:160]}]" if error else "[no error line]"
+        return None, None, None
 
     def run_part(self, step, test):
         return self.zig(step) if test is None else self.zig(step, f"-Dtest-filter={test}")
 
 
 def check():
-    """Every pattern must still be in the source, and be the code it was written for: lists the others."""
-    missing = 0
-    for index, (name, old, new) in enumerate(MUTANTS):
-        text = open(os.path.join("src", name)).read()
-        if old not in text:
-            print(f"{index} {name}: PATTERN NOT FOUND | {old[:60]!r}")
-            missing += 1
-    print(f"{len(MUTANTS)} mutants, {missing} stale")
-    return 1 if missing else 0
+    """Every pattern must still be in the source, and be the code it was written for, and every mutant legal Zig: lists the others."""
+
+    def fault(mutant):
+        with open(os.path.join("src", mutant[0])) as file:
+            text = mutate(file.read(), mutant)
+        if text is None:
+            return "PATTERN NOT FOUND"
+        # An unused name or a syntax error is a kill that no guard has earned.
+        checked = subprocess.run(["zig", "ast-check"], input=text, capture_output=True, text=True)
+        return checked.returncode and "NOT LEGAL ZIG: " + checked.stderr.partition("\n")[0]
+
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        faults = [(index, found) for index, found in enumerate(pool.map(fault, MUTANTS)) if found]
+    for index, found in faults:
+        print(f"{index} {MUTANTS[index][0]}: {found} | {MUTANTS[index][1][:60]!r}")
+    print(f"{len(MUTANTS)} mutants, {len(faults)} with a fault")
+    return 1 if faults else 0
 
 
 def write_hints(run):
@@ -1662,11 +1685,13 @@ def main():
     options = parser.parse_args()
     if options.jobs < 1:
         parser.error("--jobs must be at least 1")
-    if options.check:
-        return check()
+    # No verdict on a mutant that is stale or illegal.
+    status = check()
+    if status or options.check:
+        return status
     indexes = options.indexes or range(len(MUTANTS))
-    shutil.rmtree(WORK, ignore_errors=True)
-    run = Run(indexes)
+    os.makedirs("tmp", exist_ok=True)
+    run = Run(indexes, tempfile.mkdtemp(prefix="mutants-", dir=os.path.join(ROOT, "tmp")))
     workers = [Worker(run, number) for number in range(min(options.jobs, len(indexes)))]
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
@@ -1678,7 +1703,7 @@ def main():
         run.stop("interrupted")
         for worker in workers:
             worker.join()
-    shutil.rmtree(WORK, ignore_errors=True)
+    shutil.rmtree(run.work, ignore_errors=True)
     if run.failure:
         print(run.failure)
     others = sorted(set(indexes) - run.killed)

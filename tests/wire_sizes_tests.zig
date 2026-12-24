@@ -488,6 +488,31 @@ test "a bound set on a union variant applies to its payload, and to the arena bo
     }
 }
 
+test "a strict read allocates a list of large items once, however little of the input each takes" {
+    // An item takes five bytes of input and more than a hundred on the wire, so the list is larger than what a read allocates on a claim. The list in
+    // each item takes the memory after it, so a list that grew would move and need more than its size.
+    const Item = struct {
+        a: ?u64,
+        b: ?u64,
+        c: ?u64,
+        d: ?u64,
+        e: ?u64,
+        f: ?u64,
+        g: ?u64,
+        l: []const u64,
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .l = .{ .max_len = 1 } } };
+    };
+    const T = struct {
+        items: []const Item,
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .items = .{ .max_len = 2000 } } };
+    };
+    const cfg = .{ .max_items = 16384, .max_string_len = 16, .max_input_bytes = 16384, .max_depth = 4, .mode = zerde.cbor.Mode.strict };
+    const bound = comptime wire.maxArenaSize(zerde.cbor, T, .{}, cfg);
+    const head = [_]u8{ 0xa1, 0x65, 'i', 't', 'e', 'm', 's', 0x99, 0x07, 0xd0 };
+    const items: [2000][5]u8 = @splat(.{ 0xa1, 0x61, 'l', 0x81, 0x01 });
+    try std.testing.expect(try decodeWithin(zerde.cbor, T, bound, &(head ++ @as([10_000]u8, @bitCast(items))), cfg) <= bound);
+}
+
 test "a strict read rewrites no string and builds no list: the bound says so" {
     const Req = Request(zerde.cbor.Raw);
     const lenient_cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16 };

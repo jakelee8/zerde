@@ -16,7 +16,7 @@ const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const number_text = @import("number_text.zig");
 const bulk = @import("bulk.zig");
-const wide_float = @import("wide_float.zig");
+const float_text = @import("float_text.zig");
 
 const Number = typed.Number;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
@@ -225,7 +225,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
             const value: T = switch (self.currentItem()) {
                 .int => |literal| try self.floatOfInteger(T, literal),
                 .float => |literal| blk: {
-                    const magnitude = wide_float.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber);
+                    const magnitude = float_text.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber);
                     break :blk if (literal.negative) -magnitude else magnitude;
                 },
                 .inf => |negative| return if (negative) -std.math.inf(T) else std.math.inf(T),
@@ -241,7 +241,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
             const magnitude: T = switch (std.zig.parseNumberLiteral(literal.text)) {
                 // An `f128` holds every `u64`, so this rounds once.
                 .int => |value| @floatCast(@as(f128, @floatFromInt(value))),
-                .big_int => wide_float.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber),
+                .big_int => float_text.parse(T, literal.text) catch return self.failCurrent(error.InvalidNumber),
                 .float, .failure => unreachable, // `itemOf` makes these no integer
             };
             return if (literal.negative) -magnitude else magnitude;

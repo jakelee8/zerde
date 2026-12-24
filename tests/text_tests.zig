@@ -69,6 +69,7 @@ test "a JSON integer field takes a number whose exact decimal value is an intege
     try expectIntegral(u128, std.math.maxInt(u128), "340282366920938463463374607431768211455.0");
     try expectIntegral(i64, 9007199254740993, "9007199254740993.0");
     try expectIntegral(i64, 9007199254740993, "9.007199254740993e15");
+    try expectIntegral(u256, 100000000000000000000000000000000000000000000000000, "1e50");
 }
 
 test "a JSON integer field refuses a value that has a fraction, or does not fit, by its digits and not its binary64 value" {
@@ -198,6 +199,8 @@ test "a ZON integer field decides a hex float literal from its text, in base 2" 
     try expectZonFieldError(u8, error.UnexpectedType, "0x1p-1");
     try expectZonFieldError(u128, error.IntegerOverflow, "0x1p200");
     try expectZonFieldError(u8, error.IntegerOverflow, "0x1p8");
+    // The mantissa has 12 bits, the most that the check of an 8-bit field lets through.
+    try expectZonFieldError(u8, error.IntegerOverflow, "0x888p-3");
     // A mantissa of more than 113 significant bits is not rounded: one set bit worth 2^-4 is a fraction, and the same
     // mantissa shifted up is whole.
     try expectZonFieldError(u128, error.UnexpectedType, "0x1.000000000000000000000000000001p116");
@@ -399,6 +402,32 @@ test "TOML reads a float of any length, with underscores or without" {
     for (0..160) |_| try plain.append(allocator, '0');
     try plain.appendSlice(allocator, "1\n");
     try std.testing.expectEqual(@as(f64, 1.0), (try zerde.parseSlice(zerde.toml, struct { x: f64 }, allocator, plain.items)).x);
+}
+
+test "every text format reads a number once, in the type of its field, with `_` in it or without" {
+    const Case = struct { text: []const u8, half: f16, single: f32, double: f64 };
+    for ([_]Case{
+        // Zeros and `_` inside a number are not at its end.
+        .{ .text = "0.0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0_0000000000000000000012345678901234569755", .half = 0, .single = 1.2345678901234569755e-41, .double = 1.2345678901234569755e-41 },
+        // Just above the middle of two values of the field, where a double is the middle itself.
+        .{ .text = "1.00000005960464477539062500001", .half = 1, .single = 0x1.000002p0, .double = 0x1.000001p0 },
+        .{ .text = "10.37890625000000000001", .half = 0x1.4c4p3, .single = 10.37890625, .double = 10.37890625 },
+        .{ .text = "9_007_199_254_740_993.00000000001", .half = std.math.inf(f16), .single = 0x1p53, .double = 0x1.0000000000001p53 },
+    }) |case| {
+        inline for (.{ zerde.toml, zerde.yaml, zerde.zon, zerde.json }, .{ "x = ", "x: ", ".{ .x = ", "{\"x\":" }, .{ "", "", " }", "}" }) |Format, head, tail| {
+            // JSON has no `_`.
+            if (Format != zerde.json or std.mem.indexOfScalar(u8, case.text, '_') == null) {
+                const input = try std.mem.concat(allocator, u8, &.{ head, case.text, tail });
+                defer allocator.free(input);
+                try std.testing.expectEqual(case.double, (try zerde.parseSlice(Format, struct { x: f64 }, allocator, input)).x);
+                try std.testing.expectEqual(case.single, (try zerde.parseSlice(Format, struct { x: f32 }, allocator, input)).x);
+                const half = zerde.parseSlice(Format, struct { x: f16 }, allocator, input);
+                if (std.math.isInf(case.half)) try std.testing.expectError(error.FloatOutOfRange, half) else try std.testing.expectEqual(case.half, (try half).x);
+            }
+        }
+        // The YAML writer asks whether a string is a number.
+        try support.expectWritesBack(zerde.yaml, struct { x: []const u8 }, .{ .x = case.text }, .{});
+    }
 }
 
 test "YAML reads .inf and .nan as floats, a hex integer with an E as an integer, and refuses an overflowing float" {

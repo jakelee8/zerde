@@ -39,15 +39,3 @@ patterns are still in the source.
 the others at least one part of the tests.
 
 **Acceptance.** The jobs run green on the tip. A deliberately surviving mutant fails the scheduled run.
-
-## (f) Where the tests live
-
-**Problem.** The `test` block of `src/root.zig` imports a list of modules for their tests, while most
-tests live in `tests/`. A new module's own tests run only if the module is added to that list.
-
-**Proposed design.** Either state in `CONTRIBUTING.md` that tests live in `tests/` and keep the list for module-local
-tests, or use `std.testing.refAllDecls` so no module is missed.
-
-**Open questions.** Whether `refAllDecls` also compiles every public declaration in the wasm32 build.
-
-**Acceptance.** A module added without a list entry still has its tests run.

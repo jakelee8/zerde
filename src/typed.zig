@@ -652,6 +652,10 @@ fn serializeValue(
             if (comptime resumable and extras_name != null) @compileError("a resumable write cannot write extras: " ++ @typeName(T));
             const extras_bytes: []const u8 = if (comptime extras_name) |name| extrasBytes(@field(value, name)) else &.{};
 
+            // In key order the extras are merged among the declared members; otherwise they follow them.
+            const extras_order = comptime meta.effectiveFieldOrder(T, cfg, order_policy);
+            const merge_extras = comptime extras_name != null and (extras_order == .encoded_key or extras_order == .utf16);
+
             var local: Level = .{};
             const level = try enterLevel(rc, &local);
             defer leaveLevel(rc);
@@ -661,7 +665,7 @@ fn serializeValue(
             if (!level.entered) {
                 try reserveRoom(rc, atomic_room);
                 if (@hasDecl(SerializerType, "beginStructSized")) {
-                    var field_count: usize = if (comptime extras_name != null) try serializer.extrasCount(extras_bytes) else 0;
+                    var field_count: usize = if (comptime extras_name != null) try serializer.extrasCount(extras_bytes, merge_extras) else 0;
                     inline for (0..pass_count) |pass| {
                         inline for (info.field_names, info.field_types, info.field_attrs) |field_name, field_type, field_attrs| {
                             if (field_attrs.@"comptime") {
@@ -682,9 +686,6 @@ fn serializeValue(
             }
             const field_order = comptime structFieldOrder(T, Format, info, cfg, order_policy);
             var extras = if (comptime extras_name != null) try serializer.beginExtras(extras_bytes) else {};
-            // In key order the extras are merged among the declared members; otherwise they follow them.
-            const extras_order = comptime meta.effectiveFieldOrder(T, cfg, order_policy);
-            const merge_extras = comptime extras_name != null and (extras_order == .encoded_key or extras_order == .utf16);
             // The fields written so far, counted over the unrolled loops, which is where a resumed write skips to.
             var written: u32 = 0;
             inline for (0..pass_count) |pass| {
@@ -2753,13 +2754,6 @@ fn matchStructFieldIndexInfo(
 
 /// `meta.requireUtf8Name` for each name that `matchStructFieldIndex` matches a key against.
 pub fn requireUtf8FieldNames(comptime T: type, comptime cfg: anytype) void {
-    // The keys of every field are worked out and walked here, so the quota grows with the fields and their names.
-    @setEvalBranchQuota(comptime quota: {
-        @setEvalBranchQuota(20_000);
-        var branches: u32 = 20_000;
-        for (@typeInfo(T).@"struct".field_names) |name| branches += 200 * (name.len + 1);
-        break :quota branches;
-    });
     inline for (@typeInfo(T).@"struct".field_names) |field_name| {
         if (comptime meta.isExtrasField(T, field_name)) continue;
         switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {

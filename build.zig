@@ -460,15 +460,34 @@ pub fn build(b: *std.Build) void {
     const transcode_step = b.step("transcode", "Build the zerde transcoder CLI");
     transcode_step.dependOn(&install_transcode.step);
 
-    // `--max-output` takes an output of exactly its size, and refuses one byte more with nothing on stdout.
-    for ([_][]const u8{ "6", "5" }, [_][]const u8{ "transcode-limit-fits", "transcode-limit-exceeded" }, [_]bool{ true, false }) |limit, name, fits| {
+    // What the transcoder puts out: `--max-output` takes an output of exactly its size, however large the limit is, and refuses one byte more. A
+    // failure is one line on stderr, with nothing on stdout.
+    const Transcode = struct { name: []const u8, args: []const []const u8, failure: []const u8 = "" };
+    for ([_]Transcode{
+        .{ .name = "transcode-limit-fits", .args = &.{ "--max-output", "6" } },
+        .{ .name = "transcode-limit-large", .args = &.{ "--max-output", b.fmt("{d}", .{std.math.maxInt(u32)}) } },
+        .{ .name = "transcode-limit-exceeded", .args = &.{ "--max-output", "5" }, .failure = "error: OutputTooLarge\n" },
+        .{ .name = "transcode-no-file", .args = &.{"no-such-file"}, .failure = "error: FileNotFound\n" },
+    }) |case| {
         const run = b.addRunArtifact(transcode_exe);
-        run.addArgs(&.{ "--from", "json", "--to", "toml", "--max-output", limit });
-        run.setStdIn(.{ .bytes = "{\"a\":1}" });
-        run.expectStdOutEqual(if (fits) "a = 1\n" else "");
-        run.expectStdErrEqual(if (fits) "" else "error: OutputTooLarge\n");
-        run.expectExitCode(if (fits) 0 else 1);
-        suite.addPart(name, &run.step);
+        run.addArgs(&.{ "--from", "json", "--to", "toml" });
+        run.addArgs(case.args);
+        // A run that fails before it reads would break the pipe.
+        if (!std.mem.eql(u8, case.name, "transcode-no-file")) run.setStdIn(.{ .bytes = "{\"a\":1}" });
+        run.expectStdOutEqual(if (case.failure.len == 0) "a = 1\n" else "");
+        run.expectStdErrEqual(case.failure);
+        run.expectExitCode(if (case.failure.len == 0) 0 else 1);
+        suite.addPart(case.name, &run.step);
+    }
+    // It reads and writes from where its stdin and stdout stand, as programs that share them need.
+    if (b.graph.host.result.os.tag != .windows) {
+        const script = "printf 'first\\n{\"a\":1}' > \"$1\" && (read -r line; echo \"$line\"; \"$0\" --from json --to toml) < \"$1\" > \"$2\" && cat \"$2\"";
+        const run = b.addSystemCommand(&.{ "sh", "-c", script });
+        run.addArtifactArg(transcode_exe);
+        _ = run.addOutputFileArg("in");
+        _ = run.addOutputFileArg("out");
+        run.expectStdOutEqual("first\na = 1\n");
+        suite.addPart("transcode-shared-streams", &run.step);
     }
 
     // Benchmarks live in a separate executable so they can use a different root file.
