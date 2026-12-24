@@ -1384,6 +1384,9 @@ MUTANTS = [
     ("float_text.zig", "if ((F == f32 or F == f64) and", "if ((F == f16 or F == f32 or F == f64) and"),
     ("float_text.zig", "return at != 0 and at + 1 != text.len and isDigitOf(text[at - 1], base) and", "return at + 1 != text.len and"),
     ("float_text.zig", "if (text[at] == '.' and base == 16) {", "if (text[at] == '.') {"),
+    ("float_text.zig", "if (!separates(text, at, base)) return error.InvalidCharacter;", ""),
+    ("float_text.zig", "return decimalExponent(std.math.floatExponentMax(T) + 1) + 1;", "return decimalExponent(std.math.floatExponentMax(T) + 1);"),
+    ("float_text.zig", "std.math.floatFractionalBits(T) - 1);", "std.math.floatFractionalBits(T) - 1) + 2;"),
     ("float_text.zig", "inexact = inexact or digit != 0;", "", "    var inexact = false;", "    const inexact = false;"),
     ("float_text.zig", "    inexact = inexact or !rest.toConst().eqlZero();\n", ""),
     ("float_text.zig", "        inexact = trailingZeros(digits) < -shift;\n", ""),
@@ -1426,7 +1429,9 @@ MUTANTS = [
     ("value.zig", "            _ = try document.deeper(depth, error.TomlNestingTooDeep);\n", ""),
     ("value.zig", "            _ = try document.deeper(depth, error.ZonNestingTooDeep);\n", ""),
     ("value.zig", "const inner = try document.deeper(depth, error.CborNestingTooDeep);", "const inner = depth;"),
+    ("value.zig", "const inner = try document.deeper(depth, error.CborNestingTooDeep);\n            try cbor_format.writeMajorValue(writer, 5, entries.len);", "const inner = depth;\n            try cbor_format.writeMajorValue(writer, 5, entries.len);"),
     ("value.zig", "const inner = try document.deeper(depth, error.MsgpackNestingTooDeep);", "const inner = depth;"),
+    ("value.zig", "const inner = try document.deeper(depth, error.MsgpackNestingTooDeep);\n            try msgpack_format.writeMapHeader(writer, entries.len);", "const inner = depth;\n            try msgpack_format.writeMapHeader(writer, entries.len);"),
     ("value.zig", "const inner = try document.deeper(depth, error.BsonNestingTooDeep);", "const inner = depth;"),
     ("value.zig", "try self.write(&child, item.object, try document.deeper(inner, error.TomlNestingTooDeep));", "try self.write(&child, item.object, inner);"),
     ("toml.zig", "try typed.serializeWithin(&inner, value, cfg, Format, .{});", "_ = cfg;\n        try typed.serializeWithin(&inner, value, .{}, Format, .{});"),
@@ -1635,7 +1640,7 @@ class Worker(threading.Thread):
                 if found and found[1]:
                     return part[0], found, repr(found[1])
                 # No test failed, so read the error: is it the guard's, or that of a badly typed edit?
-                error = re.search(r"error: .*", output)
+                error = re.search(r"error: \S.*", output)
                 return part[0], found, f"[{error[0][:160]}]" if error else "[no error line]"
         return None, None, None
 

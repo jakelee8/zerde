@@ -479,13 +479,15 @@ pub fn build(b: *std.Build) void {
         run.expectExitCode(if (case.failure.len == 0) 0 else 1);
         suite.addPart(case.name, &run.step);
     }
-    // It writes after what its stdout holds already.
+    // It reads and writes from where its stdin and stdout stand, as programs that share them need.
     if (b.graph.host.result.os.tag != .windows) {
-        const run = b.addSystemCommand(&.{ "sh", "-c", "(echo first; echo '{\"a\":1}' | \"$0\" --from json --to toml) > \"$1\" && cat \"$1\"" });
+        const script = "printf 'first\\n{\"a\":1}' > \"$1\" && (read -r line; echo \"$line\"; \"$0\" --from json --to toml) < \"$1\" > \"$2\" && cat \"$2\"";
+        const run = b.addSystemCommand(&.{ "sh", "-c", script });
         run.addArtifactArg(transcode_exe);
-        _ = run.addOutputFileArg("shared");
+        _ = run.addOutputFileArg("in");
+        _ = run.addOutputFileArg("out");
         run.expectStdOutEqual("first\na = 1\n");
-        suite.addPart("transcode-shared-stdout", &run.step);
+        suite.addPart("transcode-shared-streams", &run.step);
     }
 
     // Benchmarks live in a separate executable so they can use a different root file.
