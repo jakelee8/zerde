@@ -23,9 +23,9 @@ A verdict needs only exit statuses:
 
 The exit status is 0 only when every mutant asked for was killed. The last lines name the others.
 
-The steps are the hint, then the part that kills most mutants of the same source file, then `test`. A hint (tests/mutant_kills.json) names the part
-and the test that killed the mutant in an earlier run. The first two only save time: when they pass, the whole test step decides. A run writes the hints that
-it found.
+The steps are the hint, then the parts that kill most mutants of the same source file, then `test`. A hint (tests/mutant_kills.json) names the part and
+the test that killed the mutant in an earlier run. All but the last only save time: when they pass, the whole test step decides. When a step fails, the
+part that its output names is the one that must fail again. A run writes the hints that it found.
 """
 import argparse
 import collections
@@ -1423,6 +1423,7 @@ MUTANTS = [
 # small, and its test would then take all the memory of the host.
 MEMORY_LIMIT = 2 * 1024**3
 CONTROL_EVERY = 25
+LIKELY_PARTS = 4
 HINTS = os.path.join("tests", "mutant_kills.json")
 WORK = os.path.join(ROOT, "tmp", "mutants")
 
@@ -1461,12 +1462,12 @@ class Run:
         self.indexes = iter(indexes)
         self.hints = json.load(open(HINTS)) if os.path.exists(HINTS) else {}
         self.found = {}
-        # The part that kills most mutants of each source file.
+        # The parts that kill most mutants of each source file.
         killers = collections.defaultdict(collections.Counter)
         for mutant in MUTANTS:
             if hint := self.hints.get(hint_key(mutant)):
                 killers[mutant[0]][hint[0]] += 1
-        self.likely = {name: parts.most_common(1)[0][0] for name, parts in killers.items()}
+        self.likely = {name: [(part, None) for part, _ in parts.most_common(LIKELY_PARTS)] for name, parts in killers.items()}
         self.killed = set()
         self.failure = None
         listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
@@ -1497,7 +1498,7 @@ class Worker(threading.Thread):
         self.shared = shared
         self.dir = os.path.join(WORK, str(number))
         self.caches = 0
-        self.limit = None
+        self.control_time = None
         self.verdicts = []
 
     def run(self):
@@ -1541,7 +1542,9 @@ class Worker(threading.Thread):
             process = subprocess.Popen(command, cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=limit_memory)
             shared.processes.add(process)
         try:
-            output, _ = process.communicate(timeout=self.limit)
+            # One part takes less time than the control, which runs all.
+            limit = self.control_time and self.control_time * (3 if args == ("test",) else 1)
+            output, _ = process.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             kill(process)
             output, _ = process.communicate()
@@ -1563,8 +1566,8 @@ class Worker(threading.Thread):
         if status != 0:
             self.shared.stop(f"the source without a mutant fails:\n{output[-4000:]}")
             raise Stopped
-        if self.limit is None:
-            self.limit = 3 * (time.monotonic() - started)
+        if self.control_time is None:
+            self.control_time = time.monotonic() - started
         shutil.rmtree(old, ignore_errors=True)
         with self.shared.lock:
             for index, line, killed, hint in self.verdicts:
@@ -1593,17 +1596,19 @@ class Worker(threading.Thread):
 
     def killer(self, name, hint):
         """The step that kills the source as it is now, None when it survives, and the hint for the next run. `hint` is that of an earlier run."""
-        steps = [hint or (None, None), (self.shared.likely.get(name), None), ("test", None)]
-        for step, test in steps:
-            if step not in self.steps:
+        for part in [hint or (None, None), *self.shared.likely.get(name, []), ("test", None)]:
+            if part[0] not in self.steps:
                 continue
-            args = [step] if test is None else [step, f"-Dtest-filter={test}"]
-            if self.zig(*args)[0] == 0:
+            status, output = self.run_part(*part)
+            if status == 0:
                 continue
-            status, output = self.zig(*args)
-            if status != 0:
-                return step, hint_of(output, self.steps)
+            found = hint_of(output, self.steps)
+            if self.run_part(*(found or part))[0] != 0:
+                return part[0], found
         return None, None
+
+    def run_part(self, step, test):
+        return self.zig(step) if test is None else self.zig(step, f"-Dtest-filter={test}")
 
 
 def check():
