@@ -542,7 +542,7 @@ fn expectMostLevels(comptime Format: type, err: anyerror, value: zerde.Value, li
     try std.testing.expectError(err, zerde.value.serialize(Format, &out.writer, try wrapped(arena, value, most + 1, lists, tables, rooted)));
 }
 
-test "a text write of a dynamic value counts every container that its read opens" {
+test "a write of a dynamic value counts every container that its read opens" {
     const number: zerde.Value = .{ .integer = 1 };
     const bytes: zerde.Value = .{ .bytes = .{ .bytes = "x", .allocated = false } };
     // The root is one container, a list of tables is two, and bytes are read back as a list.
@@ -556,6 +556,12 @@ test "a text write of a dynamic value counts every container that its read opens
             try expectMostLevels(Format, err, bytes, lists, !lists, false, 127);
         }
         try expectMostLevels(Format, err, number, true, true, false, 64);
+    }
+    // These have a byte string of their own. The root of BSON is an object.
+    inline for (.{ zerde.cbor, zerde.msgpack, zerde.bson }, .{ error.CborNestingTooDeep, error.MsgpackNestingTooDeep, error.BsonNestingTooDeep }) |Format, err| {
+        try expectMostLevels(Format, err, number, true, true, false, 64);
+        try expectMostLevels(Format, err, bytes, false, true, false, 128);
+        try expectMostLevels(Format, err, bytes, true, false, true, 127);
     }
 }
 

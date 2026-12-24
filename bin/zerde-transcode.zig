@@ -25,26 +25,26 @@ const WireFormat = enum {
 };
 
 pub fn main(init: std.process.Init) void {
-    run(init) catch |err| {
-        // Nothing is left to do when stderr fails too.
-        var stderr_writer = std.Io.File.stderr().writer(init.io, &.{});
-        stderr_writer.interface.print("error: {t}\n", .{err}) catch {};
-        std.process.exit(1);
-    };
+    run(init) catch |err| exit(init.io, "error: {t}\n", .{err});
+}
+
+/// Ends a run that failed, with its reason on stderr. Nothing is left to do when stderr fails too.
+fn exit(io: std.Io, comptime reason: []const u8, args: anytype) noreturn {
+    var writer = std.Io.File.stderr().writerStreaming(io, &.{});
+    writer.interface.print(reason, args) catch {};
+    std.process.exit(1);
+}
+
+/// The standard streams are read and written where they stand (`Streaming`): they can be files that another program shares.
+fn writeStdout(io: std.Io, bytes: []const u8) !void {
+    var writer = std.Io.File.stdout().writerStreaming(io, &.{});
+    writer.interface.writeAll(bytes) catch return writer.err.?;
 }
 
 fn run(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-
-    var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
-    const stdout = &stdout_writer.interface;
-
-    var stderr_buffer: [4096]u8 = undefined;
-    var stderr_writer = std.Io.File.stderr().writer(io, &stderr_buffer);
-    const stderr = &stderr_writer.interface;
 
     var from: ?WireFormat = null;
     var to: ?WireFormat = null;
@@ -56,9 +56,7 @@ fn run(init: std.process.Init) !void {
     while (index < args.len) : (index += 1) {
         const arg = args[index];
         if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            try usage(stdout);
-            try stdout.flush();
-            return;
+            return writeStdout(io, usage);
         }
 
         if (std.mem.eql(u8, arg, "--canonical")) {
@@ -67,29 +65,29 @@ fn run(init: std.process.Init) !void {
         }
 
         const option = std.meta.stringToEnum(enum { @"--from", @"--to", @"--max-output" }, arg) orelse {
-            if (std.mem.startsWith(u8, arg, "-")) return refuseArguments(stderr, "unknown flag: {s}\n\n", .{arg});
-            if (input_path != null) return refuseArguments(stderr, "expected at most one input file path\n\n", .{});
+            if (std.mem.startsWith(u8, arg, "-")) exit(io, "unknown flag: {s}\n\n" ++ usage, .{arg});
+            if (input_path != null) exit(io, "expected at most one input file path\n\n" ++ usage, .{});
             input_path = arg;
             continue;
         };
         index += 1;
-        if (index >= args.len) return refuseArguments(stderr, "", .{});
+        if (index >= args.len) exit(io, usage, .{});
         const text = args[index];
         switch (option) {
-            .@"--from" => from = WireFormat.parse(text) orelse return refuseArguments(stderr, "unknown input format: {s}\n\n", .{text}),
-            .@"--to" => to = WireFormat.parse(text) orelse return refuseArguments(stderr, "unknown output format: {s}\n\n", .{text}),
-            .@"--max-output" => max_output = std.fmt.parseInt(usize, text, 10) catch return refuseArguments(stderr, "not a number of bytes: {s}\n\n", .{text}),
+            .@"--from" => from = WireFormat.parse(text) orelse exit(io, "unknown input format: {s}\n\n" ++ usage, .{text}),
+            .@"--to" => to = WireFormat.parse(text) orelse exit(io, "unknown output format: {s}\n\n" ++ usage, .{text}),
+            .@"--max-output" => max_output = std.fmt.parseInt(usize, text, 10) catch exit(io, "not a number of bytes: {s}\n\n" ++ usage, .{text}),
         }
     }
 
-    if (from == null or to == null) return refuseArguments(stderr, "", .{});
-    if (canonical and to.? != .json) return refuseArguments(stderr, "--canonical applies to JSON output only\n\n", .{});
+    if (from == null or to == null) exit(io, usage, .{});
+    if (canonical and to.? != .json) exit(io, "--canonical applies to JSON output only\n\n" ++ usage, .{});
 
     const input = if (input_path) |path|
         try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_input_bytes))
     else blk: {
         var stdin_buffer: [4096]u8 = undefined;
-        var stdin_reader = std.Io.File.stdin().reader(io, &stdin_buffer);
+        var stdin_reader = std.Io.File.stdin().readerStreaming(io, &stdin_buffer);
         break :blk stdin_reader.interface.allocRemaining(arena, .limited(max_input_bytes)) catch |err|
             return if (err == error.ReadFailed) stdin_reader.err.? else err;
     };
@@ -98,8 +96,7 @@ fn run(init: std.process.Init) !void {
     var output: Output = .{ .limit = max_output };
     transcode(init.gpa, arena, from.?, to.?, canonical, input, &output.writer) catch |err|
         return if (err == error.WriteFailed) output.err.? else err;
-    stdout.writeAll(output.writer.buffered()) catch return stdout_writer.err.?;
-    stdout.flush() catch return stdout_writer.err.?;
+    try writeStdout(io, output.writer.buffered());
 }
 
 /// Holds the output, which it refuses past `limit` bytes. Its memory grows with the output, so a large limit costs nothing.
@@ -132,13 +129,6 @@ const Output = struct {
     }
 };
 
-fn refuseArguments(stderr: *std.Io.Writer, comptime reason: []const u8, args: anytype) !void {
-    try stderr.print(reason, args);
-    try usage(stderr);
-    try stderr.flush();
-    std.process.exit(1);
-}
-
 /// `gpa` takes back the buffers of a canonical write, which hold each object once more at every level around it.
 fn transcode(gpa: std.mem.Allocator, arena: std.mem.Allocator, from: WireFormat, to: WireFormat, canonical: bool, input: []const u8, writer: *std.Io.Writer) !void {
     const value = try parseValue(arena, from, input);
@@ -170,32 +160,30 @@ fn writeValue(writer: *std.Io.Writer, format: WireFormat, value: zerde.Value) !v
     }
 }
 
-fn usage(writer: *std.Io.Writer) !void {
-    try writer.writeAll(
-        \\Usage: zerde-transcode --from <format> --to <format> [--canonical] [--max-output <bytes>] [path]
-        \\
-        \\Self-describing formats:
-        \\  json
-        \\  toml
-        \\  yaml
-        \\  zon
-        \\  cbor
-        \\  bson
-        \\  msgpack
-        \\
-        \\--canonical writes JSON as RFC 8785 (JCS) text and needs --to json. Every number
-        \\keeps its exact value or the write fails with InexactNumber: an integer is written
-        \\only when an f64 holds it exactly and its canonical text names it. The input goes
-        \\through a Value, so an integer token beyond i128 (InvalidNumber) or one that an f64
-        \\does not hold, such as 1152921504606847000 (InexactNumber), is refused, where
-        \\zerde.json.canonicalize accepts any number whose canonical text has its value.
-        \\
-        \\--max-output bounds the output: a longer one fails with OutputTooLarge. Set it for
-        \\input that is not trusted, because a format can need many times the bytes of another.
-        \\
-        \\If [path] is omitted, input is read from stdin and written to stdout.
-        \\Binary blobs from BSON or MessagePack become integer arrays when you
-        \\transcode them into text formats.
-        \\
-    );
-}
+const usage =
+    \\Usage: zerde-transcode --from <format> --to <format> [--canonical] [--max-output <bytes>] [path]
+    \\
+    \\Self-describing formats:
+    \\  json
+    \\  toml
+    \\  yaml
+    \\  zon
+    \\  cbor
+    \\  bson
+    \\  msgpack
+    \\
+    \\--canonical writes JSON as RFC 8785 (JCS) text and needs --to json. Every number
+    \\keeps its exact value or the write fails with InexactNumber: an integer is written
+    \\only when an f64 holds it exactly and its canonical text names it. The input goes
+    \\through a Value, so an integer token beyond i128 (InvalidNumber) or one that an f64
+    \\does not hold, such as 1152921504606847000 (InexactNumber), is refused, where
+    \\zerde.json.canonicalize accepts any number whose canonical text has its value.
+    \\
+    \\--max-output bounds the output: a longer one fails with OutputTooLarge. Set it for
+    \\input that is not trusted, because a format can need many times the bytes of another.
+    \\
+    \\If [path] is omitted, input is read from stdin and written to stdout.
+    \\Binary blobs from BSON or MessagePack become integer arrays when you
+    \\transcode them into text formats.
+    \\
+;

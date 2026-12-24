@@ -2754,13 +2754,6 @@ fn matchStructFieldIndexInfo(
 
 /// `meta.requireUtf8Name` for each name that `matchStructFieldIndex` matches a key against.
 pub fn requireUtf8FieldNames(comptime T: type, comptime cfg: anytype) void {
-    // The keys of every field are worked out and walked here, so the quota grows with the fields and their names.
-    @setEvalBranchQuota(comptime quota: {
-        @setEvalBranchQuota(20_000);
-        var branches: u32 = 20_000;
-        for (@typeInfo(T).@"struct".field_names) |name| branches += 200 * (name.len + 1);
-        break :quota branches;
-    });
     inline for (@typeInfo(T).@"struct".field_names) |field_name| {
         if (comptime meta.isExtrasField(T, field_name)) continue;
         switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {

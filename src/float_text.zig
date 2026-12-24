@@ -21,20 +21,31 @@ const number_text = @import("number_text.zig");
 /// the value lies above the digits kept.
 const max_digits = 11564;
 
-/// The decimal exponents of `0.1 <= d < 1` in `d * 10^point` outside which every float is infinite or zero.
-const max_point = 4933;
-const min_point = -4965;
+/// The `point` above which every `0.d * 10^point` with a digit `d` that is not zero is infinite as a `T`.
+fn maxPoint(comptime T: type) comptime_int {
+    return decimalExponent(std.math.floatExponentMax(T) + 1) + 1;
+}
+
+/// The `point` below which every one is zero: less than half of the smallest `T`.
+fn minPoint(comptime T: type) comptime_int {
+    return decimalExponent(std.math.floatExponentMin(T) - std.math.floatFractionalBits(T) - 1);
+}
+
+/// The whole number at or below `log10(2^exponent)`.
+fn decimalExponent(comptime exponent: comptime_int) comptime_int {
+    return @divFloor(exponent * 30103, 100_000);
+}
 
 /// One digit more than `max_digits` for the mark of the digits left out.
-const max_power = max_digits + 1 - min_point;
+const max_power = max_digits + 1 - minPoint(f128);
 
 /// The bits of the largest integer here: `max_digits + 1` digits, or `5^max_power`, with room for a quotient's bits.
 const max_bits = (max_digits + 1) * 3322 / 1000 + 1 + 128;
 const limb_bits = @bitSizeOf(Limb);
 const max_limbs = max_bits / limb_bits + 2;
 
-/// `text` as a `T`: a decimal number or a word, as `parseDecimal` takes it, or a number with the prefix `0x`, `0o` or `0b` (with a point and
-/// a binary exponent after `p`).
+/// `text` as a `T`: a decimal number or a word, as `parseDecimal` takes it, or a whole number with the prefix `0o` or `0b`, or
+/// a hex number with the prefix `0x` (with a point and a binary exponent after `p`).
 pub fn parse(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
     const negative, const unsigned = splitSign(text);
     if (unsigned.len > 2 and unsigned[0] == '0') {
@@ -65,7 +76,7 @@ pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!
     if (exact(F, decimal)) |magnitude| return @floatCast(if (negative) -magnitude else magnitude);
 
     const point = decimal.exponent + @as(i64, @intCast(decimal.count));
-    const magnitude: F = if (point > max_point) std.math.inf(F) else if (point < min_point) 0 else convert(F, decimal);
+    const magnitude: F = if (point > comptime maxPoint(F)) std.math.inf(F) else if (point < comptime minPoint(F)) 0 else convert(F, decimal);
     return @floatCast(if (negative) -magnitude else magnitude);
 }
 
@@ -80,27 +91,36 @@ fn splitSign(text: []const u8) struct { bool, []const u8 } {
     return .{ signed and text[0] == '-', text[@intFromBool(signed)..] };
 }
 
-/// Whether the `_` at `at` stands between two digits.
-fn separates(text: []const u8, at: usize) bool {
-    return at != 0 and at + 1 != text.len and std.ascii.isDigit(text[at - 1]) and std.ascii.isDigit(text[at + 1]);
+/// Whether the `_` at `at` stands between two digits of the base.
+fn separates(text: []const u8, at: usize, base: u8) bool {
+    return at != 0 and at + 1 != text.len and isDigitOf(text[at - 1], base) and isDigitOf(text[at + 1], base);
 }
 
-/// The number whose digits of `digit_bits` bits each are in `text`, with a binary exponent after `p`.
+fn isDigitOf(c: u8, base: u8) bool {
+    _ = std.fmt.charToDigit(c, base) catch return false;
+    return true;
+}
+
+/// The number whose digits of `digit_bits` bits each are in `text`. A hex number can have a point, and a binary exponent after `p`.
 fn parseBinary(comptime T: type, text: []const u8, digit_bits: u3) std.fmt.ParseFloatError!T {
+    const base = @as(u8, 1) << digit_bits;
     var mantissa: u128 = 0;
     var inexact = false;
     var exponent: i64 = 0;
     var in_fraction = false;
     var any = false;
     var at: usize = 0;
-    while (at < text.len and text[at] != 'p' and text[at] != 'P') : (at += 1) {
-        if (text[at] == '_') continue;
-        if (text[at] == '.') {
+    while (at < text.len and (base != 16 or std.ascii.toLower(text[at]) != 'p')) : (at += 1) {
+        if (text[at] == '_') {
+            if (!separates(text, at, base)) return error.InvalidCharacter;
+            continue;
+        }
+        if (text[at] == '.' and base == 16) {
             if (in_fraction) return error.InvalidCharacter;
             in_fraction = true;
             continue;
         }
-        const digit = try std.fmt.charToDigit(text[at], @as(u8, 1) << digit_bits);
+        const digit = try std.fmt.charToDigit(text[at], base);
         any = true;
         if (in_fraction) exponent -= digit_bits;
         if (mantissa >> 120 == 0) {
@@ -125,7 +145,7 @@ fn parseBinary(comptime T: type, text: []const u8, digit_bits: u3) std.fmt.Parse
 fn validExponent(text: []const u8) bool {
     _, const digits = splitSign(text);
     if (digits.len == 0) return false;
-    for (digits, 0..) |c, at| if (!std.ascii.isDigit(c) and (c != '_' or !separates(digits, at))) return false;
+    for (digits, 0..) |c, at| if (!std.ascii.isDigit(c) and (c != '_' or !separates(digits, at, 10))) return false;
     return true;
 }
 
@@ -159,7 +179,7 @@ const Decimal = struct {
                 count += pending_zeros + 1;
                 pending_zeros = 0;
             },
-            '_' => if (!separates(text, at)) return null,
+            '_' => if (!separates(text, at, 10)) return null,
             '.' => {
                 if (in_fraction) return null;
                 in_fraction = true;
@@ -421,8 +441,15 @@ test "a float is the nearest one, at the ends of the range and for every spellin
             "1.000000059604644775_39062500001",                                                   "1_0.37890625000000000001",
             "7450580596923828.125e-22",                                                           "0.0000008642673492431640625",
         }) |text| try expectNearest(T, text);
+        // Around the powers of ten outside which every value is infinite or zero.
+        inline for (.{ maxPoint(T), minPoint(T) }) |point| {
+            inline for (.{ "0.1", "0.5", "0.999" }) |digits| {
+                var buffer: [16]u8 = undefined;
+                for ([_]i32{ -1, 0, 1, 2 }) |off| try expectNearest(T, try std.fmt.bufPrint(&buffer, "{s}e{d}", .{ digits, point + off }));
+            }
+        }
         for ([_][]const u8{ "1_000.5", "+1_000.5", "-1.", ".5", "1_0e+1_0", "1_0e-4_9_0_0" }) |text| try expectNearest(T, text);
-        for ([_][]const u8{ "", "-", ".", "e5", "1x", "1e", "1e+", "1.2.3", "_1.5", "1_.5", "1._5", "1.5_", "1__0.5", "1.5_e1", "1.5e_1", "1.5e1_", "1.5e1__0", "0x", "0xg", "0x1.2.3", "0x1p", "0b2", "0o8" }) |text| {
+        for ([_][]const u8{ "", "-", ".", "e5", "1x", "1e", "1e+", "1.2.3", "_1.5", "1_.5", "1._5", "1.5_", "1__0.5", "1.5_e1", "1.5e_1", "1.5e1_", "1.5e1__0", "0x", "0xg", "0x1.2.3", "0x1p", "0b2", "0o8", "0x_1", "0x1_", "0x1__0", "0b1_", "0b1.1", "0b1.", "0o1p3" }) |text| {
             try std.testing.expectError(error.InvalidCharacter, parse(T, text));
         }
     }
