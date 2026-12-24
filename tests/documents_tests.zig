@@ -105,6 +105,13 @@ test "ZON text is UTF-8 and ZON bytes are any bytes" {
     try std.testing.expectEqualDeep(bytes, back);
 }
 
+test "a ZON reader that refused its document refuses each later call, and keeps no second tree" {
+    var reader = try zerde.zon.sliceDeserializer(std.testing.allocator, ".{ .a = 1, .a = 2 }", .{});
+    defer reader.deinit(std.testing.allocator);
+    try std.testing.expectError(error.ParseZon, reader.peekKind());
+    try std.testing.expectError(error.ParseZon, reader.peekKind());
+}
+
 test "a ZON number beyond the range of a double is refused in a dynamic value" {
     try std.testing.expectError(error.FloatOutOfRange, zerde.value.parseSlice(zerde.zon, allocator, "1e999"));
     try std.testing.expectError(error.FloatOutOfRange, zerde.value.parseSlice(zerde.zon, allocator, ".{ -1e400 }"));

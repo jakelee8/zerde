@@ -4,7 +4,7 @@
 
 - Every code change: `zig build test`. It also runs the property-style roundtrip fuzzing, the parser hardening fuzzing and the invalid-input leak tests. After an edit to `src/`, also run `python3 tests/mutants.py --check`: it fails when a mutant's pattern is gone from the source, as CI does.
 - Before you merge a change to `src/`: `zig build test` with `-Doptimize=ReleaseSafe`, with `-Doptimize=ReleaseFast` and with `-Dtarget=x86-linux-musl`, and the `zig fmt --check` line of `.github/workflows/ci.yml`. An undefined value or a 32-bit length fails only there.
-- The host is shared and short of memory: run one build, test run or mutant run at a time, and pass `--maxrss 3300000000` to `zig build`. Put a test in the file of its feature, and split a file that the build refuses as too large.
+- The host is shared and short of memory: run one build, test run or mutant run at a time, and pass `--maxrss 1600000000` to `zig build`. Put a test in the file of its feature, and split a file that the build refuses as too large.
 - A new guard: add its mutant (the guard removed or weakened) to `tests/mutants.py`, and run `python3 tests/mutants.py INDEX` before you commit. It works on a copy. Commit the hints that it writes to `tests/mutant_kills.json`.
 - Benchmarked code: the matching `zig build bench-<format> -Doptimize=ReleaseFast`. `bench/README.md` describes the benchmark workflow.
 - `examples/`: `zig build examples`. `bin/`, the transcoder CLI: `zig build transcode`.

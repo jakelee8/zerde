@@ -650,6 +650,7 @@ test "deserializeOwned does not leak after invalid input fails late" {
     } else |_| {}
 }
 
+// Every file with a test: a file that is only reached through another one has none in a run with a test filter.
 test {
     _ = @import("bin.zig");
     _ = @import("bson.zig");
@@ -658,11 +659,13 @@ test {
     _ = @import("reflect.zig");
     _ = @import("bulk.zig");
     _ = @import("float_text.zig");
+    _ = @import("number_text.zig");
     _ = @import("value.zig");
     _ = @import("cbor.zig");
     _ = @import("json.zig");
     _ = @import("msgpack.zig");
     _ = @import("toml.zig");
+    _ = @import("toml_read.zig");
     _ = @import("wasm.zig");
     _ = @import("yaml.zig");
     _ = @import("zon.zig");

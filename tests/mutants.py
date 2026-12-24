@@ -8,27 +8,25 @@ that a kill proves.
 
     python3 tests/mutants.py              # every mutant
     python3 tests/mutants.py 3 17         # by index
-    python3 tests/mutants.py --jobs 3     # three at a time
+    python3 tests/mutants.py --missing    # those that no run has killed yet
+    python3 tests/mutants.py --jobs 1     # one at a time
     python3 tests/mutants.py --check      # every pattern is still in the source, and every mutant is legal Zig (run it after editing src/)
 
-Each worker changes a copy of the checkout under tmp/, in a directory of the run's own, so the checkout can be edited during a run. A job has
-two processes at once. Each takes some 300 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT, so a job needs at most 4 GiB. This
-caps a run of one job on a systemd host:
+Each worker changes a copy of the checkout under tmp/, in a directory of the run's own, so the checkout can be edited during a run. A worker has one
+compile or one test process at a time, which takes some 170 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT. So the
+three workers that run by default take at most 6 GiB. This caps a run on a systemd host:
 
-    systemd-run --user --pty --same-dir -q -p MemoryMax=5G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
+    systemd-run --user --pty --same-dir -q -p MemoryMax=8G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
 
-A verdict needs only exit statuses:
-
-- A step kills a mutant when it fails twice in a row, so that a failure from outside does not count.
-- A run without an end is stopped at CPU_LIMIT seconds of processor time, which a loaded host does not use up.
-- A control runs before a worker's first mutant, after every CONTROL_EVERY and after its last: the source without a mutant must pass the whole
-  test step from an empty cache. A control that fails voids the verdicts since the one before.
+A kill is three runs of one part of the tests: the mutant fails, the source without it passes, and the mutant fails again. The run in the middle excludes
+a test that fails anyway and a fault of the host, so only the exit statuses count. When it fails, the mutant has no verdict. A mutant survives when every
+part passes. A test without an end is stopped at CPU_LIMIT seconds of processor time, which a loaded host does not use up, and one that only waits, as a
+crash in the crash handler does, at TEST_TIMEOUT.
 
 The exit status is 0 only when every mutant asked for was killed. The last lines name the others.
 
-The steps are the hint, then the parts that kill most mutants of the same source file, then `test`. A hint (tests/mutant_kills.json) names the part and
-the test that killed the mutant in an earlier run. All but the last only save time: when they pass, the whole test step decides. When a step fails, the
-part that its output names is the one that must fail again. A run writes the hints that it found.
+A hint (tests/mutant_kills.json) names the part and the test that killed the mutant in an earlier run. It only saves time: a mutant that it does not kill
+goes through every part. A run writes the hints that it found.
 """
 import argparse
 import collections
@@ -239,7 +237,7 @@ MUTANTS = [
     ("json.zig", "writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);\n                out.writeByte", "out.writeAll(value) catch |err| return self.failed(out, err);\n                out.writeByte"),
     ("json.zig", "    pub fn finish(self: *ValueWriter) !void {\n        if (self.depth != 0) return error.UnbalancedContainers;", "    pub fn finish(self: *ValueWriter) !void {\n        if (self.depth != 0 and false) return error.UnbalancedContainers;"),
     ("json.zig", "    pub fn writeFloat(self: *Encoder, value: f64) !void {\n        if (!std.math.isFinite(value)) return error.NonFiniteFloat;", "    pub fn writeFloat(self: *Encoder, value: f64) !void {"),
-    ("typed.zig", "            return error.HookIncomplete;", "            return decoded;"),
+    ("typed.zig", "            return error.HookIncomplete;", "            dest.* = decoded;\n            return;"),
     ("typed.zig", "        var reader = deserializer.pullView(allocator);\n        defer reader.deinit();", "        var reader = deserializer.pullView(allocator);"),
     ("typed.zig", "        if (!borrowed_strings) value.zerdeFree(allocator);", "        "),
     ("cbor.zig", "            return .{ .d = d, .owns = false, .base = d.stack_len, .allocator = allocator };", "            return .{ .d = d, .owns = false, .base = 0, .allocator = allocator };"),
@@ -1398,7 +1396,7 @@ MUTANTS = [
     ("float_text.zig", "@max(exponent + bits - 1, std.math.floatExponentMin(T))", "(exponent + bits - 1)"),
     ("float_text.zig", "or @abs(decimal.exponent) >= powers.len) return null;", ") return null;"),
     ("float_text.zig", "        while (five < 1 << std.math.floatFractionalBits(T) + 1) : (five *= 5) {", "        while (five < 1 << std.math.floatFractionalBits(T) + 4) : (five *= 5) {"),
-    ("typed.zig", "orelse return .{ .min = null, .max = null };", "orelse return .{ .min = std.math.minInt(I), .max = null };"),
+    ("typed.zig", "orelse return .{ .min = null, .max = null };", "orelse return .{ .min = std.math.cast(i128, std.math.minInt(I)), .max = null };"),
     ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .inlined => error.DuplicateField,\n            .explicit => .explicit,\n"),
     ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
     ("document.zig", "            .explicit, .inlined => error.DuplicateField,\n", "            .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
@@ -1452,13 +1450,15 @@ MUTANTS = [
 # `sameDecimalValue` refuses with the same `error.InexactNumber`).
 
 
-# The most address space that a process of a mutant's run may take. A mutant can remove the bound that keeps a read's memory
-# small, and its test would then take all the memory of the host.
+# The most address space that a process of a mutant's run may take. A mutant can remove the bound that keeps a read's memory small, and its test
+# would then take all the memory of the host. The compiler does not run in 1 GiB.
 MEMORY_LIMIT = 2 * 1024**3
-# Of one process. The longest that passes takes some 13 seconds.
-CPU_LIMIT = 60
-CONTROL_EVERY = 25
-LIKELY_PARTS = 4
+# The most processor time of a process. The longest that passes takes some 13 seconds.
+CPU_LIMIT = 30
+# Of one test, in wall time.
+TEST_TIMEOUT = "3m"
+# A worker deletes its caches after so many mutants, which bounds the disk that a run takes.
+CACHE_MUTANTS = 25
 HINTS = os.path.join("tests", "mutant_kills.json")
 
 
@@ -1466,7 +1466,7 @@ def limit_process():
     import resource  # Unix only, and `--check` runs anywhere
 
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
-    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT, CPU_LIMIT))
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT, CPU_LIMIT + 5))
 
 
 def mutate(text, mutant):
@@ -1482,14 +1482,13 @@ def hint_key(mutant):
     return hashlib.sha256("\0".join(mutant).encode()).hexdigest()[:16]
 
 
-def hint_of(output, steps):
-    """The step and the test filter that the output of a failed build names, or None."""
-    test = re.search(r"^error: '([\w.]+)\.test\.(.+?)' (?:failed|leaked|crashed|terminated)", output, re.M)
-    if test:
-        step = "test-" + test[1].removesuffix("_generated")
-        return [step if step in steps else "test-root", test[2]]
-    source = re.search(r"compile test (compile-fail-\S+) .*failure", output)
-    return ["test-" + source[1], None] if source else None
+def named_test(output, parts):
+    """The part and the filter of the failed test that the output names, or None."""
+    test = re.search(r"^error: '([\w.]+)\.test\.(.+?)' (?:failed|leaked|crashed|terminated|timed out)", output, re.M)
+    if not test:
+        return None
+    part = "test-" + test[1].removesuffix("_generated")
+    return part if part in parts else "test-root", test[2]
 
 
 class Stopped(Exception):
@@ -1504,15 +1503,17 @@ class Run:
         self.lock = threading.Lock()
         self.stopped = False
         self.processes = set()
+        self.total = len(indexes)
         self.indexes = iter(indexes)
-        self.hints = json.load(open(HINTS)) if os.path.exists(HINTS) else {}
+        self.hints = read_hints()
         self.found = {}
-        # The parts that kill most mutants of each source file.
-        killers = collections.defaultdict(collections.Counter)
+        # How many mutants each part kills: of one source file, and of all.
+        self.kills = collections.defaultdict(collections.Counter)
         for mutant in MUTANTS:
             if hint := self.hints.get(hint_key(mutant)):
-                killers[mutant[0]][hint[0]] += 1
-        self.likely = {name: [(part, None) for part, _ in parts.most_common(LIKELY_PARTS)] for name, parts in killers.items()}
+                self.kills[mutant[0]][hint[0]] += 1
+                self.kills[None][hint[0]] += 1
+        self.verdicts = 0
         self.killed = set()
         self.failure = None
         listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
@@ -1521,6 +1522,16 @@ class Run:
     def next_index(self):
         with self.lock:
             return next(self.indexes, None)
+
+    def report(self, index, verdict, hint):
+        """`hint` is the part and the filter that killed the mutant, or None."""
+        mutant = MUTANTS[index]
+        with self.lock:
+            self.verdicts += 1
+            print(f"[{self.verdicts}/{self.total}] {index} {mutant[0]}: {verdict} | {mutant[1][:56]!r}", flush=True)
+            if hint:
+                self.killed.add(index)
+                self.found[hint_key(mutant)] = hint
 
     def stop(self, failure=None):
         with self.lock:
@@ -1542,8 +1553,7 @@ class Worker(threading.Thread):
         super().__init__()
         self.shared = shared
         self.dir = os.path.join(shared.work, str(number))
-        self.caches = 0
-        self.verdicts = []
+        self.controls = 0
 
     def run(self):
         try:
@@ -1555,17 +1565,17 @@ class Worker(threading.Thread):
 
     def work(self):
         self.copy_checkout()
-        status, listing = self.zig("-l")
+        status, listing = self.zig("cache", "-l")
         if status != 0:
             raise RuntimeError(listing)
-        self.steps = set(re.findall(r"^  (\S+)", listing, re.M))
-        self.control()
+        self.parts = set(re.findall(r"^  (test-\S+)", listing, re.M))
+        done = 0
         while (index := self.shared.next_index()) is not None:
-            self.verdicts.append(self.judge(index))
-            if len(self.verdicts) == CONTROL_EVERY:
-                self.control()
-        if self.verdicts:
-            self.control()
+            self.shared.report(index, *self.judge(index))
+            done += 1
+            if done % CACHE_MUTANTS == 0:
+                for cache in ("cache", "control-cache"):
+                    shutil.rmtree(os.path.join(self.dir, cache), ignore_errors=True)
 
     def copy_checkout(self):
         for file in self.shared.files:
@@ -1575,10 +1585,10 @@ class Worker(threading.Thread):
         if os.path.isdir("zig-pkg"):
             os.symlink(os.path.join(ROOT, "zig-pkg"), os.path.join(self.dir, "zig-pkg"))
 
-    def zig(self, *args):
-        """The exit status and the output of a `zig build`."""
+    def zig(self, cache, *args):
+        """The exit status and the output of a `zig build`, which runs one process at a time."""
         shared = self.shared
-        command = ["nice", "-n", "19", "zig", "build", *args, "-j2", "--cache-dir", self.cache()]
+        command = ["nice", "-n", "19", "zig", "build", *args, "-j1", "-Dstrip", "--test-timeout", TEST_TIMEOUT, "--cache-dir", cache]
         with shared.lock:
             if shared.stopped:
                 raise Stopped
@@ -1592,61 +1602,51 @@ class Worker(threading.Thread):
                 raise Stopped
         return process.returncode, output
 
-    def cache(self):
-        return os.path.join(self.dir, f"cache-{self.caches}")
-
-    def control(self):
-        """The source without a mutant passes, from an empty cache. The mutants' cache goes only after that, so a disk that it filled is found."""
-        old = self.cache()
-        self.caches += 1
-        status, output = self.zig("test")
-        if status != 0:
-            self.shared.stop(f"the source without a mutant fails:\n{output[-4000:]}")
-            raise Stopped
-        shutil.rmtree(old, ignore_errors=True)
-        with self.shared.lock:
-            for index, line, killed, hint in self.verdicts:
-                print(line, flush=True)
-                if killed:
-                    self.shared.killed.add(index)
-                if hint:
-                    self.shared.found[hint_key(MUTANTS[index])] = hint
-        self.verdicts = []
+    def order(self, name, hint):
+        """The parts and filters to try for a mutant of the file `name`: what killed it last time, its part, and then every part, those first that
+        kill mutants of the same file, then the short `compile-fail` ones."""
+        if hint:
+            yield hint
+            if hint[1]:
+                yield hint[0], None
+        same_file, all_files = self.shared.kills[name], self.shared.kills[None]
+        for part in sorted(self.parts, key=lambda part: (-same_file[part], not part.startswith("test-compile-fail-"), -all_files[part], part)):
+            yield part, None
 
     def judge(self, index):
-        """The index of a mutant, the line to print, whether it was killed, and its hint."""
-        name, old = MUTANTS[index][:2]
-        path = os.path.join(self.dir, "src", name)
+        """The verdict on a mutant, and the part and the filter that killed it, or None."""
+        mutant = MUTANTS[index]
+        path = os.path.join(self.dir, "src", mutant[0])
         with open(path) as file:
             text = file.read()
-        with open(path, "w") as file:
-            file.write(mutate(text, MUTANTS[index]))
-        killer, hint, reason = self.killer(name, self.shared.hints.get(hint_key(MUTANTS[index])))
-        with open(path, "w") as file:
-            file.write(text)
-        verdict = "SURVIVED" if killer is None else f"KILLED by {killer} {reason}"
-        return index, f"{index} {name}: {verdict} | {old[:56]!r}", killer is not None, hint
+        mutated = mutate(text, mutant)
 
-    def killer(self, name, hint):
-        """The step that kills the source as it is now, None when it survives, the hint for the next run, and the test or the first error that the
-        output names. `hint` is that of an earlier run."""
-        for part in [hint or (None, None), *self.shared.likely.get(name, []), ("test", None)]:
-            if part[0] not in self.steps:
-                continue
-            status, output = self.run_part(*part)
-            if status == 0:
-                continue
-            found = hint_of(output, self.steps)
-            if self.run_part(*(found or part))[0] != 0:
-                if found and found[1]:
-                    return part[0], found, repr(found[1])
-                # No test failed, so read the error: is it the guard's, or that of a badly typed edit?
-                error = re.search(r"error: \S.*", output)
-                return part[0], found, f"[{error[0][:160]}]" if error else "[no error line]"
-        return None, None, None
+        def fails(source, part, test):
+            with open(path, "w") as file:
+                file.write(source)
+            status, output = self.zig("cache" if source is mutated else "control-cache", part, *([f"-Dtest-filter={test}"] if test else []))
+            return output if status != 0 else None
 
-    def run_part(self, step, test):
-        return self.zig(step) if test is None else self.zig(step, f"-Dtest-filter={test}")
+        try:
+            for part, test in self.order(mutant[0], self.shared.hints.get(hint_key(mutant))):
+                if part not in self.parts or (output := fails(mutated, part, test)) is None:
+                    continue
+                for hint in dict.fromkeys(filter(None, (named_test(output, self.parts), (part, None)))):
+                    # Zig does not run a source again that has passed, and the comment makes it a new one.
+                    self.controls += 1
+                    if (control := fails(f"{text}\n// {self.controls}\n", *hint)) is not None:
+                        return f"NO VERDICT: {hint[0]} fails without the mutant too: {first_error(control)}", None
+                    if fails(mutated, *hint) is not None:
+                        return f"KILLED by {hint[0]} {hint[1] and repr(hint[1]) or first_error(output)}", hint
+            return "SURVIVED", None
+        finally:
+            with open(path, "w") as file:
+                file.write(text)
+
+
+def first_error(output):
+    error = re.search(r"error: \S.*", output)
+    return f"[{error[0][:160]}]" if error else "[no error line]"
 
 
 def check():
@@ -1669,6 +1669,13 @@ def check():
     return 1 if faults else 0
 
 
+def read_hints():
+    if not os.path.exists(HINTS):
+        return {}
+    with open(HINTS) as file:
+        return {key: tuple(hint) for key, hint in json.load(file).items()}
+
+
 def write_hints(run):
     """The hints of the mutants that exist, one on each line."""
     known = {**run.hints, **run.found}
@@ -1681,7 +1688,8 @@ def write_hints(run):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("indexes", nargs="*", type=int)
-    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--missing", action="store_true", help="only the mutants without a hint")
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
     if options.jobs < 1:
@@ -1691,6 +1699,9 @@ def main():
     if status or options.check:
         return status
     indexes = options.indexes or range(len(MUTANTS))
+    if options.missing:
+        hints = read_hints()
+        indexes = [index for index in indexes if hint_key(MUTANTS[index]) not in hints]
     os.makedirs("tmp", exist_ok=True)
     run = Run(indexes, tempfile.mkdtemp(prefix="mutants-", dir=os.path.join(ROOT, "tmp")))
     workers = [Worker(run, number) for number in range(min(options.jobs, len(indexes)))]
