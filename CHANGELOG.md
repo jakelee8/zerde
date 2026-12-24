@@ -74,7 +74,8 @@
 - `zerde-transcode` prints `error: NAME` and exits with status 1, with no stack trace, and writes nothing to stdout, when it fails.
 - The wire integer of a non-exhaustive enum holds every number of its tag type, so `enum(u16) { ok = 1, _ }` is a `u16` in `wire.Wire(T)`, where it was a `u8`. A number without a name trapped there, or became another value in ReleaseFast. A tag type whose width depends on the target, such as `usize` or `c_int`, counts as 64 bits, and one of more than 64 bits is a compile error on the wire.
 - A deserializer's `captureExtra` takes no allocator.
-- A TOML list of enums with `enum_repr = .integer` is written as numbers (`[0, 1]`). It was written as names, which a read of the same type refuses.
+- A TOML or YAML list of enums with `enum_repr = .integer` is written as numbers (`[0, 1]`). It was written as names, which a read of the same type refuses.
+- `toml.TomlSerializer` is a struct. It was a function of a config type that it did not use.
 - A TOML write of a `zerde.Value`, `zerde-transcode --to toml` included, puts a table or a list of tables inline when its path takes more than 128 bytes in a header. A long key over many items gave an output in the square of the value's size. More than 128 open containers are `error.TomlNestingTooDeep`, also when bytes, which are written as an array, are the last of them.
 
 ### Added
@@ -227,7 +228,6 @@
 - A TOML or YAML read into `f80` or `f128` went through a double and changed the value. A repeated YAML key was reported at a later line. A TOML header with a space after `[` was refused.
 - The TOML writer wrote DEL raw, wrote an optional list of structs and a `ByteString` as tables that did not read back, and did not escape an enum name.
 - A TOML write of a `zerde.Value` left out a null and an array that holds an object among other items, without an error. A null is `error.TomlNullUnsupported`, and such an array has inline tables.
-- A YAML list of enums with `enum_repr = .integer` was written as names, which a read of the same type refuses. It is written as numbers.
 - A `zerde.Value` write did not compile for a 32-bit target, and one in BSON not for wasm32-freestanding.
 - A CBOR write of the least `i128` in a `zerde.Value` overflowed.
 - An `f80` read from JSON, TOML or YAML could be off by one in its last bit, for a number of 20 digits: `std.fmt.parseFloat` rounds those twice.
