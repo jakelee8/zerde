@@ -51,7 +51,8 @@ const short_width = 32;
 /// `findStringSpecialVector` for a target whose vectors are wider than `short_width` (AVX-512 on AMD Zen 4 and Zen 5):
 /// two steps of `short_width` bytes, then `width` bytes at a time. Most strings a parser scans end within those first
 /// steps, and the reader waits on where each one ends; there a 64-byte step costs more than a 32-byte one (a large JSON
-/// parse measured 116.4 to 117.6 ms with 64-byte steps against 109.7 to 112.6 ms like this; `plans/json-scan.md`). The
+/// parse measured 116.4 to 117.6 ms with 64-byte steps against 109.7 to 112.6 ms like this). A limit of 32 or
+/// 16 bytes throughout is as fast there and takes 2 to 4 times as long on long ASCII text. The
 /// wide loop is called, not inlined, so the code inlined into each caller stays the size of the short steps; inlining
 /// it made the same parse 124 ms.
 fn findStringSpecialTwoStage(comptime width: usize, comptime note_high: bool, bytes: []const u8, from: usize, high: *bool) usize {

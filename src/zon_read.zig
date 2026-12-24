@@ -3,9 +3,9 @@
 //! This backend leans on Zig's own parser for the syntax tree (`Ast`), checks that the tree is ZON (`validate`), and walks
 //! it with the pull-deserializer protocol the typed layer already understands. It does not use `std.zig.ZonGen`, whose cost an
 //! input can choose: that interns every name in a hash table without a secret seed, converts every float to an `f128`, and lists
-//! every error. Here names are compared, a number is converted when a field reads it, and the first error ends the read. Unlike the binary backends, this path cannot alias final string
-//! fields directly back into the caller's input slice because Zig's parser needs
-//! a sentinel-terminated buffer and string literal decoding may allocate.
+//! every error. Here names are compared, a number is converted when a field reads it, and the first error ends the read. Unlike the
+//! binary backends, this path cannot alias final string fields directly back into the caller's input slice, because Zig's parser needs a
+//! sentinel-terminated buffer and string literal decoding may allocate.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -354,7 +354,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
             var buffer: [2]Ast.Node.Index = undefined;
             const items = children(&self.ast.?, &buffer, frame.node);
             if (frame.index >= items.len) {
-                _ = self.pop();
+                self.stack_len -= 1;
                 return false;
             }
             self.current = items[frame.index];
@@ -606,11 +606,6 @@ pub fn ZonDeserializer(comptime Config: type) type {
             if (self.stack_len == self.stack.len) return error.ZonNestingTooDeep;
             self.stack[self.stack_len] = frame;
             self.stack_len += 1;
-        }
-
-        fn pop(self: *Self) Frame {
-            self.stack_len -= 1;
-            return self.stack[self.stack_len];
         }
 
         fn failCurrent(self: *Self, err: anyerror) anyerror {

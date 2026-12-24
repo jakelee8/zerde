@@ -23,6 +23,26 @@ Run the test suite:
 zig build test
 ```
 
+Each part of it has a step of its own: `test-NAME` for a file `tests/NAME.zig`, `test-root` for the tests in `src/`, `test-FORMAT_corpus` for a corpus and
+`test-compile-fail-NAME` for a source in `tests/compile_fail`. `zig build -l` lists them. `-Dtest-filter=TEXT` runs only the tests whose name contains the text:
+
+```sh
+zig build test-wire_layout_tests -Dtest-filter="a wire read"
+```
+
+A filter that no name contains runs nothing and passes.
+
+Each file of tests covers one feature, which its first line names, and the build fails when a file has more than 48 KiB: split it. Each file is one compile. Its
+memory depends on the types that its tests use, so Zig counts 1.5 GiB for each and runs only as many at once as fit the memory of the host. A compile that
+takes more prints an error and does not fail: split its file too. On a host that does other work, bound the compiles, here to two at once:
+
+```sh
+zig build test --maxrss 3300000000
+```
+
+The parts run in parallel, and the tests of one part in sequence. Put a test that takes more than a second in Debug into one of the `tests/slow_*.zig`
+files. Put a helper that two files use into `tests/support.zig`.
+
 Compile the wasm examples:
 
 ```sh
@@ -110,10 +130,10 @@ When adding invalid fixtures:
 - property-style roundtrip fuzzing for the supported typed formats
 - parser hardening fuzzers seeded from `tests/corpus_invalid/<format>`
 - invalid-input tests that assert parse failure without leaks
-- typed-layer behaviour tests for the formats that carry untrusted bodies (`tests/typed_tests.zig`): byte strings, unions, optional fields, integer keys, strict and lenient input, and duplicate keys
-- compile-fail tests: each source in `tests/compile_fail` must fail to compile, with the error that its entry in the table in `build.zig` ends in. A compile error that a rule raises is tested there; a guard that only a runtime input reaches is tested in `tests/typed_tests.zig`
+- typed-layer behaviour tests for the formats that carry untrusted bodies (`tests/*_tests.zig`, a file for each feature): byte strings, unions, optional fields, integer keys, strict and lenient input, and duplicate keys
+- compile-fail tests: each source in `tests/compile_fail` must fail to compile, with the error that its entry in the table in `build.zig` ends in. A compile error that a rule raises is tested there; a guard that only a runtime input reaches is tested in the file of its feature
 
-`tests/mutants.py` removes or weakens one guard at a time and checks that `zig build test` fails. Add a mutant for each new guard. Run `python3 tests/mutants.py` (or `python3 tests/mutants.py 12 13` for selected mutants) before you commit. Do not commit while it runs, because it edits `src/`. `python3 tests/mutants.py --check` lists the patterns that the source no longer contains. CI runs it.
+`tests/mutants.py` removes or weakens one guard at a time and checks that `zig build test` fails. Add a mutant for each new guard, and run it before you commit: `python3 tests/mutants.py 12 13` runs the mutants with these indexes, and no index runs all. It works on copies under `tmp/mutants/`. `--jobs N` runs N at a time; the head of the script says how much memory each takes, and shows a line that caps a run. The exit status is 0 only when every mutant was killed. A run writes which test killed each mutant to `tests/mutant_kills.json`, which makes the next run faster. Commit that file. `python3 tests/mutants.py --check` lists the patterns that the source no longer contains. CI runs it.
 
 When changing parser behavior or adding a new format, keep the valid corpus,
 invalid corpus, and fuzz coverage aligned.

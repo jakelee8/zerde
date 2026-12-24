@@ -26,7 +26,7 @@ Whether `zerde.value` needs a way to express the same.
 
 ## (b) `json.WriteConfig.sort_keys`
 
-**Problem.** `sort_keys` defaults to `true` with CBOR's length-first order (`src/json.zig:60-61`): shorter keys first,
+**Problem.** `sort_keys` defaults to `true` with CBOR's length-first order (`src/json.zig`): shorter keys first,
 then bytewise. That is neither insertion order nor the order of RFC 8785 (UTF-16 code units). `value.serialize` writes a
 map in its stored order. A caller who reads "sort keys" expects a lexicographic order.
 
@@ -44,10 +44,10 @@ is already in length-first order, so check that the claim holds under the new de
 **Problem.**
 
 - Six size functions in three pairs: `regionSizes` / `maxArenaSize`, `resumableRegionSizes` / `maxResumableArenaSize`,
-  `streamRegionSizes` / `maxStreamArenaSize` (`src/wire.zig:813-852`).
-- `resumable.Reading` takes a public `positions: bool` (`src/resumable.zig:197`).
-- `gather.Ref` is `cbor.GatherRef` under a second name (`src/gather.zig:20`).
-- `chunk.Reader` and `chunk.RawScan` (`src/chunk.zig:50`, `:84`) are public through `zerde.chunk` (`src/root.zig:44`),
+  `streamRegionSizes` / `maxStreamArenaSize` (`src/wire.zig`).
+- `resumable.Reading` takes a public `positions: bool` (`src/resumable.zig`).
+- `gather.Ref` is `cbor.GatherRef` under a second name (`src/gather.zig`).
+- `chunk.Reader` and `chunk.RawScan` (`src/chunk.zig`) are public through `zerde.chunk` (`src/root.zig`),
   though only the resumable read uses them.
 
 **Proposed design.** One `Sizes` per read mode, with a mode argument and a `total()`. Named types for the two `Reading`
@@ -60,7 +60,7 @@ section names only the new entry points.
 
 ## (d) `typed_resume.zig` and CBOR
 
-**Problem.** The resumable typed walk imports `cbor` directly (`src/typed_resume.zig:24`). Its module doc says the reader
+**Problem.** The resumable typed walk imports `cbor` directly (`src/typed_resume.zig`). Its module doc says the reader
 is strict CBOR, which is true. But the import would stop a resumable lenient-CBOR or JSON reader from reusing the walk.
 
 **Proposed design.** Move the CBOR parts behind the deserializer protocol, as `isStrict` and `keysAscend` are, when a
@@ -73,7 +73,7 @@ second resumable reader is built.
 ## (e) The size of a default JSON deserializer
 
 **Problem.** Every `JsonDeserializer` carries the lists that only an extras field uses (`extras`, `extra_keys`,
-`src/json.zig:384-385`), in every read.
+`src/json.zig`), in every read.
 
 **Proposed design.** One lazily created struct for the extras state, so a read without extras carries one pointer.
 
@@ -83,7 +83,7 @@ second resumable reader is built.
 
 ## (f) The cost of a `zerde.value` read
 
-**Problem.** An untyped read grows each array and object one item at a time (`parseObjectValue`, `src/value.zig:241`)
+**Problem.** An untyped read grows each array and object one item at a time (`parseObjectValue`, `src/value.zig`)
 and copies every key (`Bytes.fromTokenOwned`), even into an arena. Every read refuses a repeated key, so the untyped JSON
 read also keeps a key record. `bench/JSON.md` records its cost.
 
@@ -94,55 +94,20 @@ parse keep borrowed keys.
 
 **Acceptance.** The `value parse` rows of `bench-json` improve. The value tests pass under the testing allocator.
 
-## (i) Default-path cost
+## (g) Skipping a JSON value costs more than reading it
 
-**Problem.** Measured against the branch's base (`03beb0e`) with no new option set, three alternating runs per suite
-(the `2026-11-25 - 52757c8` sections of `bench/JSON.md`, `bench/CBOR.md`, `bench/MSGPACK.md`, `bench/BSON.md` and
-`bench/MEMORY.md`) show two formats slower on the typed default path, by more than 10% in every pair:
+**Problem.** A read of the large benchmark document into `struct {}`, which skips every value through `JsonDeserializer.skipValue`, took 149.3 to 150.7 ms,
+and the full typed read took 116.5 to 116.6 ms (Zen 5, ReleaseFast, 25 November 2026). The probe is not in the
+repository. The cause is not known, and nobody has measured it since.
 
-| Format | Row | Tip / base, three pairs |
-| --- | --- | --- |
-| CBOR | write | 1.61 to 2.11 small, 1.33 to 1.54 medium, 1.45 to 1.50 large |
-| CBOR | roundtrip | 1.36 to 1.45 small, 1.31 to 1.34 medium, 1.30 to 1.32 large |
-| CBOR | parse | 1.24 to 1.29 small, 1.19 to 1.20 medium, 1.19 to 1.23 large |
-| JSON | parse | 1.20 to 1.31 small, 1.28 to 1.37 medium, 1.25 to 1.36 large |
-| JSON | roundtrip (medium, large) | 1.15 to 1.25 medium, 1.22 to 1.34 large |
+**Proposed design.** Profile the skip, then make it no slower than a typed read of the same value.
 
-The JSON small roundtrip (1.07 to 1.19) has one pair under 10%, so it is context, not one of these rows. The comparison
-libraries (zbor, `std.json`) moved within 0.83 to 1.18 on the same runs, except for one `std.json` medium roundtrip run
-(1.37). MessagePack and BSON are as fast or faster. JSON allocates fewer bytes; every other format allocates the same.
-The repeated-key check is not the cause: the typed JSON parse was unchanged across it (`5870942` section of
-`bench/JSON.md`), and the CBOR rows do not touch it. A comptime gather parameter for the CBOR writer was measured and
-moved nothing.
+**Not chosen: a first pass that finds the strings and the structure, as simdjson does.** Nobody has built or measured one. Three measures on the same document
+say what it could remove from the parse, and none is a ceiling: 5.5% for the scan of every string on its own, some 9 of 116 ms for the width of the scan, and 20%
+for all string and key functions, which also copy and compare. An index of the whole document takes up to 4 bytes for each input byte, which would
+add a term to the region sizes of `wire`. An index of a window of the input has a fixed size, but the resumable reader must then handle positions that
+cross a window.
 
-**Proposed design.** Profile one typed CBOR write and one typed JSON parse at the base and at the tip. Attribute the
-difference to the branch's changes on that path: UTF-8 checks of every string, the deterministic and negative-zero
-checks, read limits, the destination-passing walk and the resumable context. Then remove what costs without serving a
-default read or write.
+**Open questions.** Whether a skip can leave out a check that the typed read makes. A skipped value is checked in full today.
 
-**Open questions.** Which of those changes the profile names. Whether the cost belongs to a check the default should
-make. UTF-8 is one such check: it is the reason text is refused on read and write.
-
-**Acceptance.** The typed CBOR write is within 1.10× of the base, and the CBOR and JSON parse are within 1.05× on
-`bench-cbor` and `bench-json`, over three alternating runs, with every refusal the branch added still in place.
-
-**Outcome (`e07eb8c`).** Profiling with `gprofng` and a per-commit bisection found four causes. Each is fixed:
-
-1. `357dd04`: the CBOR writer and the JSON writer checked every field name and enum name as UTF-8 on each write. The names
-   are known at compile time, so they are now checked and encoded then.
-2. `3461d9c`: the vector string scan found its first match with `std.simd.firstTrue`, a horizontal minimum that at 64
-   lanes (AVX-512) cost more than the scan. It now reads a bit mask.
-3. `21c5f15`: the CBOR reader checked strict mode and counted `max_items` on every head at run time, which kept the head
-   read out of line. Inlining it exposed a store-forwarding stall when copying the byte fields of `Header`. Both checks
-   are now decided at compile time when the config does not name them, and `Header` is packed.
-4. `4881395`: the JSON reader checked every string as UTF-8, a refusal the default keeps. The string scan now notes a
-   byte of 0x80 or above, and an ASCII run skips the check.
-
-On `bench-cbor` (the `e07eb8c` section of `bench/CBOR.md`) every zerde row is at or below the base except two pairs: one
-small parse run (1.15, after a load-9 base run) and one large roundtrip run (1.02). On `bench-json` small parse is 0.95
-to 1.00, medium 1.03 to 1.07 and large 0.99 to 1.17, with `std.json` at 0.79 to 1.08. Pinned to one core with a retained
-arena, medium and large parse are both about 1.02 of the base (`plans/json-scan.md`, F1). JSON write is 0.72 to 0.87 of
-the base.
-
-The two-stage string scan (A4 in `plans/json-scan.md`) brings the JSON parse below the base on a Zen 5 native build.
-Every refusal stays: the tests kill a mutant of each guard on the changed path.
+**Acceptance.** The skip of the large document is no slower than its typed read, and each refusal stays.

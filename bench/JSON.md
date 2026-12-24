@@ -156,7 +156,7 @@ Notes:
 
 ## 2026-11-25 - e07eb8c
 
-Changes since previous run: default-path fixes from `plans/api.md` (item i). The string scan reads its first match as a bit mask; `std.simd.firstTrue` took a horizontal minimum over 64 lanes. The scan also notes whether a run holds a byte of 0x80 or above, so an ASCII run skips the UTF-8 check. The writer emits field names and enum names as bytes built at compile time.
+Changes since previous run: default-path fixes. The string scan reads its first match as a bit mask; `std.simd.firstTrue` took a horizontal minimum over 64 lanes. The scan also notes whether a run holds a byte of 0x80 or above, so an ASCII run skips the UTF-8 check. The writer emits field names and enum names as bytes built at compile time.
 
 Base is `03beb0e`, as in the `52757c8` entry; tip is `e07eb8c`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, AVX-512, shared), Zig `0.17.1`. Command: `zig build bench-json -Doptimize=ReleaseFast` under one `flock`, alternating base and tip. The table shows a set of three pairs at load 2 to 5. An earlier set at load 2 to 12 is noisier (the `std.json` control moved 0.99 to 1.25); its parse rows follow the table.
 
@@ -230,7 +230,6 @@ The repeated-key change (`5870942`) adds a key record to an untyped read and to 
 Notes:
 
 - The typed zerde parse is 1.20 to 1.37 times the base in every pair and scenario. The roundtrip is 1.07 to 1.34 and the write 0.98 to 1.15. The `std.json` control moved 0.83 to 1.18, except one medium roundtrip run (1.37). The parse cost comes from the branch, not from the repeated-key check: the `5870942` entry measured the typed parse unchanged across that commit. These runs do not show which read change (UTF-8 checks on every string, limits, the destination-passing walk) causes it.
-- `plans/api.md` lists this under "Default-path cost".
 
 ## 2026-11-24 - 5870942
 

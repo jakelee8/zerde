@@ -72,11 +72,11 @@ fn generateCorpusTests(
         names.deinit();
     }
 
-    var dir = std.Io.Dir.cwd().openDir(io, corpus_dir, .{ .iterate = true }) catch @panic("failed to open JSON corpus directory");
+    var dir = std.Io.Dir.cwd().openDir(io, corpus_dir, .{ .iterate = true }) catch @panic("failed to open tests/corpus/" ++ format_name);
     defer dir.close(io);
 
     var iter = dir.iterate();
-    while ((iter.next(io) catch @panic("failed to read JSON corpus directory"))) |entry| {
+    while ((iter.next(io) catch @panic("failed to read tests/corpus/" ++ format_name))) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.name, extension)) continue;
         names.append(b.allocator.dupe(u8, entry.name) catch @panic("OOM")) catch @panic("OOM");
@@ -117,6 +117,46 @@ fn generateCorpusTests(
 
     return generated.add(std.fmt.comptimePrint("{s}_corpus_generated.zig", .{format_name}), out.written());
 }
+
+/// The parts of `zig build test`. Each has a step of its own, `test-NAME`.
+const Suite = struct {
+    b: *std.Build,
+    step: *std.Build.Step,
+    filters: []const []const u8,
+
+    /// The memory to count for one compile, in any mode. The build runs only as many compiles at once as fit the memory of the host, or
+    /// `--maxrss`. A compile that takes more prints an error, but does not fail.
+    const compile_rss = 1536 * 1024 * 1024;
+
+    /// The most bytes of a file of tests, so that it covers one feature and can be read. It does not bound the memory of the compile, which depends
+    /// on the types that the tests use: a file above `compile_rss` shows only as the error that Zig prints.
+    const file_max = 48 * 1024;
+
+    /// The tests of `tests/NAME.zig`. The build fails when the file is too large.
+    fn addTestFile(suite: Suite, name: []const u8, module: *std.Build.Module) void {
+        const b = suite.b;
+        const path = b.fmt("tests/{s}.zig", .{name});
+        b.dependOnFileMetadata(b.path(path));
+        const file = b.root.joinString(b.allocator, path) catch @panic("OOM");
+        const stat = std.Io.Dir.cwd().statFile(b.graph.io, file, .{}) catch @panic("a file of tests is missing");
+        if (stat.size > file_max) {
+            return suite.addPart(name, &b.addFail(b.fmt("{s} has {d} bytes, more than {d}: split it by feature", .{ path, stat.size, file_max })).step);
+        }
+        suite.addTests(name, module);
+    }
+
+    /// Zig only collects tests from the test root's own module, so every module that declares tests is a part.
+    fn addTests(suite: Suite, name: []const u8, module: *std.Build.Module) void {
+        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters, .max_rss = compile_rss });
+        suite.addPart(name, &suite.b.addRunArtifact(tests).step);
+    }
+
+    fn addPart(suite: Suite, name: []const u8, part: *std.Build.Step) void {
+        const b = suite.b;
+        b.step(b.fmt("test-{s}", .{name}), b.fmt("Run the part '{s}' of the tests", .{name})).dependOn(part);
+        suite.step.dependOn(part);
+    }
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -168,13 +208,12 @@ pub fn build(b: *std.Build) void {
     });
 
     // `zig build test` exercises the library as a package module.
-    const tests = b.addTest(.{
-        .root_module = tests_root_mod,
-    });
-
-    // Zig only collects tests from the test root's own module, so every module
-    // that declares tests gets its own test artifact.
-    var test_modules: std.ArrayList(*std.Build.Module) = .empty;
+    const suite: Suite = .{
+        .b = b,
+        .step = b.step("test", "Run zerde tests"),
+        .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{},
+    };
+    suite.addTests("root", tests_root_mod);
 
     const corpus_support_mod = b.createModule(.{
         .root_source_file = b.path("tests/corpus_support.zig"),
@@ -204,10 +243,53 @@ pub fn build(b: *std.Build) void {
                 .{ .name = support_name, .module = support_mod },
             },
         });
-        test_modules.append(b.allocator, generated_mod) catch @panic("OOM");
+        suite.addTests(format ++ "_corpus", generated_mod);
     }
 
-    inline for (.{ "invalid_tests", "fuzz_tests", "jcs_tests", "property_tests", "typed_tests", "untagged_tests", "std_premises" }) |name| {
+    // Each file is one compile. The files compile and run in parallel, and the tests of one file run in sequence, so the slow ones are in files of
+    // their own.
+    inline for (.{
+        "binary_tests",
+        "bounds_tests",
+        "cbor_canonical_tests",
+        "cbor_deterministic_tests",
+        "cbor_keys_tests",
+        "cbor_profile_chunks_tests",
+        "cbor_profile_tests",
+        "cbor_tests",
+        "chunks_tests",
+        "costs_tests",
+        "documents_tests",
+        "events_tests",
+        "fields_tests",
+        "fuzz_tests",
+        "invalid_tests",
+        "jcs_tests",
+        "keys_tests",
+        "large_struct_tests",
+        "memory_tests",
+        "ownership_tests",
+        "packed_tests",
+        "property_tests",
+        "render_tests",
+        "resumable_tests",
+        "slow_chunks",
+        "slow_text",
+        "slow_toml",
+        "slow_yaml",
+        "sorted_map_tests",
+        "std_premises",
+        "text_tests",
+        "types_tests",
+        "untagged_tests",
+        "untagged_wire_tests",
+        "values_tests",
+        "wire_encode_tests",
+        "wire_layout_tests",
+        "wire_sizes_tests",
+        "wire_tests",
+        "wire_validator_tests",
+    }) |name| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
             .target = target,
@@ -216,16 +298,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zerde", .module = tests_root_mod },
             },
         });
-        test_modules.append(b.allocator, test_mod) catch @panic("OOM");
-    }
-
-    const run_tests = b.addRunArtifact(tests);
-
-    const test_step = b.step("test", "Run zerde tests");
-    test_step.dependOn(&run_tests.step);
-    for (test_modules.items) |test_mod| {
-        const module_tests = b.addTest(.{ .root_module = test_mod });
-        test_step.dependOn(&b.addRunArtifact(module_tests).step);
+        suite.addTestFile(name, test_mod);
     }
 
     // A source that must not compile, and the end of the error line that names the rule (the compiler's check is that a line ends
@@ -322,7 +395,10 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/wire_empty_item.zig", "a wire list item of size 0 has no wire layout: wire_empty_item.Empty" },
         .{ "tests/compile_fail/wire_stream_default.zig", "a default text has no place in the stream (`StreamResumable`): wire_stream_default.Named" },
     }) |case| {
+        const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});
         const compile_fail = b.addTest(.{
+            .name = name,
+            .max_rss = Suite.compile_rss,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(case[0]),
                 .target = target,
@@ -331,44 +407,25 @@ pub fn build(b: *std.Build) void {
             }),
         });
         compile_fail.expect_errors = .{ .contains = case[1] };
-        test_step.dependOn(&compile_fail.step);
+        suite.addPart(name, &compile_fail.step);
     }
 
-    // The arena bound is computed at comptime in the target's own `usize`, so it is compiled for wasm32 too.
-    const wasm_bound = b.addObject(.{
-        .name = "wasm-bound",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/wasm_bound.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-        }),
-    });
-    test_step.dependOn(&wasm_bound.step);
-
-    // `json.verifyCanonical` allocates nothing, so a freestanding host with no heap can call it.
-    const wasm_verify = b.addObject(.{
-        .name = "wasm-verify",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/wasm_verify.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-        }),
-    });
-    test_step.dependOn(&wasm_verify.step);
-
-    // A dynamic `Value` in every format, and a typed BSON write, on a host without threads.
-    const wasm_value = b.addObject(.{
-        .name = "wasm-value",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/wasm_value.zig"),
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-            .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-        }),
-    });
-    test_step.dependOn(&wasm_value.step);
+    // Sources that are only compiled for wasm32. `wasm_bound`: the arena bound is computed at comptime in the target's own `usize`.
+    // `wasm_verify`: `json.verifyCanonical` allocates nothing, so a freestanding host with no heap can call it. `wasm_value`: a dynamic
+    // `Value` in every format, and a typed BSON write, on a host without threads.
+    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    inline for (.{ "wasm_bound", "wasm_verify", "wasm_value" }) |name| {
+        const object = b.addObject(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/" ++ name ++ ".zig"),
+                .target = wasm_target,
+                .optimize = .ReleaseSmall,
+                .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
+            }),
+        });
+        suite.addPart(name, &object.step);
+    }
 
     const examples_step = b.step("examples", "Compile native and WASM examples");
     inline for (.{
@@ -419,10 +476,11 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zbor", .module = zbor_dep.?.module("zbor") },
                 .{ .name = "zbench", .module = zbench_dep.?.module("zbench") },
                 .{ .name = "zig_yaml", .module = zig_yaml_mod },
-                // Real text for the string benchmarks: source with many quotes, newlines and backslashes, and prose.
-                .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("tests/typed_tests.zig") }) },
-                .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("src/cbor.zig") }) },
-                .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("docs/formats.md") }) },
+                // Real text for the string benchmarks: source with many quotes, newlines and backslashes, and prose. They are copies of files of this
+                // repository (`309d39d`) that do not change with them, so rows compare.
+                .{ .name = "corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/code.txt") }) },
+                .{ .name = "corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/more_code.txt") }) },
+                .{ .name = "corpus_prose", .module = b.createModule(.{ .root_source_file = b.path("bench/corpus/prose.md") }) },
                 // The wire benchmark's corpus is files that do not change with the code it measures, so rows compare.
                 .{ .name = "wire_corpus_code", .module = b.createModule(.{ .root_source_file = b.path("bench/common.zig") }) },
                 .{ .name = "wire_corpus_more_code", .module = b.createModule(.{ .root_source_file = b.path("vendor/zig-bson/src/root.zig") }) },

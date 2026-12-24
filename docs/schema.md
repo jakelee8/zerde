@@ -118,7 +118,12 @@ A number goes to a variant by its token, never by its value: in JSON a fraction 
 
 A value that no variant takes is `error.UnexpectedType`, and with diagnostics `expected` is the kinds the union takes (plus `integer` when it has a float variant) and `found` is the kind of the value, also when the dispatched payload refuses it (an integer variant given `2.5`). A tagged union reports the kinds of its payload instead. The path has no segment for the variant. A CBOR tag is not a kind: `error.UnexpectedTag`, and tag 55799 is read through as for any typed value. The payload is read by the rules of its type, so strict CBOR, repeated keys, `SortedMap` order, bounds and limits hold inside it.
 
-An untagged union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it. `plans/untagged-unions.md` has the design and its reasons.
+An untagged union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it.
+
+Two choices differ from what a reader may expect:
+
+- The token decides, and not the value, because a value would not survive a round trip. A float variant that holds `3.0` would read back as the integer variant if a whole number counted as an integer.
+- The variants are not tried in order, as serde does, because the resumable read cannot go back over chunks that it has taken. So two variants that take one kind are a compile error, and a variant that refuses its value is an error and not a try of the next one.
 
 ## Packed structs
 
@@ -179,7 +184,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
 - `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(T, cfg)` gives the kinds each variant takes. `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
 
-A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/typed_tests.zig` builds a small declaration generator from it.
+A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/fields_tests.zig` builds a small declaration generator from it.
 
 ## Wire types with hooks
 
