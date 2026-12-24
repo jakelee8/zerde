@@ -484,10 +484,10 @@ fn isPlainScalarString(value: []const u8) bool {
     // for a bool.
     if (read_impl.classifyScalar(value) != .string) return false;
 
-    // Zig's float words, `inf`, `infinity` and `nan`, start with one of two letters, and its numbers with none.
+    // Zig's numbers start with a digit, a sign or a point, and its float words, `inf`, `infinity` and `nan`, with one of two letters.
     switch (value[0]) {
-        'a'...'h', 'j'...'m', 'o'...'z', 'A'...'H', 'J'...'M', 'O'...'Z' => {},
-        else => if (float_text.parse(f64, value)) |_| return false else |_| {},
+        '0'...'9', '+', '-', '.', 'i', 'I', 'n', 'N' => if (float_text.parse(f64, value)) |_| return false else |_| {},
+        else => {},
     }
 
     // An indicator, a space, or `...`, which ends a document.

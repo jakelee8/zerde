@@ -66,9 +66,18 @@ pub fn parse(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
 /// `text` as a `T`: an optional sign, then digits with at most one point, a `_` only between two digits, and an optional exponent. Or a word
 /// that `std.fmt.parseFloat` takes. A value too large for `T` is infinite and one too small is zero.
 pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
-    const F = Fixed(T);
-    if ((F == f32 or F == f64) and std.mem.indexOfScalar(u8, text, '_') == null) return @floatCast(try std.fmt.parseFloat(F, text));
+    return if (std.mem.indexOfScalar(u8, text, '_') == null) parsePlain(T, text) else nearest(T, text);
+}
 
+/// `parseDecimal` for a text whose grammar has no `_`, which std then reads right as an `f32` or an `f64`.
+pub fn parsePlain(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
+    const F = Fixed(T);
+    return if (F == f32 or F == f64) @floatCast(try std.fmt.parseFloat(F, text)) else nearest(T, text);
+}
+
+/// `parseDecimal` without std, but for a word.
+fn nearest(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
+    const F = Fixed(T);
     const negative, const unsigned = splitSign(text);
     // A word, or a text that `parseFloat` refuses too.
     const decimal = Decimal.of(unsigned) orelse return @floatCast(try std.fmt.parseFloat(F, text));

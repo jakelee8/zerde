@@ -595,8 +595,15 @@ pub fn classifyScalar(text: []const u8) Scalar {
     const hex = hasHexPrefix(text);
     if (!hex) {
         if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
-        if (looksLikeFloat(text)) {
-            const value = float_text.parseDecimal(f64, text) catch return .string;
+        var fraction = false;
+        var separator = false;
+        for (text) |char| switch (char) {
+            '.', 'e', 'E' => fraction = true,
+            '_' => separator = true,
+            else => {},
+        };
+        if (fraction) {
+            const value = (if (separator) float_text.parseDecimal(f64, text) else float_text.parsePlain(f64, text)) catch return .string;
             return .{ .float = .{ .value = value, .text = text } };
         }
     }
@@ -667,10 +674,4 @@ fn parseBoolWord(text: []const u8) ?bool {
 fn isOneOf(text: []const u8, words: []const []const u8) bool {
     for (words) |word| if (std.mem.eql(u8, text, word)) return true;
     return false;
-}
-
-fn looksLikeFloat(text: []const u8) bool {
-    return std.mem.indexOfScalar(u8, text, '.') != null or
-        std.mem.indexOfScalar(u8, text, 'e') != null or
-        std.mem.indexOfScalar(u8, text, 'E') != null;
 }
