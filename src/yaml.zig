@@ -5,6 +5,7 @@
 //! deserializer protocol used by the other backends.
 
 const std = @import("std");
+const Format = @This();
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
@@ -96,21 +97,27 @@ pub fn YamlSerializer(comptime Config: type) type {
 
         pub fn emitString(self: *Self, value: []const u8) !void {
             try self.prepareValuePrefix();
-            try self.writeScalarString(value);
+            try writeScalarString(self.writer, value);
         }
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
             try self.prepareValuePrefix();
-            try self.writeScalarString(@tagName(value));
+            try writeScalarString(self.writer, @tagName(value));
         }
 
         pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
-            _ = cfg;
             // An empty sequence has no items to put on separate lines, so it is always written inline.
             if (!isInlineSequenceType(Sequence) and !isEmptySequence(Sequence, value)) return false;
 
             try self.prepareValuePrefix();
-            try self.writeInlineValue(Sequence, value);
+            var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
+            if (comptime isInlineSequenceType(Sequence)) {
+                try typed.serializeWithin(&inner, value, cfg, Format, .{});
+            } else {
+                const Child = std.meta.Elem(Sequence);
+                try inner.beginArray(Child, 0);
+                try inner.endArray(Child, 0);
+            }
             return true;
         }
 
@@ -232,73 +239,6 @@ pub fn YamlSerializer(comptime Config: type) type {
             try self.writeIndent(effectiveIndentWidth(self.cfg) - 1);
         }
 
-        fn writeInlineValue(self: *Self, comptime T: type, value: T) !void {
-            switch (@typeInfo(T)) {
-                .bool => try self.writer.writeAll(if (value) "true" else "false"),
-                .int, .comptime_int => try writeInteger(self.writer, value),
-                .float, .comptime_float => try writeFloat(self.writer, value),
-                .optional => {
-                    if (value) |child| {
-                        try self.writeInlineValue(@TypeOf(child), child);
-                    } else {
-                        try self.writer.writeAll("null");
-                    }
-                },
-                .@"enum" => if (typed.isUnnamed(T, value)) try writeInteger(self.writer, @backingInt(value)) else try self.writeScalarString(@tagName(value)),
-                .@"struct" => if (comptime meta.isPacked(T)) try writeInteger(self.writer, meta.packedToInt(T, value)) else return error.UnsupportedYamlInlineType,
-                .array => |info| {
-                    if (info.child == u8) {
-                        try self.writeScalarString(value[0..]);
-                    } else {
-                        try self.writeInlineSequence(T, value);
-                    }
-                },
-                .pointer => |info| switch (info.size) {
-                    .slice => {
-                        if (info.child == u8) {
-                            try self.writeScalarString(value);
-                        } else {
-                            try self.writeInlineSequence(T, value);
-                        }
-                    },
-                    .one => try self.writeInlineValue(info.child, value.*),
-                    else => return error.UnsupportedYamlInlineType,
-                },
-                else => return error.UnsupportedYamlInlineType,
-            }
-        }
-
-        fn writeInlineSequence(self: *Self, comptime T: type, value: T) !void {
-            try self.enter();
-            defer self.depth -= 1;
-            if (value.len == 0) return self.writer.writeAll("[]");
-            try self.writer.writeAll("[ ");
-            switch (@typeInfo(T)) {
-                .array => {
-                    for (value, 0..) |item, index| {
-                        if (index != 0) try self.writer.writeAll(", ");
-                        try self.writeInlineValue(@TypeOf(item), item);
-                    }
-                },
-                .pointer => {
-                    for (value, 0..) |item, index| {
-                        if (index != 0) try self.writer.writeAll(", ");
-                        try self.writeInlineValue(@TypeOf(item), item);
-                    }
-                },
-                else => return error.UnsupportedYamlInlineType,
-            }
-            try self.writer.writeAll(" ]");
-        }
-
-        fn writeScalarString(self: *Self, value: []const u8) !void {
-            if (isPlainScalarString(value)) {
-                try self.writer.writeAll(value);
-            } else {
-                try writeQuotedString(self.writer, value);
-            }
-        }
-
         fn writeIndent(self: *Self, indent: usize) !void {
             var remaining = indent;
             while (remaining != 0) {
@@ -308,14 +248,8 @@ pub fn YamlSerializer(comptime Config: type) type {
             }
         }
 
-        /// Refuses a container that the reader would refuse (`document.max_nesting`). The stacks are that large.
-        fn enter(self: *Self) !void {
-            if (self.depth == document.max_nesting) return error.YamlNestingTooDeep;
-            self.depth += 1;
-        }
-
         fn pushObject(self: *Self, frame: ObjectFrame) !void {
-            try self.enter();
+            self.depth = try deeper(self.depth);
             self.object_stack[self.object_len] = frame;
             self.object_len += 1;
         }
@@ -331,7 +265,7 @@ pub fn YamlSerializer(comptime Config: type) type {
         }
 
         fn pushArray(self: *Self, frame: ArrayFrame) !void {
-            try self.enter();
+            self.depth = try deeper(self.depth);
             self.array_stack[self.array_len] = frame;
             self.array_len += 1;
         }
@@ -346,6 +280,70 @@ pub fn YamlSerializer(comptime Config: type) type {
             return &self.array_stack[self.array_len - 1];
         }
     };
+}
+
+/// Writes a sequence of scalars, or of such sequences, on one line: `[ a, b ]`.
+const InlineSerializer = struct {
+    writer: *std.Io.Writer,
+    depth: usize,
+
+    const Self = @This();
+
+    pub fn emitNull(self: *Self) !void {
+        try self.writer.writeAll("null");
+    }
+
+    pub fn emitBool(self: *Self, value: bool) !void {
+        try self.writer.writeAll(if (value) "true" else "false");
+    }
+
+    pub fn emitInteger(self: *Self, value: anytype) !void {
+        try writeInteger(self.writer, value);
+    }
+
+    pub fn emitFloat(self: *Self, value: anytype) !void {
+        try writeFloat(self.writer, value);
+    }
+
+    pub fn emitString(self: *Self, value: []const u8) !void {
+        try writeScalarString(self.writer, value);
+    }
+
+    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
+        _ = Child;
+        self.depth = try deeper(self.depth);
+        try self.writer.writeAll(if (len == 0) "[" else "[ ");
+    }
+
+    pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = Child;
+        if (index != 0) try self.writer.writeAll(", ");
+    }
+
+    pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = self;
+        _ = Child;
+        _ = index;
+    }
+
+    pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
+        _ = Child;
+        self.depth -= 1;
+        try self.writer.writeAll(if (len == 0) "]" else " ]");
+    }
+};
+
+/// The depth inside one more container. The reader refuses one that is deeper, and the stacks of `YamlSerializer` are that large.
+fn deeper(depth: usize) error{YamlNestingTooDeep}!usize {
+    return if (depth == document.max_nesting) error.YamlNestingTooDeep else depth + 1;
+}
+
+fn writeScalarString(writer: *std.Io.Writer, value: []const u8) !void {
+    if (isPlainScalarString(value)) {
+        try writer.writeAll(value);
+    } else {
+        try writeQuotedString(writer, value);
+    }
 }
 
 const spaces = "                                ";

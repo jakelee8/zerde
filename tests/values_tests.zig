@@ -445,6 +445,46 @@ fn expectTomlText(json: []const u8, text: []const u8) !void {
     try expectDocument(zerde.toml, text, json);
 }
 
+test "an enum in a list has the form that the type or the call asks for, in every format" {
+    const Color = enum { red, blue };
+    const Level = enum(u8) {
+        low = 1,
+        high = 7,
+        pub const serde = .{ .enum_repr = .integer };
+    };
+    const T = struct { one: Color, list: []const Color, lists: []const []const Color, levels: [2]Level, some: []const ?Level };
+    const value: T = .{ .one = .blue, .list = &.{ .red, .blue }, .lists = &.{ &.{.blue}, &.{} }, .levels = .{ .low, .high }, .some = &.{.high} };
+    inline for (.{ .{ .enum_repr = .integer }, .{} }) |cfg| {
+        inline for (.{ zerde.json, zerde.toml, zerde.yaml, zerde.zon, zerde.cbor, zerde.bson, zerde.msgpack, zerde.bin }) |Format| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try zerde.serializeWith(Format, &out.writer, value, cfg, .{});
+            const back = zerde.parseSliceWith(Format, T, allocator, out.written(), cfg, .{}) catch |err| {
+                std.debug.print("{s}: {s} for {f}\n", .{ @typeName(Format), @errorName(err), std.zig.fmtString(out.written()) });
+                return err;
+            };
+            defer zerde.free(allocator, back);
+            try std.testing.expectEqualDeep(value, back);
+        }
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.yaml, &out.writer, value, .{ .enum_repr = .integer }, .{});
+    try zerde.serialize(zerde.toml, &out.writer, value);
+    try std.testing.expectEqualStrings(
+        \\one: 1
+        \\list: [ 0, 1 ]
+        \\lists: [ [ 1 ], [] ]
+        \\levels: [ 1, 7 ]
+        \\some: [ 7 ]one = "blue"
+        \\list = ["red", "blue"]
+        \\lists = [["blue"], []]
+        \\levels = [1, 7]
+        \\some = [7]
+        \\
+    , out.written());
+}
+
 test "a TOML write of a dynamic value uses an inline table where a table has no other form" {
     try expectTomlText("{\"b\":[1,{\"c\":2,\"d\":\"x\"}]}", "b = [1, { c = 2, d = \"x\" }]\n");
     try expectTomlText("{\"b\":[{\"c\":2},1]}", "b = [{ c = 2 }, 1]\n");

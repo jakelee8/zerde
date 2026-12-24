@@ -28,224 +28,214 @@ pub const parseSliceAliased = read_impl.parseSliceAliased;
 pub const parseSliceAliasedWith = read_impl.parseSliceAliasedWith;
 
 /// Streaming TOML writer used by the typed layer.
-pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) TomlSerializer(@TypeOf(cfg)) {
+pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) TomlSerializer {
     comptime meta.checkOptions(WriteConfig, cfg, &.{});
-    return TomlSerializer(@TypeOf(cfg)).init(writer, cfg);
+    return .{ .writer = writer };
 }
 
-pub fn TomlSerializer(comptime Config: type) type {
-    return struct {
-        writer: *std.Io.Writer,
-        cfg: Config,
-        /// The tables and arrays open, at most what the reader takes.
-        depth: usize = 0,
-        table_path: [document.max_nesting][]const u8 = undefined,
-        table_path_len: usize = 0,
-        array_table_field_stack: [document.max_nesting][]const u8 = undefined,
-        array_table_field_len: usize = 0,
-        current_field: ?[]const u8 = null,
-        wrote_anything: bool = false,
+pub const TomlSerializer = struct {
+    writer: *std.Io.Writer,
+    /// The tables and arrays open, at most what the reader takes.
+    depth: usize = 0,
+    table_path: [document.max_nesting][]const u8 = undefined,
+    table_path_len: usize = 0,
+    array_table_field_stack: [document.max_nesting][]const u8 = undefined,
+    array_table_field_len: usize = 0,
+    current_field: ?[]const u8 = null,
+    wrote_anything: bool = false,
 
-        const Self = @This();
+    const Self = @This();
 
-        fn init(writer: *std.Io.Writer, cfg: Config) Self {
-            return .{
-                .writer = writer,
-                .cfg = cfg,
-            };
-        }
+    pub fn emitNull(self: *Self) !void {
+        _ = self;
+        return error.TomlNullUnsupported;
+    }
 
-        pub fn emitNull(self: *Self) !void {
-            _ = self;
-            return error.TomlNullUnsupported;
-        }
+    pub fn emitBool(self: *Self, value: bool) !void {
+        try self.ensureValueContext();
+        try writeBool(self.writer, value);
+    }
 
-        pub fn emitBool(self: *Self, value: bool) !void {
-            try self.ensureValueContext();
-            try writeBool(self.writer, value);
-        }
+    pub fn emitInteger(self: *Self, value: anytype) !void {
+        try self.ensureValueContext();
+        try writeInteger(self.writer, value);
+    }
 
-        pub fn emitInteger(self: *Self, value: anytype) !void {
-            try self.ensureValueContext();
-            try writeInteger(self.writer, value);
-        }
+    pub fn emitFloat(self: *Self, value: anytype) !void {
+        try self.ensureValueContext();
+        try writeFloat(self.writer, value);
+    }
 
-        pub fn emitFloat(self: *Self, value: anytype) !void {
-            try self.ensureValueContext();
-            try writeFloat(self.writer, value);
-        }
+    pub fn emitString(self: *Self, value: []const u8) !void {
+        try self.ensureValueContext();
+        try writeBasicString(self.writer, value);
+    }
 
-        pub fn emitString(self: *Self, value: []const u8) !void {
-            try self.ensureValueContext();
-            try writeBasicString(self.writer, value);
-        }
+    pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
+        try self.ensureValueContext();
+        try writeBasicString(self.writer, @tagName(value));
+    }
 
-        pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
-            try self.ensureValueContext();
-            try writeBasicString(self.writer, @tagName(value));
-        }
+    /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables.
+    pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        if (comptime std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)) return false;
 
-        /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables.
-        pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
-            if (comptime std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)) return false;
+        try self.ensureValueContext();
+        var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
+        try typed.serializeWithin(&inner, value, cfg, Format, .{});
+        return true;
+    }
 
-            try self.ensureValueContext();
-            var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
-            try typed.serializeWithin(&inner, value, cfg, Format, .{});
+    pub fn beginStruct(self: *Self, comptime T: type) !void {
+        _ = T;
+        self.depth = try deeper(self.depth);
+    }
+
+    pub fn structPassCount(comptime T: type) usize {
+        _ = T;
+        return 2;
+    }
+
+    // Pass 0 writes plain key/value fields, pass 1 writes nested tables.
+    pub fn includeStructField(comptime Parent: type, comptime FieldType: type, comptime pass: usize) bool {
+        _ = Parent;
+        return switch (pass) {
+            0 => !isStructType(FieldType) and !isArrayOfStructs(FieldType),
+            1 => isStructType(FieldType) or isArrayOfStructs(FieldType),
+            else => false,
+        };
+    }
+
+    pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
+        _ = Parent;
+        self.current_field = name;
+
+        if (isStructType(FieldType)) {
+            // Nested structs become TOML tables.
+            try self.writeTableHeader(name, false);
+            self.pushTable(name);
             return true;
         }
 
-        pub fn beginStruct(self: *Self, comptime T: type) !void {
-            _ = T;
-            self.depth = try deeper(self.depth);
-        }
-
-        pub fn structPassCount(comptime T: type) usize {
-            _ = T;
-            return 2;
-        }
-
-        // Pass 0 writes plain key/value fields, pass 1 writes nested tables.
-        pub fn includeStructField(comptime Parent: type, comptime FieldType: type, comptime pass: usize) bool {
-            _ = Parent;
-            return switch (pass) {
-                0 => !isStructType(FieldType) and !isArrayOfStructs(FieldType),
-                1 => isStructType(FieldType) or isArrayOfStructs(FieldType),
-                else => false,
-            };
-        }
-
-        pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
-            self.current_field = name;
-
-            if (isStructType(FieldType)) {
-                // Nested structs become TOML tables.
-                try self.writeTableHeader(name, false);
-                self.pushTable(name);
-                return true;
-            }
-
-            if (isArrayOfStructs(FieldType)) {
-                // Arrays of structs are emitted one element at a time as array-of-table entries.
-                self.pushArrayTableField(name);
-                return true;
-            }
-
-            try writeKey(self.writer, name);
-            try self.writer.writeAll(" = ");
+        if (isArrayOfStructs(FieldType)) {
+            // Arrays of structs are emitted one element at a time as array-of-table entries.
+            self.pushArrayTableField(name);
             return true;
         }
 
-        pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {
-            _ = Parent;
-            _ = name;
+        try writeKey(self.writer, name);
+        try self.writer.writeAll(" = ");
+        return true;
+    }
 
-            if (isStructType(FieldType)) {
-                self.popTable();
-                self.current_field = null;
-                self.wrote_anything = true;
-                return;
-            }
+    pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {
+        _ = Parent;
+        _ = name;
 
-            if (isArrayOfStructs(FieldType)) {
-                self.popArrayTableField();
-                self.current_field = null;
-                self.wrote_anything = true;
-                return;
-            }
-
-            try self.writer.writeByte('\n');
+        if (isStructType(FieldType)) {
+            self.popTable();
             self.current_field = null;
             self.wrote_anything = true;
+            return;
         }
 
-        pub fn endStruct(self: *Self, comptime T: type) !void {
-            _ = T;
-            self.depth -= 1;
-        }
-
-        /// The list is of structs: `serializeSequence` writes every other one.
-        pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
-            if (comptime !isStructType(Child)) unreachable;
-            self.depth = try deeper(self.depth);
-            if (len == 0) return error.EmptyTomlArrayOfTables;
-        }
-
-        pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
-            _ = Child;
-            _ = index;
-            const field_name = if (self.array_table_field_len != 0)
-                self.array_table_field_stack[self.array_table_field_len - 1]
-            else
-                self.current_field orelse return error.InvalidTomlState;
-            try self.writeTableHeader(field_name, true);
-            self.pushTable(field_name);
-        }
-
-        pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
-            _ = Child;
-            _ = index;
-            self.popTable();
+        if (isArrayOfStructs(FieldType)) {
+            self.popArrayTableField();
+            self.current_field = null;
             self.wrote_anything = true;
+            return;
         }
 
-        pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
-            _ = Child;
-            _ = len;
-            self.depth -= 1;
+        try self.writer.writeByte('\n');
+        self.current_field = null;
+        self.wrote_anything = true;
+    }
+
+    pub fn endStruct(self: *Self, comptime T: type) !void {
+        _ = T;
+        self.depth -= 1;
+    }
+
+    /// The list is of structs: `serializeSequence` writes every other one.
+    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
+        if (comptime !isStructType(Child)) unreachable;
+        self.depth = try deeper(self.depth);
+        if (len == 0) return error.EmptyTomlArrayOfTables;
+    }
+
+    pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = Child;
+        _ = index;
+        const field_name = if (self.array_table_field_len != 0)
+            self.array_table_field_stack[self.array_table_field_len - 1]
+        else
+            self.current_field orelse return error.InvalidTomlState;
+        try self.writeTableHeader(field_name, true);
+        self.pushTable(field_name);
+    }
+
+    pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = Child;
+        _ = index;
+        self.popTable();
+        self.wrote_anything = true;
+    }
+
+    pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
+        _ = Child;
+        _ = len;
+        self.depth -= 1;
+    }
+
+    fn ensureValueContext(self: *Self) !void {
+        if (self.current_field == null) return error.TomlInvalidTopLevelType;
+    }
+
+    fn writeTableHeader(self: *Self, field_name: []const u8, array_of_tables: bool) !void {
+        if (self.wrote_anything) try self.writer.writeByte('\n');
+
+        if (array_of_tables) {
+            try self.writer.writeAll("[[");
+        } else {
+            try self.writer.writeByte('[');
         }
 
-        fn ensureValueContext(self: *Self) !void {
-            if (self.current_field == null) return error.TomlInvalidTopLevelType;
+        try self.writeQualifiedKey(field_name);
+
+        if (array_of_tables) {
+            try self.writer.writeAll("]]\n");
+        } else {
+            try self.writer.writeAll("]\n");
         }
+    }
 
-        fn writeTableHeader(self: *Self, field_name: []const u8, array_of_tables: bool) !void {
-            if (self.wrote_anything) try self.writer.writeByte('\n');
-
-            if (array_of_tables) {
-                try self.writer.writeAll("[[");
-            } else {
-                try self.writer.writeByte('[');
-            }
-
-            try self.writeQualifiedKey(field_name);
-
-            if (array_of_tables) {
-                try self.writer.writeAll("]]\n");
-            } else {
-                try self.writer.writeAll("]\n");
-            }
+    fn writeQualifiedKey(self: *Self, field_name: []const u8) !void {
+        for (0..self.table_path_len) |index| {
+            if (index != 0) try self.writer.writeByte('.');
+            try writeKey(self.writer, self.table_path[index]);
         }
+        if (self.table_path_len != 0) try self.writer.writeByte('.');
+        try writeKey(self.writer, field_name);
+    }
 
-        fn writeQualifiedKey(self: *Self, field_name: []const u8) !void {
-            for (0..self.table_path_len) |index| {
-                if (index != 0) try self.writer.writeByte('.');
-                try writeKey(self.writer, self.table_path[index]);
-            }
-            if (self.table_path_len != 0) try self.writer.writeByte('.');
-            try writeKey(self.writer, field_name);
-        }
+    fn pushTable(self: *Self, field_name: []const u8) void {
+        self.table_path[self.table_path_len] = field_name;
+        self.table_path_len += 1;
+    }
 
-        fn pushTable(self: *Self, field_name: []const u8) void {
-            self.table_path[self.table_path_len] = field_name;
-            self.table_path_len += 1;
-        }
+    fn popTable(self: *Self) void {
+        self.table_path_len -= 1;
+    }
 
-        fn popTable(self: *Self) void {
-            self.table_path_len -= 1;
-        }
+    fn pushArrayTableField(self: *Self, field_name: []const u8) void {
+        self.array_table_field_stack[self.array_table_field_len] = field_name;
+        self.array_table_field_len += 1;
+    }
 
-        fn pushArrayTableField(self: *Self, field_name: []const u8) void {
-            self.array_table_field_stack[self.array_table_field_len] = field_name;
-            self.array_table_field_len += 1;
-        }
-
-        fn popArrayTableField(self: *Self) void {
-            self.array_table_field_len -= 1;
-        }
-    };
-}
+    fn popArrayTableField(self: *Self) void {
+        self.array_table_field_len -= 1;
+    }
+};
 
 /// Writes a value on one line: a list as `[a, b]` and a struct as an inline table, `{ x = 1, y = 2 }`.
 const InlineSerializer = struct {

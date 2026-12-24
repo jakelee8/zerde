@@ -520,7 +520,7 @@ test "TOML and YAML refuse text that is not UTF-8, read and written" {
 }
 
 /// A recursive value of `n` nested lists, each a mapping and a sequence, and at the bottom a list of numbers.
-const Chain = struct { v: u8 = 1, l: ?[]const Chain = null, e: ?[]const u16 = null, deeper: ?[]const []const u16 = null };
+const Chain = struct { v: u8 = 1, l: ?[]const Chain = null, e: ?[]const u16 = null, deeper: ?[]const []const u16 = null, grid: ?[]const []const Chain = null };
 
 fn chain(arena: std.mem.Allocator, lists: usize, bottom: Chain) !Chain {
     var value = bottom;
@@ -536,6 +536,7 @@ test "the TOML and YAML writers take as many open containers as their readers" {
     const fits = try chain(arena, 63, .{ .e = &.{1} });
     const too_deep = [_]Chain{
         try chain(arena, 63, .{ .deeper = &.{&.{1}} }),
+        try chain(arena, 63, .{ .grid = &.{&.{}} }),
         try chain(arena, 64, .{}),
         try chain(arena, 200, .{}),
     };
