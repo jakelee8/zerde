@@ -123,14 +123,30 @@ const Suite = struct {
     b: *std.Build,
     step: *std.Build.Step,
     filters: []const []const u8,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    /// Debug info takes half the memory of an optimized compile and two thirds of the time of a small one. Without it a failure has no stack trace.
+    strip: bool,
 
-    /// The memory to count for one compile, in any mode. The build runs only as many compiles at once as fit the memory of the host, or
-    /// `--maxrss`. A compile that takes more prints an error, but does not fail.
-    const compile_rss = 1536 * 1024 * 1024;
+    /// The memory to count for one compile. The build runs only as many compiles at once as fit the memory of the host, or `--maxrss`. A compile
+    /// that takes more prints an error, but does not fail.
+    compile_rss: usize,
 
     /// The most bytes of a file of tests, so that it covers one feature and can be read. It does not bound the memory of the compile, which depends
-    /// on the types that the tests use: a file above `compile_rss` shows only as the error that Zig prints.
+    /// on the types that the tests use.
     const file_max = 48 * 1024;
+
+    fn createModule(suite: Suite, source: std.Build.LazyPath, imports: []const std.Build.Module.Import) *std.Build.Module {
+        return suite.b.createModule(.{
+            .root_source_file = source,
+            .target = suite.target,
+            .optimize = suite.optimize,
+            .strip = suite.strip,
+            // An optimized build has no trace of a returned error by default, which is what a failed expectation is.
+            .error_tracing = if (suite.strip) null else true,
+            .imports = imports,
+        });
+    }
 
     /// The tests of `tests/NAME.zig`. The build fails when the file is too large.
     fn addTestFile(suite: Suite, name: []const u8, module: *std.Build.Module) void {
@@ -147,7 +163,7 @@ const Suite = struct {
 
     /// Zig only collects tests from the test root's own module, so every module that declares tests is a part.
     fn addTests(suite: Suite, name: []const u8, module: *std.Build.Module) void {
-        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters, .max_rss = compile_rss });
+        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters, .max_rss = suite.compile_rss });
         suite.addPart(name, &suite.b.addRunArtifact(tests).step);
     }
 
@@ -200,48 +216,35 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // Tests and benchmarks import the package module.
-    const tests_root_mod = b.createModule(.{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-
     // `zig build test` exercises the library as a package module.
+    const debug_host = optimize == .debug and target.query.isNative();
+    const strip = b.option(bool, "strip", "Build the tests without debug info (default: unless the build is Debug for this host)") orelse !debug_host;
+    const compile_mib: usize = if (debug_host) 320 else if (strip) 760 else 1472;
     const suite: Suite = .{
         .b = b,
         .step = b.step("test", "Run zerde tests"),
-        .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{},
-    };
-    suite.addTests("root", tests_root_mod);
-
-    const corpus_support_mod = b.createModule(.{
-        .root_source_file = b.path("tests/corpus_support.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zerde", .module = tests_root_mod },
-        },
+        .strip = strip,
+        .compile_rss = compile_mib * 1024 * 1024,
+        .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{},
+    };
+    // The tests import the package module.
+    const tests_root_mod = suite.createModule(b.path("src/root.zig"), &.{});
+    suite.addTests("root", tests_root_mod);
+
+    const corpus_support_mod = suite.createModule(b.path("tests/corpus_support.zig"), &.{
+        .{ .name = "zerde", .module = tests_root_mod },
     });
 
     inline for (.{ "bin", "json", "toml", "yaml", "cbor", "msgpack", "bson", "zon" }) |format| {
         const support_name = format ++ "_corpus_support";
-        const support_mod = b.createModule(.{
-            .root_source_file = b.path("tests/" ++ support_name ++ ".zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "corpus_support", .module = corpus_support_mod },
-                .{ .name = "zerde", .module = tests_root_mod },
-            },
+        const support_mod = suite.createModule(b.path("tests/" ++ support_name ++ ".zig"), &.{
+            .{ .name = "corpus_support", .module = corpus_support_mod },
+            .{ .name = "zerde", .module = tests_root_mod },
         });
-        const generated_mod = b.createModule(.{
-            .root_source_file = generateCorpusTests(b, format, "." ++ format, support_name),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = support_name, .module = support_mod },
-            },
+        const generated_mod = suite.createModule(generateCorpusTests(b, format, "." ++ format, support_name), &.{
+            .{ .name = support_name, .module = support_mod },
         });
         suite.addTests(format ++ "_corpus", generated_mod);
     }
@@ -291,13 +294,8 @@ pub fn build(b: *std.Build) void {
         "wire_tests",
         "wire_validator_tests",
     }) |name| {
-        const test_mod = b.createModule(.{
-            .root_source_file = b.path("tests/" ++ name ++ ".zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zerde", .module = tests_root_mod },
-            },
+        const test_mod = suite.createModule(b.path("tests/" ++ name ++ ".zig"), &.{
+            .{ .name = "zerde", .module = tests_root_mod },
         });
         suite.addTestFile(name, test_mod);
     }
@@ -398,13 +396,8 @@ pub fn build(b: *std.Build) void {
         const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});
         const compile_fail = b.addTest(.{
             .name = name,
-            .max_rss = Suite.compile_rss,
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(case[0]),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{.{ .name = "zerde", .module = tests_root_mod }},
-            }),
+            .max_rss = suite.compile_rss,
+            .root_module = suite.createModule(b.path(case[0]), &.{.{ .name = "zerde", .module = tests_root_mod }}),
         });
         compile_fail.expect_errors = .{ .contains = case[1] };
         suite.addPart(name, &compile_fail.step);
@@ -460,6 +453,13 @@ pub fn build(b: *std.Build) void {
     const transcode_step = b.step("transcode", "Build the zerde transcoder CLI");
     transcode_step.dependOn(&install_transcode.step);
 
+    // The tests run a transcoder of their own, built as they are.
+    const tested_transcode_exe = b.addExecutable(.{
+        .name = "tested-transcode",
+        .max_rss = suite.compile_rss,
+        .root_module = suite.createModule(b.path("bin/zerde-transcode.zig"), &.{.{ .name = "zerde", .module = tests_root_mod }}),
+    });
+
     // What the transcoder puts out: `--max-output` takes an output of exactly its size, however large the limit is, and refuses one byte more. A
     // failure is one line on stderr, with nothing on stdout.
     const Transcode = struct { name: []const u8, args: []const []const u8, failure: []const u8 = "" };
@@ -469,7 +469,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "transcode-limit-exceeded", .args = &.{ "--max-output", "5" }, .failure = "error: OutputTooLarge\n" },
         .{ .name = "transcode-no-file", .args = &.{"no-such-file"}, .failure = "error: FileNotFound\n" },
     }) |case| {
-        const run = b.addRunArtifact(transcode_exe);
+        const run = b.addRunArtifact(tested_transcode_exe);
         run.addArgs(&.{ "--from", "json", "--to", "toml" });
         run.addArgs(case.args);
         // A run that fails before it reads would break the pipe.
@@ -483,7 +483,7 @@ pub fn build(b: *std.Build) void {
     if (b.graph.host.result.os.tag != .windows) {
         const script = "printf 'first\\n{\"a\":1}' > \"$1\" && (read -r line; echo \"$line\"; \"$0\" --from json --to toml) < \"$1\" > \"$2\" && cat \"$2\"";
         const run = b.addSystemCommand(&.{ "sh", "-c", script });
-        run.addArtifactArg(transcode_exe);
+        run.addArtifactArg(tested_transcode_exe);
         _ = run.addOutputFileArg("in");
         _ = run.addOutputFileArg("out");
         run.expectStdOutEqual("first\na = 1\n");

@@ -80,18 +80,22 @@ test "ZON names that collide in Zig's own hash table cost what other names cost"
     try std.testing.expect(seconds[1] < 4 * seconds[0] + 0.05);
 }
 
-test "ZON refuses a document of invalid words at the first, with memory near what the text takes" {
-    var input: std.ArrayList(u8) = .empty;
-    defer input.deinit(allocator);
-    try input.appendSlice(allocator, ".{");
-    for (0..50_000) |_| try input.appendSlice(allocator, "x,");
-    try input.appendSlice(allocator, "}");
-    var counting: Counting = .{};
-    var diagnostic: zerde.Diagnostic = .{};
-    try std.testing.expectError(error.ParseZon, zerde.parseSliceWithDiagnostics(zerde.zon, struct {}, counting.allocatorOf(), input.items, &diagnostic, .{}, .{}));
-    try std.testing.expectEqual(@as(?usize, 2), diagnostic.location.offset);
-    // The tokens and nodes of the tree are some 40 bytes for each two of input; the error list was 176.
-    try std.testing.expect(counting.peak < 60 * input.items.len);
+test "ZON refuses a document of errors at the first, with memory near what the text takes" {
+    // Words that are no value, which the tree holds, and values without a comma, which Zig's parser would list one by one. The last number is the
+    // most bytes of memory for each byte of text.
+    for ([_]struct { []const u8, usize, usize }{ .{ "x,", 2, 60 }, .{ "1 1,", 4, 20 } }) |case| {
+        const item, const offset, const most = case;
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.appendSlice(allocator, ".{");
+        for (0..50_000) |_| try input.appendSlice(allocator, item);
+        try input.appendSlice(allocator, "}");
+        var counting: Counting = .{};
+        var diagnostic: zerde.Diagnostic = .{};
+        try std.testing.expectError(error.ParseZon, zerde.parseSliceWithDiagnostics(zerde.zon, struct {}, counting.allocatorOf(), input.items, &diagnostic, .{}, .{}));
+        try std.testing.expectEqual(@as(?usize, offset), diagnostic.location.offset);
+        try std.testing.expect(counting.peak < most * input.items.len);
+    }
 }
 
 test "ZON refuses what is not ZON in a field that nothing declares, and says where" {
@@ -152,6 +156,7 @@ test "every value of a non-exhaustive enum has a place on the wire, named or not
     try std.testing.expectEqual(u8, wire.Wire(enum(u3) { a, _ }));
     try std.testing.expectEqual(u64, wire.Wire(enum(usize) { a, _ }));
     try std.testing.expectEqual(i64, wire.Wire(enum(isize) { a, _ }));
+    try std.testing.expectEqual(i64, wire.Wire(enum(c_int) { a, _ }));
     try std.testing.expectEqual(u8, wire.Wire(enum(u16) { a, b = 255 }));
     var buffer: [64]u8 align(16) = undefined;
     const base = @intFromPtr(&buffer);
