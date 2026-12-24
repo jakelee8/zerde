@@ -41,6 +41,7 @@ pub fn main(init: std.process.Init) !void {
     var to: ?WireFormat = null;
     var input_path: ?[]const u8 = null;
     var canonical = false;
+    var max_output: ?usize = null;
 
     var index: usize = 1;
     while (index < args.len) : (index += 1) {
@@ -56,66 +57,24 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
-        if (std.mem.eql(u8, arg, "--from")) {
-            index += 1;
-            if (index >= args.len) {
-                try usage(stderr);
-                try stderr.flush();
-                std.process.exit(1);
-            }
-            from = WireFormat.parse(args[index]) orelse {
-                try stderr.print("unknown input format: {s}\n\n", .{args[index]});
-                try usage(stderr);
-                try stderr.flush();
-                std.process.exit(1);
-            };
+        const option = std.meta.stringToEnum(enum { @"--from", @"--to", @"--max-output" }, arg) orelse {
+            if (std.mem.startsWith(u8, arg, "-")) return refuseArguments(stderr, "unknown flag: {s}\n\n", .{arg});
+            if (input_path != null) return refuseArguments(stderr, "expected at most one input file path\n\n", .{});
+            input_path = arg;
             continue;
+        };
+        index += 1;
+        if (index >= args.len) return refuseArguments(stderr, "", .{});
+        const text = args[index];
+        switch (option) {
+            .@"--from" => from = WireFormat.parse(text) orelse return refuseArguments(stderr, "unknown input format: {s}\n\n", .{text}),
+            .@"--to" => to = WireFormat.parse(text) orelse return refuseArguments(stderr, "unknown output format: {s}\n\n", .{text}),
+            .@"--max-output" => max_output = std.fmt.parseInt(usize, text, 10) catch return refuseArguments(stderr, "not a number of bytes: {s}\n\n", .{text}),
         }
-
-        if (std.mem.eql(u8, arg, "--to")) {
-            index += 1;
-            if (index >= args.len) {
-                try usage(stderr);
-                try stderr.flush();
-                std.process.exit(1);
-            }
-            to = WireFormat.parse(args[index]) orelse {
-                try stderr.print("unknown output format: {s}\n\n", .{args[index]});
-                try usage(stderr);
-                try stderr.flush();
-                std.process.exit(1);
-            };
-            continue;
-        }
-
-        if (std.mem.startsWith(u8, arg, "-")) {
-            try stderr.print("unknown flag: {s}\n\n", .{arg});
-            try usage(stderr);
-            try stderr.flush();
-            std.process.exit(1);
-        }
-
-        if (input_path != null) {
-            try stderr.writeAll("expected at most one input file path\n\n");
-            try usage(stderr);
-            try stderr.flush();
-            std.process.exit(1);
-        }
-        input_path = arg;
     }
 
-    if (from == null or to == null) {
-        try usage(stderr);
-        try stderr.flush();
-        std.process.exit(1);
-    }
-
-    if (canonical and to.? != .json) {
-        try stderr.writeAll("--canonical applies to JSON output only\n\n");
-        try usage(stderr);
-        try stderr.flush();
-        std.process.exit(1);
-    }
+    if (from == null or to == null) return refuseArguments(stderr, "", .{});
+    if (canonical and to.? != .json) return refuseArguments(stderr, "--canonical applies to JSON output only\n\n", .{});
 
     const input = if (input_path) |path|
         try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_input_bytes))
@@ -126,14 +85,36 @@ pub fn main(init: std.process.Init) !void {
     };
 
     // The output is held until it is whole: a value that the format cannot hold leaves nothing on stdout.
-    var output: std.Io.Writer.Allocating = .init(arena);
-    transcode(arena, from.?, to.?, canonical, input, &output.writer) catch |err| {
-        try stderr.print("error: {t}\n", .{err});
-        try stderr.flush();
-        std.process.exit(1);
+    var growing: std.Io.Writer.Allocating = .init(arena);
+    var fixed: std.Io.Writer = undefined;
+    if (max_output) |limit| fixed = .fixed(outputBlock(limit) orelse return fail(stderr, error.OutOfMemory));
+    const output = if (max_output == null) &growing.writer else &fixed;
+    transcode(arena, from.?, to.?, canonical, input, output) catch |err| {
+        // A fixed writer fails only when its block is full.
+        return fail(stderr, if (max_output != null and err == error.WriteFailed) error.OutputTooLarge else err);
     };
-    try stdout.writeAll(output.written());
+    try stdout.writeAll(output.buffered());
     try stdout.flush();
+}
+
+/// Room for `limit` bytes of output. It is not filled as `alloc` does in a safe build, so the pages that no output reaches take no memory.
+fn outputBlock(limit: usize) ?[]u8 {
+    if (limit == 0) return &.{};
+    const block = std.heap.page_allocator.rawAlloc(limit, .@"1", @returnAddress()) orelse return null;
+    return block[0..limit];
+}
+
+fn fail(stderr: *std.Io.Writer, err: anyerror) !void {
+    try stderr.print("error: {t}\n", .{err});
+    try stderr.flush();
+    std.process.exit(1);
+}
+
+fn refuseArguments(stderr: *std.Io.Writer, comptime reason: []const u8, args: anytype) !void {
+    try stderr.print(reason, args);
+    try usage(stderr);
+    try stderr.flush();
+    std.process.exit(1);
 }
 
 fn transcode(arena: std.mem.Allocator, from: WireFormat, to: WireFormat, canonical: bool, input: []const u8, writer: *std.Io.Writer) !void {
@@ -168,7 +149,7 @@ fn writeValue(writer: *std.Io.Writer, format: WireFormat, value: zerde.Value) !v
 
 fn usage(writer: *std.Io.Writer) !void {
     try writer.writeAll(
-        \\Usage: zerde-transcode --from <format> --to <format> [--canonical] [path]
+        \\Usage: zerde-transcode --from <format> --to <format> [--canonical] [--max-output <bytes>] [path]
         \\
         \\Self-describing formats:
         \\  json
@@ -185,6 +166,9 @@ fn usage(writer: *std.Io.Writer) !void {
         \\through a Value, so an integer token beyond i128 (InvalidNumber) or one that an f64
         \\does not hold, such as 1152921504606847000 (InexactNumber), is refused, where
         \\zerde.json.canonicalize accepts any number whose canonical text has its value.
+        \\
+        \\--max-output bounds the output: a longer one fails with OutputTooLarge. Set it for
+        \\input that is not trusted, because a format can need many times the bytes of another.
         \\
         \\If [path] is omitted, input is read from stdin and written to stdout.
         \\Binary blobs from BSON or MessagePack become integer arrays when you

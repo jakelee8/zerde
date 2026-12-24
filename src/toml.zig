@@ -2,10 +2,11 @@
 //!
 //! TOML cannot emit fields in arbitrary order if nested tables are involved, so
 //! this backend asks the typed layer for two struct passes: scalars first, then
-//! nested tables and arrays-of-tables.
+//! nested tables and arrays-of-tables. What stands within a list is written by a serializer of its own, `InlineSerializer`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Format = @This();
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
@@ -27,361 +28,315 @@ pub const parseSliceAliased = read_impl.parseSliceAliased;
 pub const parseSliceAliasedWith = read_impl.parseSliceAliasedWith;
 
 /// Streaming TOML writer used by the typed layer.
-pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) TomlSerializer(@TypeOf(cfg)) {
+pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) TomlSerializer {
     comptime meta.checkOptions(WriteConfig, cfg, &.{});
-    return TomlSerializer(@TypeOf(cfg)).init(writer, cfg);
+    return .{ .writer = writer };
 }
 
-pub fn TomlSerializer(comptime Config: type) type {
-    return struct {
-        writer: *std.Io.Writer,
-        cfg: Config,
-        /// The tables and arrays open, at most what the reader takes.
-        depth: usize = 0,
-        table_path: [document.max_nesting][]const u8 = undefined,
-        table_path_len: usize = 0,
-        array_table_field_stack: [document.max_nesting][]const u8 = undefined,
-        array_table_field_len: usize = 0,
-        inline_array_first: [document.max_nesting]bool = undefined,
-        inline_array_len: usize = 0,
-        current_field: ?[]const u8 = null,
-        wrote_anything: bool = false,
-        root_started: bool = false,
+pub const TomlSerializer = struct {
+    writer: *std.Io.Writer,
+    /// The tables and arrays open, at most what the reader takes.
+    depth: usize = 0,
+    table_path: [document.max_nesting][]const u8 = undefined,
+    table_path_len: usize = 0,
+    array_table_field_stack: [document.max_nesting][]const u8 = undefined,
+    array_table_field_len: usize = 0,
+    current_field: ?[]const u8 = null,
+    wrote_anything: bool = false,
 
-        const Self = @This();
+    const Self = @This();
 
-        fn init(writer: *std.Io.Writer, cfg: Config) Self {
-            return .{
-                .writer = writer,
-                .cfg = cfg,
-            };
-        }
+    pub fn emitNull(self: *Self) !void {
+        _ = self;
+        return error.TomlNullUnsupported;
+    }
 
-        pub fn emitNull(self: *Self) !void {
-            _ = self;
-            return error.TomlNullUnsupported;
-        }
+    pub fn emitBool(self: *Self, value: bool) !void {
+        try self.ensureValueContext();
+        try writeBool(self.writer, value);
+    }
 
-        pub fn emitBool(self: *Self, value: bool) !void {
-            try self.ensureValueContext();
-            try writeBool(self.writer, value);
-        }
+    pub fn emitInteger(self: *Self, value: anytype) !void {
+        try self.ensureValueContext();
+        try writeInteger(self.writer, value);
+    }
 
-        pub fn emitInteger(self: *Self, value: anytype) !void {
-            try self.ensureValueContext();
-            try writeInteger(self.writer, value);
-        }
+    pub fn emitFloat(self: *Self, value: anytype) !void {
+        try self.ensureValueContext();
+        try writeFloat(self.writer, value);
+    }
 
-        pub fn emitFloat(self: *Self, value: anytype) !void {
-            try self.ensureValueContext();
-            try writeFloat(self.writer, value);
-        }
+    pub fn emitString(self: *Self, value: []const u8) !void {
+        try self.ensureValueContext();
+        try writeBasicString(self.writer, value);
+    }
 
-        pub fn emitString(self: *Self, value: []const u8) !void {
-            try self.ensureValueContext();
-            try writeBasicString(self.writer, value);
-        }
+    pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
+        try self.ensureValueContext();
+        try writeBasicString(self.writer, @tagName(value));
+    }
 
-        pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
-            try self.ensureValueContext();
-            try writeBasicString(self.writer, @tagName(value));
-        }
+    /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables.
+    pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        if (comptime std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)) return false;
 
-        pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
-            _ = cfg;
-            if (!isInlineSequenceType(Sequence)) return false;
+        try self.ensureValueContext();
+        var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
+        try typed.serializeWithin(&inner, value, cfg, Format, .{});
+        return true;
+    }
 
-            try self.ensureValueContext();
-            try self.writeInlineValue(Sequence, value);
+    pub fn beginStruct(self: *Self, comptime T: type) !void {
+        _ = T;
+        self.depth = try deeper(self.depth);
+    }
+
+    pub fn structPassCount(comptime T: type) usize {
+        _ = T;
+        return 2;
+    }
+
+    // Pass 0 writes plain key/value fields, pass 1 writes nested tables.
+    pub fn includeStructField(comptime Parent: type, comptime FieldType: type, comptime pass: usize) bool {
+        _ = Parent;
+        return switch (pass) {
+            0 => !isStructType(FieldType) and !isArrayOfStructs(FieldType),
+            1 => isStructType(FieldType) or isArrayOfStructs(FieldType),
+            else => false,
+        };
+    }
+
+    pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
+        _ = Parent;
+        self.current_field = name;
+
+        if (isStructType(FieldType)) {
+            // Nested structs become TOML tables.
+            try self.writeTableHeader(name, false);
+            self.pushTable(name);
             return true;
         }
 
-        pub fn beginStruct(self: *Self, comptime T: type) !void {
-            _ = T;
-            _ = self.cfg;
-            try self.enter();
-            if (!self.root_started and self.current_field == null and self.table_path_len == 0) {
-                self.root_started = true;
-            }
-        }
-
-        pub fn structPassCount(comptime T: type) usize {
-            _ = T;
-            return 2;
-        }
-
-        // Pass 0 writes plain key/value fields, pass 1 writes nested tables.
-        pub fn includeStructField(comptime Parent: type, comptime FieldType: type, comptime pass: usize) bool {
-            if (comptime holdsStructLists(FieldType)) @compileError("TOML has no form here for a list of lists of structs: " ++ @typeName(Parent));
-            return switch (pass) {
-                0 => !isStructType(FieldType) and !isArrayOfStructs(FieldType),
-                1 => isStructType(FieldType) or isArrayOfStructs(FieldType),
-                else => false,
-            };
-        }
-
-        pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
-            self.current_field = name;
-
-            if (isStructType(FieldType)) {
-                // Nested structs become TOML tables.
-                try self.writeTableHeader(name, false);
-                self.pushTable(name);
-                return true;
-            }
-
-            if (isArrayOfStructs(FieldType)) {
-                // Arrays of structs are emitted one element at a time as array-of-table entries.
-                self.pushArrayTableField(name);
-                return true;
-            }
-
-            try writeKey(self.writer, name);
-            try self.writer.writeAll(" = ");
+        if (isArrayOfStructs(FieldType)) {
+            // Arrays of structs are emitted one element at a time as array-of-table entries.
+            self.pushArrayTableField(name);
             return true;
         }
 
-        pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {
-            _ = Parent;
-            _ = name;
+        try writeKey(self.writer, name);
+        try self.writer.writeAll(" = ");
+        return true;
+    }
 
-            if (isStructType(FieldType)) {
-                self.popTable();
-                self.current_field = null;
-                self.wrote_anything = true;
-                return;
-            }
+    pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {
+        _ = Parent;
+        _ = name;
 
-            if (isArrayOfStructs(FieldType)) {
-                self.popArrayTableField();
-                self.current_field = null;
-                self.wrote_anything = true;
-                return;
-            }
-
-            try self.writer.writeByte('\n');
+        if (isStructType(FieldType)) {
+            self.popTable();
             self.current_field = null;
             self.wrote_anything = true;
+            return;
         }
 
-        pub fn endStruct(self: *Self, comptime T: type) !void {
-            _ = T;
-            self.depth -= 1;
+        if (isArrayOfStructs(FieldType)) {
+            self.popArrayTableField();
+            self.current_field = null;
+            self.wrote_anything = true;
+            return;
         }
 
-        pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
-            try self.enter();
-            if (isStructType(Child)) {
-                if (len == 0) return error.EmptyTomlArrayOfTables;
-                return;
-            }
+        try self.writer.writeByte('\n');
+        self.current_field = null;
+        self.wrote_anything = true;
+    }
 
-            // Non-struct arrays stay inline in TOML.
-            try self.ensureValueContext();
+    pub fn endStruct(self: *Self, comptime T: type) !void {
+        _ = T;
+        self.depth -= 1;
+    }
+
+    /// The list is of structs: `serializeSequence` writes every other one.
+    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
+        if (comptime !isStructType(Child)) unreachable;
+        self.depth = try deeper(self.depth);
+        if (len == 0) return error.EmptyTomlArrayOfTables;
+    }
+
+    pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = Child;
+        _ = index;
+        const field_name = if (self.array_table_field_len != 0)
+            self.array_table_field_stack[self.array_table_field_len - 1]
+        else
+            self.current_field orelse return error.InvalidTomlState;
+        try self.writeTableHeader(field_name, true);
+        self.pushTable(field_name);
+    }
+
+    pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = Child;
+        _ = index;
+        self.popTable();
+        self.wrote_anything = true;
+    }
+
+    pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
+        _ = Child;
+        _ = len;
+        self.depth -= 1;
+    }
+
+    fn ensureValueContext(self: *Self) !void {
+        if (self.current_field == null) return error.TomlInvalidTopLevelType;
+    }
+
+    fn writeTableHeader(self: *Self, field_name: []const u8, array_of_tables: bool) !void {
+        if (self.wrote_anything) try self.writer.writeByte('\n');
+
+        if (array_of_tables) {
+            try self.writer.writeAll("[[");
+        } else {
             try self.writer.writeByte('[');
-            self.pushInlineArray();
         }
 
-        pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
-            _ = index;
-            if (isStructType(Child)) {
-                const field_name = if (self.array_table_field_len != 0)
-                    self.array_table_field_stack[self.array_table_field_len - 1]
-                else
-                    self.current_field orelse return error.InvalidTomlState;
-                try self.writeTableHeader(field_name, true);
-                self.pushTable(field_name);
-                return;
-            }
+        try self.writeQualifiedKey(field_name);
 
-            const first = &self.inline_array_first[self.inline_array_len - 1];
-            if (!first.*) {
-                try self.writer.writeAll(", ");
-            } else {
-                first.* = false;
-            }
+        if (array_of_tables) {
+            try self.writer.writeAll("]]\n");
+        } else {
+            try self.writer.writeAll("]\n");
         }
+    }
 
-        pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
-            _ = index;
-            if (isStructType(Child)) {
-                self.popTable();
-                self.wrote_anything = true;
-            }
+    fn writeQualifiedKey(self: *Self, field_name: []const u8) !void {
+        for (0..self.table_path_len) |index| {
+            if (index != 0) try self.writer.writeByte('.');
+            try writeKey(self.writer, self.table_path[index]);
         }
+        if (self.table_path_len != 0) try self.writer.writeByte('.');
+        try writeKey(self.writer, field_name);
+    }
 
-        pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
-            _ = len;
-            self.depth -= 1;
-            if (isStructType(Child)) return;
+    fn pushTable(self: *Self, field_name: []const u8) void {
+        self.table_path[self.table_path_len] = field_name;
+        self.table_path_len += 1;
+    }
 
-            self.inline_array_len -= 1;
-            try self.writer.writeByte(']');
-        }
+    fn popTable(self: *Self) void {
+        self.table_path_len -= 1;
+    }
 
-        /// Refuses a container that the reader would refuse (`document.max_nesting`). The stacks below are that large.
-        fn enter(self: *Self) !void {
-            if (self.depth == document.max_nesting) return error.TomlNestingTooDeep;
-            self.depth += 1;
-        }
+    fn pushArrayTableField(self: *Self, field_name: []const u8) void {
+        self.array_table_field_stack[self.array_table_field_len] = field_name;
+        self.array_table_field_len += 1;
+    }
 
-        fn ensureValueContext(self: *Self) !void {
-            if (self.current_field == null and self.inline_array_len == 0) {
-                return error.TomlInvalidTopLevelType;
-            }
-        }
+    fn popArrayTableField(self: *Self) void {
+        self.array_table_field_len -= 1;
+    }
+};
 
-        fn writeTableHeader(self: *Self, field_name: []const u8, array_of_tables: bool) !void {
-            if (self.wrote_anything) try self.writer.writeByte('\n');
+/// Writes a value on one line: a list as `[a, b]` and a struct as an inline table, `{ x = 1, y = 2 }`.
+const InlineSerializer = struct {
+    writer: *std.Io.Writer,
+    depth: usize,
+    /// The struct being written has no member yet.
+    first_member: bool = true,
 
-            if (array_of_tables) {
-                try self.writer.writeAll("[[");
-            } else {
-                try self.writer.writeByte('[');
-            }
+    const Self = @This();
 
-            try self.writeQualifiedKey(field_name);
+    pub fn emitNull(self: *Self) !void {
+        _ = self;
+        return error.TomlNullUnsupported;
+    }
 
-            if (array_of_tables) {
-                try self.writer.writeAll("]]\n");
-            } else {
-                try self.writer.writeAll("]\n");
-            }
-        }
+    pub fn emitBool(self: *Self, value: bool) !void {
+        try writeBool(self.writer, value);
+    }
 
-        fn writeQualifiedKey(self: *Self, field_name: []const u8) !void {
-            for (0..self.table_path_len) |index| {
-                if (index != 0) try self.writer.writeByte('.');
-                try writeKey(self.writer, self.table_path[index]);
-            }
-            if (self.table_path_len != 0) try self.writer.writeByte('.');
-            try writeKey(self.writer, field_name);
-        }
+    pub fn emitInteger(self: *Self, value: anytype) !void {
+        try writeInteger(self.writer, value);
+    }
 
-        fn writeInlineValue(self: *Self, comptime T: type, value: T) !void {
-            switch (@typeInfo(T)) {
-                .bool => try writeBool(self.writer, value),
-                .int, .comptime_int => try writeInteger(self.writer, value),
-                .float, .comptime_float => try writeFloat(self.writer, value),
-                .@"enum" => try writeInlineEnum(self.writer, T, value),
-                .@"struct" => if (T == typed.ByteString)
-                    try writeBasicString(self.writer, value.bytes)
-                else if (comptime meta.isPacked(T))
-                    try writeInteger(self.writer, meta.packedToInt(T, value))
-                else
-                    return error.UnsupportedType,
-                .optional => {
-                    if (value) |child| {
-                        try self.writeInlineValue(@TypeOf(child), child);
-                    } else {
-                        return error.TomlNullUnsupported;
-                    }
-                },
-                .array => |info| {
-                    if (info.child == u8) {
-                        try writeBasicString(self.writer, value[0..]);
-                        return;
-                    }
-                    try self.writeInlineSequenceContents(T, value);
-                },
-                .pointer => |info| switch (info.size) {
-                    .slice => {
-                        if (info.child == u8) {
-                            try writeBasicString(self.writer, value);
-                            return;
-                        }
-                        try self.writeInlineSequenceContents(T, value);
-                    },
-                    .one => try self.writeInlineValue(info.child, value.*),
-                    else => return error.UnsupportedType,
-                },
-                else => return error.UnsupportedType,
-            }
-        }
+    pub fn emitFloat(self: *Self, value: anytype) !void {
+        try writeFloat(self.writer, value);
+    }
 
-        fn writeInlineSequenceContents(self: *Self, comptime T: type, value: T) !void {
-            const Child = sequenceChild(T);
+    pub fn emitString(self: *Self, value: []const u8) !void {
+        try writeBasicString(self.writer, value);
+    }
 
-            try self.enter();
-            defer self.depth -= 1;
-            try self.writer.writeByte('[');
-            var first = true;
+    pub fn structPassCount(comptime T: type) usize {
+        _ = T;
+        return 1;
+    }
 
-            switch (@typeInfo(Child)) {
-                .bool => for (value) |item| {
-                    try writeInlineSeparator(self.writer, &first);
-                    try writeBool(self.writer, item);
-                },
-                .int, .comptime_int => for (value) |item| {
-                    try writeInlineSeparator(self.writer, &first);
-                    try writeInteger(self.writer, item);
-                },
-                .float, .comptime_float => for (value) |item| {
-                    try writeInlineSeparator(self.writer, &first);
-                    try writeFloat(self.writer, item);
-                },
-                .@"enum" => for (value) |item| {
-                    try writeInlineSeparator(self.writer, &first);
-                    try writeInlineEnum(self.writer, Child, item);
-                },
-                .array => |info| {
-                    if (info.child == u8) {
-                        for (value) |item| {
-                            try writeInlineSeparator(self.writer, &first);
-                            try writeBasicString(self.writer, item[0..]);
-                        }
-                    } else {
-                        for (value) |item| {
-                            try writeInlineSeparator(self.writer, &first);
-                            try self.writeInlineValue(Child, item);
-                        }
-                    }
-                },
-                .pointer => |info| {
-                    if (info.size == .slice and info.child == u8) {
-                        for (value) |item| {
-                            try writeInlineSeparator(self.writer, &first);
-                            try writeBasicString(self.writer, item);
-                        }
-                    } else {
-                        for (value) |item| {
-                            try writeInlineSeparator(self.writer, &first);
-                            try self.writeInlineValue(Child, item);
-                        }
-                    }
-                },
-                else => for (value) |item| {
-                    try writeInlineSeparator(self.writer, &first);
-                    try self.writeInlineValue(Child, item);
-                },
-            }
-            try self.writer.writeByte(']');
-        }
+    pub fn includeStructField(comptime Parent: type, comptime FieldType: type, comptime pass: usize) bool {
+        _ = Parent;
+        _ = FieldType;
+        _ = pass;
+        return true;
+    }
 
-        fn pushTable(self: *Self, field_name: []const u8) void {
-            self.table_path[self.table_path_len] = field_name;
-            self.table_path_len += 1;
-        }
+    pub fn beginStruct(self: *Self, comptime T: type) !void {
+        _ = T;
+        self.depth = try deeper(self.depth);
+        try self.writer.writeByte('{');
+        self.first_member = true;
+    }
 
-        fn popTable(self: *Self) void {
-            self.table_path_len -= 1;
-        }
+    pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
+        _ = Parent;
+        _ = FieldType;
+        try self.writer.writeAll(if (self.first_member) " " else ", ");
+        try writeKey(self.writer, name);
+        try self.writer.writeAll(" = ");
+        return true;
+    }
 
-        fn pushInlineArray(self: *Self) void {
-            self.inline_array_first[self.inline_array_len] = true;
-            self.inline_array_len += 1;
-        }
+    pub fn endStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !void {
+        _ = Parent;
+        _ = name;
+        _ = FieldType;
+        self.first_member = false;
+    }
 
-        fn pushArrayTableField(self: *Self, field_name: []const u8) void {
-            self.array_table_field_stack[self.array_table_field_len] = field_name;
-            self.array_table_field_len += 1;
-        }
+    pub fn endStruct(self: *Self, comptime T: type) !void {
+        _ = T;
+        try self.writer.writeAll(if (self.first_member) "}" else " }");
+        self.depth -= 1;
+    }
 
-        fn popArrayTableField(self: *Self) void {
-            self.array_table_field_len -= 1;
-        }
-    };
+    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
+        _ = Child;
+        _ = len;
+        self.depth = try deeper(self.depth);
+        try self.writer.writeByte('[');
+    }
+
+    pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = Child;
+        if (index != 0) try self.writer.writeAll(", ");
+    }
+
+    pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
+        _ = self;
+        _ = Child;
+        _ = index;
+    }
+
+    pub fn endArray(self: *Self, comptime Child: type, len: usize) !void {
+        _ = Child;
+        _ = len;
+        try self.writer.writeByte(']');
+        self.depth -= 1;
+    }
+};
+
+/// The depth inside one more container. The reader refuses one that is deeper, and the stacks of `TomlSerializer` are that large.
+pub fn deeper(depth: usize) error{TomlNestingTooDeep}!usize {
+    return if (depth == document.max_nesting) error.TomlNestingTooDeep else depth + 1;
 }
 
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {
@@ -418,44 +373,6 @@ fn isArrayOfStructs(comptime T: type) bool {
         },
         .optional => |info| isArrayOfStructs(info.child),
         else => false,
-    };
-}
-
-/// Whether `T` is a list that holds lists of structs, at any depth: TOML writes a list of structs as an array of tables, which
-/// cannot stand inside another list without inline tables.
-fn holdsStructLists(comptime T: type) bool {
-    return switch (@typeInfo(T)) {
-        .array => |info| isArrayOfStructs(info.child) or holdsStructLists(info.child),
-        .pointer => |info| switch (info.size) {
-            .slice => isArrayOfStructs(info.child) or holdsStructLists(info.child),
-            .one => holdsStructLists(info.child),
-            else => false,
-        },
-        .optional => |info| holdsStructLists(info.child),
-        else => false,
-    };
-}
-
-fn isInlineSequenceType(comptime T: type) bool {
-    return switch (@typeInfo(T)) {
-        .array => |info| info.child != u8 and !isStructType(info.child) and !isArrayOfStructs(info.child),
-        .pointer => |info| switch (info.size) {
-            .slice => info.child != u8 and !isStructType(info.child) and !isArrayOfStructs(info.child),
-            else => false,
-        },
-        else => false,
-    };
-}
-
-fn sequenceChild(comptime T: type) type {
-    return switch (@typeInfo(T)) {
-        .array => |info| info.child,
-        .pointer => |info| switch (info.size) {
-            .slice => info.child,
-            .one => sequenceChild(info.child),
-            else => @compileError("unsupported sequence type: " ++ @typeName(T)),
-        },
-        else => @compileError("unsupported sequence type: " ++ @typeName(T)),
     };
 }
 
@@ -543,20 +460,6 @@ fn writeEscapedTomlByte(writer: *std.Io.Writer, byte: u8) !void {
             try writer.writeByte(hex[byte & 0x0f]);
         },
         else => unreachable,
-    }
-}
-
-/// An enum value inside an inline array: its name, or its number when it has none.
-fn writeInlineEnum(writer: *std.Io.Writer, comptime Enum: type, value: Enum) !void {
-    if (typed.isUnnamed(Enum, value)) return writeInteger(writer, @backingInt(value));
-    try writeBasicString(writer, @tagName(value));
-}
-
-fn writeInlineSeparator(writer: *std.Io.Writer, first: *bool) !void {
-    if (!first.*) {
-        try writer.writeAll(", ");
-    } else {
-        first.* = false;
     }
 }
 

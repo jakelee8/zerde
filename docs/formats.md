@@ -55,15 +55,15 @@ A BSON typed or `zerde.value` read takes the types double, string, document, arr
 
 ## What the TOML and YAML readers accept
 
-Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). The TOML parser holds only arrays to that bound: the tables of a dotted key or a header count where a read opens them, so a deeper path that no field takes is read past. A repeated key is `error.DuplicateField`.
+Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). The TOML parser holds only arrays and inline tables to that bound: the tables of a dotted key or a header count where a read opens them, so a deeper path that no field takes is read past. A repeated key is `error.DuplicateField`.
 
 Both readers build a tree of the whole document before the typed read, whatever the type declares. It can take some 80 times the bytes of the text: a dotted path of one-letter keys is the worst (`[a.a.a]`), since each key is a table. `max_input_bytes` bounds a read from a reader, 16 MiB by default. `max_items` bounds the tree itself, counted as in [CBOR and JSON](#reader-modes-and-limits): every value, and every key, one that makes a table included (`error.TooManyItems`). It is unbounded by default.
 
 TOML:
 
-- tables (`[a.b]`), arrays of tables (`[[a]]`), dotted keys, bare and quoted (`"..."`) keys, basic strings, booleans, numbers as above, and arrays, which may span lines. Literal strings and inline tables are `error.UnsupportedTomlFeature`; multi-line strings and dates are errors too.
+- the whole of TOML 1.1 except dates and times, which are errors: tables, arrays of tables, inline tables, dotted keys, bare and quoted keys, the four forms of a string, booleans, numbers as above, and arrays. An inline table may span lines and end with a comma. One byte order mark at the start is skipped.
 - a control character other than a tab, DEL included, in a string or a comment is `error.InvalidStringCharacter`, and a CR that no LF follows is `error.UnexpectedToken`.
-- the table rules of TOML 1.0: a header names a table once, and never one that a dotted key made; a dotted key extends only tables that dotted keys made (`error.DuplicateField`).
+- the table rules of TOML: a header names a table once, and never one that a dotted key made. A dotted key goes through no table that a header named. Nothing adds to an inline table after its brace. Each is `error.DuplicateField`.
 
 YAML, one document:
 
@@ -75,8 +75,8 @@ YAML, one document:
 What the writers put out reads back equal, and text that is not UTF-8 is `error.InvalidUtf8`, also in a byte array or a `ByteString`, since a document holds text only:
 
 - the YAML writer quotes a string or key that would read as anything but a string (`".nan"`, `"0x1E"`, `"1e999"`), that starts with an indicator or a space, or that is a bool word, which YAML 1.1 parsers take for a bool. It escapes control characters, U+2028, U+2029 and U+FEFF. It writes a struct without written fields as `{}` (nothing at the root, so a root `?struct` without written fields reads back as null), and indents by `indent_width`, at least 2.
-- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. An empty list of structs is `error.EmptyTomlArrayOfTables`. A list of lists of structs does not compile.
-- TOML repeats the whole path of a table in the header of each of its items, so a long key over many items gives an output out of proportion to the value. A write of a `zerde.Value` refuses table headers of more than 64 MiB of keys, plus 128 bytes for each table and each member (`error.TomlHeadersTooLarge`), counted before the keys are quoted and escaped. A typed write has no such limit: its keys are those of the type.
+- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. An empty list of structs is `error.EmptyTomlArrayOfTables`. A list of lists of structs is written with inline tables: `rows = [[{ x = 1 }]]`.
+- a write of a `zerde.Value` uses an inline table where TOML has no other form: for an object in an array that also holds other values, and below another array. It also uses one for a table, or a list of tables, whose path takes more than 128 bytes in a header, dots and quotes included. TOML repeats the path for each item of a list, so the output would otherwise grow with the square of the value. At worst it is some 45 times a JSON input and 134 times a CBOR or MessagePack one. The plain members of a table are written before its tables, so members can change their order.
 - both writers refuse an integer outside the range of `i128` (`error.IntegerOverflow`) and more than 128 open containers (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), as the readers do.
 
 ## What the ZON reader accepts

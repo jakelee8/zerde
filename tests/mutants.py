@@ -23,9 +23,9 @@ A verdict needs only exit statuses:
 
 The exit status is 0 only when every mutant asked for was killed. The last lines name the others.
 
-The steps are the hint, then the part that kills most mutants of the same source file, then `test`. A hint (tests/mutant_kills.json) names the part
-and the test that killed the mutant in an earlier run. The first two only save time: when they pass, the whole test step decides. A run writes the hints that
-it found.
+The steps are the hint, then the parts that kill most mutants of the same source file, then `test`. A hint (tests/mutant_kills.json) names the part and
+the test that killed the mutant in an earlier run. All but the last only save time: when they pass, the whole test step decides. When a step fails, the
+part that its output names is the one that must fail again. A run writes the hints that it found.
 """
 import argparse
 import collections
@@ -775,8 +775,6 @@ MUTANTS = [
     ("wire.zig", "            .@\"packed\" => @intCast(meta.packedToInt(T, value)),\n            else => value,", "            else => value,"),
     ("wire.zig", ".int, .float, .byte_array => true,", ".int, .float, .byte_array, .@\"packed\" => true,"),
     ("toml.zig", "info.layout != .@\"packed\",", "true,"),
-    ("toml.zig", "else if (comptime meta.isPacked(T))", "else if (comptime !meta.isPacked(T))"),
-    ("yaml.zig", "if (comptime meta.isPacked(T)) try writeInteger(", "if (comptime !meta.isPacked(T)) try writeInteger("),
     ("yaml.zig", ".@\"struct\" => meta.isPacked(T),", ".@\"struct\" => false,"),
     ("msgpack.zig", "if (comptime !meta.isPacked(T)) return false;", "if (comptime meta.isPacked(T)) return false;"),
     ("resumable.zig", "if (typed.isRaw(T) or T == typed.ByteString or meta.isPacked(T)) break :blk 0;\n                for (info.field_types) |FieldType| longest", "if (typed.isRaw(T) or T == typed.ByteString) break :blk 0;\n                for (info.field_types) |FieldType| longest"),
@@ -971,7 +969,6 @@ MUTANTS = [
     ("yaml.zig", "try writer.writeAll(\".nan\");", "try writer.writeAll(\"nan\");"),
     ("yaml.zig", "try writer.writeAll(if (value < 0) \"-.inf\" else \".inf\");", "try writer.writeAll(if (value < 0) \"-inf\" else \"inf\");"),
     ("yaml.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, value));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], value));"),
-    ("yaml.zig", ".float, .comptime_float => try writeFloat(self.writer, value),", ".float, .comptime_float => try self.writer.print(\"{}\", .{value}),"),
     ("toml.zig", "try writer.writeAll(if (value < 0) \"-inf\" else \"inf\");", "try writer.writeAll(\"inf\");"),
     ("toml.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, value));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], value));"),
     ("value.zig", ".float => |n| try yaml_format.writeFloat(writer, n),", ".float => |n| try writer.print(\"{}\", .{n}),"),
@@ -1268,14 +1265,13 @@ MUTANTS = [
     ("document.zig", "if (self.find(key.bytes) != null) return error.DuplicateField;", ""),
     ("document.zig", "if (entries.len < index_threshold) {", "if (true) {"),
     ("document.zig", "count - (count & (~count +% 1)) ..]", "count - 1 ..]"),
-    ("toml_read.zig", "if (self.depth == document.max_nesting) return error.TomlNestingTooDeep;", ""),
-    ("toml_read.zig", "0...8, 10...31, 127 => return error.InvalidStringCharacter,", ""),
-    ("toml_read.zig", "0...8, 11, 12, 14...31, 127 => return error.InvalidStringCharacter,", ""),
+    ("toml_read.zig", "if (depth == document.max_nesting) return error.TomlNestingTooDeep;", ""),
+    ("toml_read.zig", "                0...8, 11, 12, 14...31, 127 => return error.InvalidStringCharacter,\n                else => {},\n            }\n        }\n    }\n\n    /// The newline", "                else => {},\n            }\n        }\n    }\n\n    /// The newline"),
+    ("toml_read.zig", "                0...8, 11, 12, 14...31, 127 => return error.InvalidStringCharacter,\n                else => {},\n            }\n            _ = self.consume();", "                else => {},\n            }\n            _ = self.consume();"),
     ("toml_read.zig", "if (self.consume() == '\\r' and self.consume() != '\\n') return error.UnexpectedToken;", "_ = self.consume();"),
-    ("toml_read.zig", "if (child.state != .implicit) return error.DuplicateField;", "if (child.state == .explicit) return error.DuplicateField;"),
-    ("toml_read.zig", "child.state = .explicit;\n", ""),
-    ("toml_read.zig", ".table => |child| if (child.state == .dotted) child else return error.DuplicateField,", ".table => |child| child,"),
-    ("toml_read.zig", ".array => return error.DuplicateField,", ".array => |array| try lastTable(array),"),
+    ("document.zig", "            .implicit => .explicit,\n            .dotted, .explicit, .inlined => error.DuplicateField,", "            .implicit, .dotted => .explicit,\n            .explicit, .inlined => error.DuplicateField,"),
+    ("toml_read.zig", "child.state = try child.state.named();", "_ = try child.state.named();"),
+    ("document.zig", "            .implicit, .dotted => .dotted,\n            .explicit, .inlined => error.DuplicateField,", "            .implicit, .dotted, .explicit => .dotted,\n            .inlined => error.DuplicateField,"),
     ("yaml_read.zig", "return error.InvalidYamlCharacter;", ""),
     ("yaml_read.zig", "low | (chunk == @as(@Vector(len, u8), @splat(127)))", "low"),
     ("yaml_read.zig", " and bytes[index] != 127) index += 1;", ") index += 1;"),
@@ -1317,9 +1313,7 @@ MUTANTS = [
     ("yaml.zig", "return read_impl.classifyScalar(key) == .string;", "return true;"),
     ("toml.zig", "0x00...0x1f, '\"', '\\\\', 0x7f => {", "0x00...0x1f, '\"', '\\\\' => {"),
     ("toml.zig", "T != typed.ByteString and ", ""),
-    ("toml.zig", "if (T == typed.ByteString)", "if (false)"),
     ("toml.zig", ".optional => |info| isArrayOfStructs(info.child),", ""),
-    ("toml.zig", "if (comptime holdsStructLists(FieldType))", "if (comptime false)"),
     ("toml.zig", "if (!bulk.validUtf8(bytes)) return error.InvalidUtf8;", ""),
     ("yaml.zig", "if (!bulk.validUtf8(value)) return error.InvalidUtf8;", ""),
     ("yaml.zig", "value.len == 0 or !bulk.validUtf8(value)", "value.len == 0"),
@@ -1330,17 +1324,15 @@ MUTANTS = [
     ("yaml_read.zig", ".integer_overflow => return error.InvalidNumber,", ".integer_overflow => .null,"),
     ("yaml_read.zig", "err == error.Overflow and isDigits(text)", "err == error.Overflow"),
     ("yaml_read.zig", "self.line_index = key_line;", "_ = key_line;"),
-    ("toml_read.zig", "        self.skipInlineSpace();\n        const path = try self.parseKeyPath();\n        self.skipInlineSpace();\n        if (self.consume() != ']')", "        const path = try self.parseKeyPath();\n        self.skipInlineSpace();\n        if (self.consume() != ']')"),
-    ("toml.zig", "if (self.depth == document.max_nesting) return error.TomlNestingTooDeep;", ""),
-    ("toml.zig", "try self.enter();\n            defer self.depth -= 1;", ""),
+    ("toml_read.zig", "        const array_of_tables = self.take('[');\n        self.skipInlineSpace();\n", "        const array_of_tables = self.take('[');\n"),
+    ("toml.zig", "return if (depth == document.max_nesting) error.TomlNestingTooDeep else depth + 1;", "return depth + 1;"),
     ("toml.zig", "std.math.cast(i128, value) orelse return error.IntegerOverflow", "value"),
-    ("yaml.zig", "if (self.depth == document.max_nesting) return error.YamlNestingTooDeep;", ""),
-    ("yaml.zig", "try self.enter();\n            defer self.depth -= 1;", ""),
+    ("yaml.zig", "return if (depth == document.max_nesting) error.YamlNestingTooDeep else depth + 1;", "return if (depth == document.max_nesting + 1) error.YamlNestingTooDeep else depth + 1;"),
     ("yaml.zig", "std.math.cast(i128, value) orelse return error.IntegerOverflow", "value"),
     ("value.zig", "            if (!std.math.isFinite(n)) return error.NonFiniteFloat;", ""),
     ("value.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, n));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], n));"),
     ("value.zig", "try serializer.writer.writeAll(json_format.floatTextPointed(&buffer, float_value));", "try serializer.writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], float_value));"),
-    ("value.zig", "if (entry.value == .object or isTomlArrayOfTables(entry.value)) continue;", "if (entry.value == .object or entry.value == .array or entry.value == .null) continue;"),
+    ("value.zig", "            if (try TomlPath.of(path, entry) != null) continue;", "            if (try TomlPath.of(path, entry) != null or entry.value == .array or entry.value == .null) continue;"),
     ("value.zig", "        .null => return error.TomlNullUnsupported,", "        .null => {},"),
     ("value.zig", "return error.InvalidBsonKey;", "{}"),
     ("value.zig", "            if (!bulk.validUtf8(entry.key.bytes)) return error.InvalidUtf8;\n            try appendBsonElement", "            try appendBsonElement"),
@@ -1352,8 +1344,7 @@ MUTANTS = [
     ("value.zig", "bson_format.appendText(buffer, text.bytes, false)", "bson_format.appendText(buffer, text.bytes, true)"),
     ("msgpack.zig", ".comptime_int, .int => if (value >= 0) {", ".comptime_int, .int => if (@typeInfo(@TypeOf(value)) == .comptime_int or @typeInfo(@TypeOf(value)).int.signedness == .unsigned) {"),
     ("zon_read.zig", "token.loc.end - token.loc.start > max_number_len", "token.loc.end - token.loc.start > max_number_len + 1"),
-    ("value.zig", "path: [document.max_nesting - 1][]const u8", "path: [64][]const u8"),
-    ("value.zig", "path: [document.max_nesting - 1][]const u8", "path: [document.max_nesting][]const u8"),
+    ("value.zig", "return if (len > toml_path_max) null else", "return if (len > toml_path_max + 1) null else"),
     ("meta.zig", "if (typed.hasHook(Reached, hook)) continue;", "if (typed.hasHook(Reached, \"zerdeDecode\") or typed.hasHook(Reached, \"zerdeEncode\")) continue;"),
     ("bulk.zig", "seen |= std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little);", ""),
     ("bulk.zig", "while (i + 8 < bytes.len) : (i += 8) seen |=", "while (i + 16 < bytes.len) : (i += 8) seen |="),
@@ -1377,8 +1368,6 @@ MUTANTS = [
     ("cbor.zig", "        self.out += offset;\n        var cursor = at;", "        var cursor = at;"),
     ("typed_resume.zig", "len else sizing.firstItems(len, 1, null, 1));", "len else len);"),
     ("typed_resume.zig", "        try typed.growList(u8, allocator, &leaf.buf, leaf.at, leaf.len);", "        leaf.buf = try allocator.realloc(leaf.buf, leaf.len + 1);"),
-    ("value.zig", "segment.len) catch return error.TomlHeadersTooLarge;", "segment.len) catch 0;"),
-    ("value.zig", "        self.header_room += toml_header_bytes_each;\n", ""),
     ("document.zig", "            try storage.count(1); // the root\n", ""),
     ("document.zig", "        try self.count(2);\n", ""),
     ("document.zig", "        try self.count(1);\n", ""),
@@ -1407,6 +1396,39 @@ MUTANTS = [
     ("wide_float.zig", "or @abs(decimal.exponent) >= powers.len) return null;", ") return null;"),
     ("wide_float.zig", "        while (five < 1 << std.math.floatFractionalBits(T) + 1) : (five *= 5) {", "        while (five < 1 << std.math.floatFractionalBits(T) + 4) : (five *= 5) {"),
     ("typed.zig", "orelse return .{ .min = null, .max = null };", "orelse return .{ .min = std.math.minInt(I), .max = null };"),
+    ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .inlined => error.DuplicateField,\n            .explicit => .explicit,\n"),
+    ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
+    ("document.zig", "            .explicit, .inlined => error.DuplicateField,\n", "            .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
+    ("document.zig", "            .inlined => error.DuplicateField,\n        };\n    }\n};", "            .inlined => state,\n        };\n    }\n};"),
+    ("document.zig", "            .implicit, .dotted => .dotted,\n", "            .implicit, .dotted => state,\n"),
+    ("toml_read.zig", "                _ = try (try lastTable(array)).state.passed();\n", "                _ = try lastTable(array);\n"),
+    ("toml_read.zig", "        const table = try self.newTable(.inlined);", "        const table = try self.newTable(.dotted);"),
+    ("toml_read.zig", "if (by == .header) .implicit else .dotted", "if (by == .header) .explicit else .dotted"),
+    ("toml_read.zig", "return depth + 1;", "return depth;"),
+    ("toml_read.zig", "        if (self.peek() != close) return error.UnexpectedToken;\n", ""),
+    ("toml_read.zig", "        if (self.eof()) return error.UnexpectedEndOfInput;\n        if (self.peek() != close)", "        if (self.peek() != close)"),
+    ("toml_read.zig", "        if (multiline) self.skipFirstNewline();\n", ""),
+    ("toml_read.zig", "        if (std.mem.startsWith(u8, rest, \"\\r\\n\")) self.index += 2;\n", ""),
+    ("toml_read.zig", "self.index < first + 5", "self.index < first + 3"),
+    ("toml_read.zig", "self.peek() == quote and self.index < first + 5", "self.peek() == quote"),
+    ("toml_read.zig", "if (self.index - first < 3) null", "if (self.index - first < 2) null"),
+    ("toml_read.zig", "'\\n' => if (!multiline) return error.InvalidStringCharacter,", "'\\n' => {},"),
+    ("toml_read.zig", "'\\r' => if (!multiline or self.peek() != '\\n') return", "'\\r' => if (!multiline) return"),
+    ("toml_read.zig", "'\\\\' => if (quote == '\"') {", "'\\\\' => if (true) {"),
+    ("toml_read.zig", "if (!multiline or !try self.skipLineEnd())", "if (!try self.skipLineEnd())"),
+    ("toml_read.zig", "            self.index = start;\n            return false;", "            return true;"),
+    ("toml_read.zig", "        if (std.mem.startsWith(u8, self.input, \"\\u{feff}\")) self.index = \"\\u{feff}\".len;\n", ""),
+    ("toml.zig", "std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)", "std.meta.Elem(Sequence) == u8"),
+    ("toml.zig", ".depth = self.depth };", ".depth = 0 };"),
+    ("toml.zig", "        self.first_member = false;\n    }\n\n    pub fn endStruct", "    }\n\n    pub fn endStruct"),
+    ("value.zig", "path.len + 1 else 0", "path.len else 0"),
+    ("value.zig", "            _ = try toml_format.deeper(depth);\n", ""),
+    ("value.zig", "try self.write(&child, item.object, try toml_format.deeper(inner));", "try self.write(&child, item.object, inner);"),
+    ("toml.zig", "try typed.serializeWithin(&inner, value, cfg, Format, .{});", "_ = cfg;\n        try typed.serializeWithin(&inner, value, .{}, Format, .{});"),
+    ("yaml.zig", "try typed.serializeWithin(&inner, value, cfg, Format, .{});", "_ = cfg;\n                try typed.serializeWithin(&inner, value, .{}, Format, .{});"),
+    ("yaml.zig", "try self.writer.writeAll(if (len == 0) \"[\" else \"[ \");", "try self.writer.writeAll(\"[ \");"),
+    ("yaml.zig", "self.depth = try deeper(self.depth);\n        try self.writer.writeAll(if", "self.depth += 1;\n        try self.writer.writeAll(if"),
+    ("yaml.zig", "if (index != 0) try self.writer.writeAll(\", \");", "if (index != 0) try self.writer.writeAll(\" \");"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,
@@ -1423,6 +1445,7 @@ MUTANTS = [
 # small, and its test would then take all the memory of the host.
 MEMORY_LIMIT = 2 * 1024**3
 CONTROL_EVERY = 25
+LIKELY_PARTS = 4
 HINTS = os.path.join("tests", "mutant_kills.json")
 WORK = os.path.join(ROOT, "tmp", "mutants")
 
@@ -1461,12 +1484,12 @@ class Run:
         self.indexes = iter(indexes)
         self.hints = json.load(open(HINTS)) if os.path.exists(HINTS) else {}
         self.found = {}
-        # The part that kills most mutants of each source file.
+        # The parts that kill most mutants of each source file.
         killers = collections.defaultdict(collections.Counter)
         for mutant in MUTANTS:
             if hint := self.hints.get(hint_key(mutant)):
                 killers[mutant[0]][hint[0]] += 1
-        self.likely = {name: parts.most_common(1)[0][0] for name, parts in killers.items()}
+        self.likely = {name: [(part, None) for part, _ in parts.most_common(LIKELY_PARTS)] for name, parts in killers.items()}
         self.killed = set()
         self.failure = None
         listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
@@ -1497,7 +1520,7 @@ class Worker(threading.Thread):
         self.shared = shared
         self.dir = os.path.join(WORK, str(number))
         self.caches = 0
-        self.limit = None
+        self.control_time = None
         self.verdicts = []
 
     def run(self):
@@ -1541,7 +1564,9 @@ class Worker(threading.Thread):
             process = subprocess.Popen(command, cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, preexec_fn=limit_memory)
             shared.processes.add(process)
         try:
-            output, _ = process.communicate(timeout=self.limit)
+            # One part takes less time than the control, which runs all.
+            limit = self.control_time and self.control_time * (3 if args == ("test",) else 1)
+            output, _ = process.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             kill(process)
             output, _ = process.communicate()
@@ -1563,8 +1588,8 @@ class Worker(threading.Thread):
         if status != 0:
             self.shared.stop(f"the source without a mutant fails:\n{output[-4000:]}")
             raise Stopped
-        if self.limit is None:
-            self.limit = 3 * (time.monotonic() - started)
+        if self.control_time is None:
+            self.control_time = time.monotonic() - started
         shutil.rmtree(old, ignore_errors=True)
         with self.shared.lock:
             for index, line, killed, hint in self.verdicts:
@@ -1593,17 +1618,19 @@ class Worker(threading.Thread):
 
     def killer(self, name, hint):
         """The step that kills the source as it is now, None when it survives, and the hint for the next run. `hint` is that of an earlier run."""
-        steps = [hint or (None, None), (self.shared.likely.get(name), None), ("test", None)]
-        for step, test in steps:
-            if step not in self.steps:
+        for part in [hint or (None, None), *self.shared.likely.get(name, []), ("test", None)]:
+            if part[0] not in self.steps:
                 continue
-            args = [step] if test is None else [step, f"-Dtest-filter={test}"]
-            if self.zig(*args)[0] == 0:
+            status, output = self.run_part(*part)
+            if status == 0:
                 continue
-            status, output = self.zig(*args)
-            if status != 0:
-                return step, hint_of(output, self.steps)
+            found = hint_of(output, self.steps)
+            if self.run_part(*(found or part))[0] != 0:
+                return part[0], found
         return None, None
+
+    def run_part(self, step, test):
+        return self.zig(step) if test is None else self.zig(step, f"-Dtest-filter={test}")
 
 
 def check():

@@ -11,6 +11,7 @@ const expectJsonText = support.expectJsonText;
 const expectCborError = support.expectCborError;
 const check = support.check;
 const wire = support.wire;
+const transcodeFromJson = support.transcodeFromJson;
 
 // ---- costs that an input could choose --------------------------------------------------------------------------
 
@@ -369,27 +370,24 @@ test "canonicalizeInto reads a key in chunks once, however many of them are empt
     try std.testing.expect(try secondsOf(Call{ .dst = dst, .scratch = scratch, .input = input.items, .expected = expected }) < 5);
 }
 
-test "a Value as TOML is refused when its table headers grow out of proportion, and not when it is only large" {
+test "a long key over many tables gives TOML in proportion to the Value" {
     const key: [10_000]u8 = @splat('k');
-    var discard: std.Io.Writer.Discarding = .init(&.{});
-    inline for (.{ .{ 5_000, true }, .{ 7_000, false } }) |case| {
-        var json: std.ArrayList(u8) = .empty;
-        defer json.deinit(allocator);
-        try json.print(allocator, "{{\"{s}\":[{{}}", .{key});
-        for (1..case[0]) |_| try json.appendSlice(allocator, ",{}");
-        try json.appendSlice(allocator, "]}");
-        var value = try zerde.value.parseSlice(zerde.json, allocator, json.items);
-        defer value.deinit(allocator);
-        const result = zerde.value.serialize(zerde.toml, &discard.writer, value);
-        if (case[1]) try result else try std.testing.expectError(error.TomlHeadersTooLarge, result);
-    }
-    // More header bytes than the fixed part, for as many tables: the path is short, so the room grows with them.
-    const item: zerde.Value = .{ .object = &.{} };
-    const items = try allocator.alloc(zerde.Value, 700_000);
-    defer allocator.free(items);
-    @memset(items, item);
-    var entries = [_]zerde.value.Entry{.{ .key = .{ .bytes = &@as([100]u8, @splat('m')), .allocated = false }, .value = .{ .array = items } }};
-    try zerde.value.serialize(zerde.toml, &discard.writer, .{ .object = &entries });
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(allocator);
+    try json.print(allocator, "{{\"{s}\":[{{}}", .{key});
+    for (1..100_000) |_| try json.appendSlice(allocator, ",{}");
+    try json.appendSlice(allocator, "]}");
+    var counter: std.Io.Writer.Discarding = .init(&.{});
+    try transcodeFromJson(zerde.toml, json.items, &counter.writer);
+    try std.testing.expect(counter.fullCount() < 2 * json.items.len);
+    // The worst case: the longest path that a header has.
+    json.clearRetainingCapacity();
+    try json.print(allocator, "{{\"{s}\":[{{}}", .{key[0..128]});
+    for (1..100_000) |_| try json.appendSlice(allocator, ",{}");
+    try json.appendSlice(allocator, "]}");
+    const before = counter.fullCount();
+    try transcodeFromJson(zerde.toml, json.items, &counter.writer);
+    try std.testing.expect(counter.fullCount() - before <= 45 * json.items.len);
 }
 
 test "max_items counts the keys and values of a TOML and a YAML document, as in JSON" {

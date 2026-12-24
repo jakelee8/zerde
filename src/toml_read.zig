@@ -32,7 +32,6 @@ pub const TomlDeserializer = document.Deserializer(struct {
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
         var parser = Parser{ .storage = storage, .input = input };
-        defer parser.path.deinit(storage.allocator);
         errdefer offset.* = parser.index;
         return .{ .root = .{ .table = try parser.parseDocument() } };
     }
@@ -114,10 +113,6 @@ const Parser = struct {
     storage: *document.Storage,
     input: []const u8,
     index: usize = 0,
-    /// The arrays open around the value being read.
-    depth: usize = 0,
-    /// The keys of the path being read, reused from line to line.
-    path: std.ArrayList(StringToken) = .empty,
 
     const Error = Allocator.Error || error{
         DuplicateField,
@@ -132,7 +127,6 @@ const Parser = struct {
         InvalidStringCharacter,
         InvalidBareKey,
         InvalidTomlState,
-        UnsupportedTomlFeature,
         TomlNestingTooDeep,
         TooManyItems,
     };
@@ -140,15 +134,16 @@ const Parser = struct {
     fn parseDocument(self: *Parser) Error!*Table {
         const root = try self.newTable(.explicit);
         var current_table = root;
+        if (std.mem.startsWith(u8, self.input, "\u{feff}")) self.index = "\u{feff}".len;
 
         while (true) {
             try self.skipTrivia();
             if (self.eof()) break;
 
-            if (self.peek() == '[') {
+            if (self.take('[')) {
                 current_table = try self.parseHeader(root);
             } else {
-                try self.parseKeyValue(current_table);
+                try self.parseKeyValue(current_table, 0);
             }
 
             try self.finishLine();
@@ -157,53 +152,38 @@ const Parser = struct {
         return root;
     }
 
+    /// The table that a header names, after its first bracket.
     fn parseHeader(self: *Parser, root: *Table) Error!*Table {
-        if (self.consume() != '[') return error.UnexpectedToken;
-        const array_of_tables = self.peek() == '[';
-        if (array_of_tables) _ = self.consume();
-
+        const array_of_tables = self.take('[');
         self.skipInlineSpace();
-        const path = try self.parseKeyPath();
-        self.skipInlineSpace();
-        if (self.consume() != ']') return error.UnexpectedToken;
-        if (array_of_tables and self.consume() != ']') return error.UnexpectedToken;
+        const place = try self.parseKeyPath(root, .header);
+        if (!self.take(']') or (array_of_tables and !self.take(']'))) return error.UnexpectedToken;
 
-        // A header may go through any table, and the last table of an array of tables.
-        var table = root;
-        for (path[0 .. path.len - 1]) |segment| {
-            table = if (table.find(segment.bytes)) |entry| switch (entry.value) {
-                .table => |child| child,
-                .array => |array| try lastTable(array),
-                else => return error.UnexpectedType,
-            } else try self.addTable(table, segment, .implicit);
-        }
-        const leaf = path[path.len - 1];
-        const entry = table.find(leaf.bytes);
-        if (array_of_tables) return self.appendTable(table, leaf, entry);
+        const entry = place.table.find(place.key.bytes);
+        if (array_of_tables) return self.appendTable(place, entry);
 
-        const found = entry orelse return self.addTable(table, leaf, .explicit);
+        const found = entry orelse return self.addTable(place, .explicit);
         switch (found.value) {
             .table => |child| {
-                // A table is named once, and a dotted key names it.
-                if (child.state != .implicit) return error.DuplicateField;
-                child.state = .explicit;
+                child.state = try child.state.named();
                 return child;
             },
             else => return error.UnexpectedType,
         }
     }
 
-    /// A new table at the end of the array of tables `leaf` of `table`, which `entry` is when it is there.
-    fn appendTable(self: *Parser, table: *Table, leaf: StringToken, entry: ?*document.Entry) Error!*Table {
+    /// A new table at the end of the array of tables at `place`, which `entry` is when it is there.
+    fn appendTable(self: *Parser, place: Place, entry: ?*document.Entry) Error!*Table {
         const array = if (entry) |found| switch (found.value) {
             .array => |array| blk: {
-                _ = try lastTable(array);
+                // An array of inline tables is whole.
+                _ = try (try lastTable(array)).state.passed();
                 break :blk array;
             },
             else => return error.UnexpectedType,
         } else blk: {
             const array = try self.storage.newArray();
-            try self.storage.addEntry(table, leaf, .{ .array = array });
+            try self.storage.addEntry(place.table, place.key, .{ .array = array });
             break :blk array;
         };
         const child = try self.newTable(.explicit);
@@ -211,34 +191,49 @@ const Parser = struct {
         return child;
     }
 
-    fn parseKeyValue(self: *Parser, current_table: *Table) Error!void {
-        const path = try self.parseKeyPath();
+    /// Reads `key = value` into `table`, with `depth` arrays and inline tables open around it.
+    fn parseKeyValue(self: *Parser, table: *Table, depth: usize) Error!void {
+        const place = try self.parseKeyPath(table, .dotted);
+        if (!self.take('=')) return error.UnexpectedToken;
         self.skipInlineSpace();
-        if (self.consume() != '=') return error.UnexpectedToken;
-        self.skipInlineSpace();
-
-        // A dotted key extends only the tables that dotted keys made. An array of tables is not one.
-        var table = current_table;
-        for (path[0 .. path.len - 1]) |segment| {
-            table = if (table.find(segment.bytes)) |entry| switch (entry.value) {
-                .table => |child| if (child.state == .dotted) child else return error.DuplicateField,
-                .array => return error.DuplicateField,
-                else => return error.UnexpectedType,
-            } else try self.addTable(table, segment, .dotted);
-        }
-        const value = try self.parseValue();
-        try self.storage.addEntry(table, path[path.len - 1], value);
+        try self.storage.addEntry(place.table, place.key, try self.parseValue(depth));
     }
 
-    fn newTable(self: *Parser, state: @FieldType(Table, "state")) Error!*Table {
+    /// Where a dotted path leads: the table that its last key is a member of.
+    const Place = struct { table: *Table, key: StringToken };
+
+    /// Reads a dotted path and the space after it, and goes from `table` through a table for each key but the last.
+    fn parseKeyPath(self: *Parser, start: *Table, comptime by: enum { header, dotted }) Error!Place {
+        var table = start;
+        while (true) {
+            const place: Place = .{ .table = table, .key = try self.parseKeyToken() };
+            self.skipInlineSpace();
+            if (!self.take('.')) return place;
+            self.skipInlineSpace();
+
+            const entry = table.find(place.key.bytes) orelse {
+                table = try self.addTable(place, if (by == .header) .implicit else .dotted);
+                continue;
+            };
+            table = switch (entry.value) {
+                .table => |child| child,
+                // The last table of an array of tables stands for it.
+                .array => |array| try lastTable(array),
+                else => return error.UnexpectedType,
+            };
+            table.state = try if (by == .header) table.state.passed() else table.state.extended();
+        }
+    }
+
+    fn newTable(self: *Parser, state: document.State) Error!*Table {
         const table = try self.storage.newTable();
         table.state = state;
         return table;
     }
 
-    fn addTable(self: *Parser, parent: *Table, key: StringToken, state: @FieldType(Table, "state")) Error!*Table {
+    fn addTable(self: *Parser, place: Place, state: document.State) Error!*Table {
         const table = try self.newTable(state);
-        try self.storage.addEntry(parent, key, .{ .table = table });
+        try self.storage.addEntry(place.table, place.key, .{ .table = table });
         return table;
     }
 
@@ -250,24 +245,10 @@ const Parser = struct {
         };
     }
 
-    /// The keys of a dotted path, at least one. They are valid until the next path is read.
-    fn parseKeyPath(self: *Parser) Error![]const StringToken {
-        self.path.clearRetainingCapacity();
-        try self.path.append(self.storage.allocator, try self.parseKeyToken());
-        while (true) {
-            self.skipInlineSpace();
-            if (self.peek() != '.') break;
-            _ = self.consume();
-            self.skipInlineSpace();
-            try self.path.append(self.storage.allocator, try self.parseKeyToken());
-        }
-
-        return self.path.items;
-    }
-
     fn parseKeyToken(self: *Parser) Error!StringToken {
         return switch (self.peek() orelse return error.UnexpectedEndOfInput) {
-            '"' => try self.parseStringToken(),
+            '"' => try self.parseString('"', false),
+            '\'' => try self.parseString('\'', false),
             else => try self.parseBareKey(),
         };
     }
@@ -286,13 +267,14 @@ const Parser = struct {
         };
     }
 
-    fn parseValue(self: *Parser) Error!Node {
+    /// The value here, with `depth` arrays and inline tables open around it.
+    fn parseValue(self: *Parser, depth: usize) Error!Node {
         return switch (self.peek() orelse return error.UnexpectedEndOfInput) {
-            '"' => .{ .string = try self.parseStringToken() },
-            '[' => try self.parseArray(),
+            inline '"', '\'' => |quote| .{ .string = if (self.opensMultiline(quote)) try self.parseString(quote, true) else try self.parseString(quote, false) },
+            '[' => .{ .array = try self.parseArray(depth) },
+            '{' => .{ .table = try self.parseInlineTable(depth) },
             't', 'f' => .{ .bool = try self.parseBool() },
             '-', '+', '0'...'9', 'i', 'n' => try self.parseNumber(),
-            '{', '\'' => error.UnsupportedTomlFeature,
             else => error.UnexpectedToken,
         };
     }
@@ -311,39 +293,43 @@ const Parser = struct {
         };
     }
 
-    fn parseArray(self: *Parser) Error!Node {
-        if (self.consume() != '[') return error.UnexpectedToken;
-        if (self.depth == document.max_nesting) return error.TomlNestingTooDeep;
-        self.depth += 1;
-        defer self.depth -= 1;
-
+    fn parseArray(self: *Parser, depth: usize) Error!*Array {
         const array = try self.storage.newArray();
-        try self.skipTrivia();
-        if (self.peek() == ']') {
-            _ = self.consume();
-            return .{ .array = array };
+        const inner = try self.open(depth);
+        while (!self.take(']')) {
+            try self.storage.addItem(array, try self.parseValue(inner));
+            try self.endItem(']');
         }
-
-        while (true) {
-            try self.storage.addItem(array, try self.parseValue());
-
-            try self.skipTrivia();
-            const next = self.consume() orelse return error.UnexpectedEndOfInput;
-            switch (next) {
-                ',' => {
-                    try self.skipTrivia();
-                    if (self.peek() == ']') {
-                        _ = self.consume();
-                        return .{ .array = array };
-                    }
-                },
-                ']' => return .{ .array = array },
-                else => return error.UnexpectedToken,
-            }
-        }
+        return array;
     }
 
-    /// A TOML 1.0 number: a decimal integer, a `0x`, `0o` or `0b` integer, a float, or `inf` and `nan` with an optional sign.
+    fn parseInlineTable(self: *Parser, depth: usize) Error!*Table {
+        const table = try self.newTable(.inlined);
+        const inner = try self.open(depth);
+        while (!self.take('}')) {
+            try self.parseKeyValue(table, inner);
+            try self.endItem('}');
+        }
+        return table;
+    }
+
+    /// Takes the bracket that opens an array or an inline table and what stands before its first item. Returns the depth inside it.
+    fn open(self: *Parser, depth: usize) Error!usize {
+        if (depth == document.max_nesting) return error.TomlNestingTooDeep;
+        self.index += 1;
+        try self.skipTrivia();
+        return depth + 1;
+    }
+
+    /// Takes what stands after an item: a comma and what stands before the next item, unless `close` follows.
+    fn endItem(self: *Parser, close: u8) Error!void {
+        try self.skipTrivia();
+        if (self.take(',')) return self.skipTrivia();
+        if (self.eof()) return error.UnexpectedEndOfInput;
+        if (self.peek() != close) return error.UnexpectedToken;
+    }
+
+    /// A number: a decimal integer, a `0x`, `0o` or `0b` integer, a float, or `inf` and `nan` with an optional sign.
     /// `_` may stand between two digits, and nowhere else. A decimal integer part has no leading zero (`0123`, `00.5`), a
     /// fraction or an exponent needs a digit (`1.`, `1e`), and a prefixed integer has no sign. The text is never rounded to
     /// decide what a number is: an integer and a float are each parsed from the text (`parseInt` skips the `_` that
@@ -429,9 +415,17 @@ const Parser = struct {
         }
     }
 
-    /// A basic string, borrowed from the input unless it has an escape.
-    fn parseStringToken(self: *Parser) Error!StringToken {
-        if (self.consume() != '"') return error.UnexpectedToken;
+    /// Whether the string at `quote` opens with three quotes.
+    fn opensMultiline(self: *Parser, comptime quote: u8) bool {
+        const rest = self.input[self.index + 1 ..];
+        return rest.len >= 2 and rest[0] == quote and rest[1] == quote;
+    }
+
+    /// The string at `quote`: a basic string (`"`) or a literal one (`'`), in one line or `multiline`. It is borrowed from the input
+    /// unless it has an escape.
+    fn parseString(self: *Parser, comptime quote: u8, comptime multiline: bool) Error!StringToken {
+        self.index += if (multiline) 3 else 1;
+        if (multiline) self.skipFirstNewline();
 
         const start = self.index;
         var chunk_start = start;
@@ -440,21 +434,54 @@ const Parser = struct {
         while (true) {
             const c = self.consume() orelse return error.UnexpectedEndOfInput;
             switch (c) {
-                '"' => {
-                    if (chunk_start == start) return .{ .bytes = self.input[start .. self.index - 1], .allocated = false };
-                    try builder.appendSlice(self.storage.allocator, self.input[chunk_start .. self.index - 1]);
+                quote => {
+                    const end = if (multiline) self.closeMultiline(quote) orelse continue else self.index - 1;
+                    if (chunk_start == start) return .{ .bytes = self.input[start..end], .allocated = false };
+                    try builder.appendSlice(self.storage.allocator, self.input[chunk_start..end]);
                     return .{ .bytes = try self.storage.keep(&builder), .allocated = true };
                 },
-                '\\' => {
+                '\\' => if (quote == '"') {
                     try builder.appendSlice(self.storage.allocator, self.input[chunk_start .. self.index - 1]);
-                    try self.appendEscape(&builder);
+                    if (!multiline or !try self.skipLineEnd()) try self.appendEscape(&builder);
                     chunk_start = self.index;
                 },
-                '\t' => {},
-                0...8, 10...31, 127 => return error.InvalidStringCharacter,
+                '\n' => if (!multiline) return error.InvalidStringCharacter,
+                '\r' => if (!multiline or self.peek() != '\n') return error.InvalidStringCharacter,
+                0...8, 11, 12, 14...31, 127 => return error.InvalidStringCharacter,
                 else => {},
             }
         }
+    }
+
+    /// The newline right after the opening quotes is not part of the string.
+    fn skipFirstNewline(self: *Parser) void {
+        const rest = self.input[self.index..];
+        if (std.mem.startsWith(u8, rest, "\n")) self.index += 1;
+        if (std.mem.startsWith(u8, rest, "\r\n")) self.index += 2;
+    }
+
+    /// Takes the quotes after the one just taken. The end of the string's content when they close it, else null. The last three of up
+    /// to five quotes close it, and those before them belong to it.
+    fn closeMultiline(self: *Parser, comptime quote: u8) ?usize {
+        const first = self.index - 1;
+        while (self.peek() == quote and self.index < first + 5) self.index += 1;
+        return if (self.index - first < 3) null else self.index - 3;
+    }
+
+    /// After a backslash: when only spaces stand between it and the end of the line, takes everything up to the next character that is no
+    /// space and no newline.
+    fn skipLineEnd(self: *Parser) Error!bool {
+        const start = self.index;
+        self.skipInlineSpace();
+        if (self.peek() != '\n' and self.peek() != '\r') {
+            self.index = start;
+            return false;
+        }
+        while (self.peek() == '\n' or self.peek() == '\r') {
+            self.consumeLineEnding() catch return error.InvalidStringCharacter;
+            self.skipInlineSpace();
+        }
+        return true;
     }
 
     fn appendEscape(self: *Parser, builder: *std.ArrayList(u8)) Error!void {
@@ -466,6 +493,8 @@ const Parser = struct {
             'n' => try builder.append(self.storage.allocator, '\n'),
             'r' => try builder.append(self.storage.allocator, '\r'),
             't' => try builder.append(self.storage.allocator, '\t'),
+            'e' => try builder.append(self.storage.allocator, '\x1b'),
+            'x' => try self.appendUnicodeEscape(builder, 2),
             'u' => try self.appendUnicodeEscape(builder, 4),
             'U' => try self.appendUnicodeEscape(builder, 8),
             else => return error.InvalidStringEscape,
@@ -563,6 +592,13 @@ const Parser = struct {
         const c = self.peek() orelse return null;
         self.index += 1;
         return c;
+    }
+
+    /// Takes `c` when it is next.
+    fn take(self: *Parser, c: u8) bool {
+        if (self.peek() != c) return false;
+        self.index += 1;
+        return true;
     }
 
     fn eof(self: *Parser) bool {

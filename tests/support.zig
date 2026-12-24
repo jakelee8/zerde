@@ -754,3 +754,33 @@ pub fn pieceRepeated(comptime piece: []const u8, count: usize) ![]u8 {
     for (0..count) |i| @memcpy(bytes[i * piece.len ..][0..piece.len], piece);
     return bytes;
 }
+
+/// The document that `input` holds, as the compact JSON of its dynamic value.
+pub fn expectDocument(comptime Format: type, input: []const u8, json: []const u8) !void {
+    var value = zerde.value.parseSlice(Format, allocator, input) catch |err| {
+        std.debug.print("refused with {s}: {f}\n", .{ @errorName(err), std.zig.fmtString(input) });
+        return err;
+    };
+    defer value.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.value.serialize(zerde.json, &out.writer, value);
+    try std.testing.expectEqualStrings(json, out.written());
+}
+
+pub fn expectDocumentError(comptime Format: type, expected: anyerror, input: []const u8) !void {
+    var value = zerde.value.parseSlice(Format, allocator, input) catch |err| {
+        if (err != expected) std.debug.print("{s} for: {f}\n", .{ @errorName(err), std.zig.fmtString(input) });
+        return std.testing.expectEqual(expected, err);
+    };
+    value.deinit(allocator);
+    std.debug.print("accepted: {f}\n", .{std.zig.fmtString(input)});
+    return error.TestExpectedError;
+}
+
+/// `json` as a value in `Format`, or the error of the write.
+pub fn transcodeFromJson(comptime Format: type, json: []const u8, out: *std.Io.Writer) !void {
+    var value = try zerde.value.parseSlice(zerde.json, allocator, json);
+    defer value.deinit(allocator);
+    try zerde.value.serialize(Format, out, value);
+}

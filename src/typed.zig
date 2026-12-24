@@ -157,6 +157,12 @@ pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: an
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
+/// `serializeInto` for a part of a value whose config is checked already: a format that writes some parts in another form does it with a
+/// serializer of another type.
+pub fn serializeWithin(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
+    try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
+}
+
 /// One step of a resumable write: `value` into the window `state.window` is the writer of, with `serializer` (which
 /// is kept between steps, since the JSON one holds where it is). `error.WindowFull` says the window is full at a
 /// token and the step is to be repeated with a fresh window, the same `value` and `state`; success says the value

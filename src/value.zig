@@ -405,84 +405,117 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, indent: usize) !void {
 fn writeToml(writer: *std.Io.Writer, value: Value) !void {
     if (value != .object) return error.TomlInvalidTopLevelType;
 
-    var state = TomlWriterState{
-        .writer = writer,
-    };
-    try state.writeTableBody(value.object);
+    var tables: TomlTables = .{ .writer = writer };
+    try tables.write(null, value.object, 1);
 }
 
-/// The bytes of keys, before quotes and escapes, that the table headers of one TOML output may hold: this many, and
-/// `toml_header_bytes_each` more for each table and each member. Every item of an array of tables repeats the whole path of its table, so a long key over many items gives output in
-/// the square of the value's size, and TOML has no shorter form that the TOML reader takes.
-const toml_header_bytes = 64 * 1024 * 1024;
-const toml_header_bytes_each = 128;
+/// The most bytes of the path in a table header, as written. A table or a list of tables with a longer one is written inline. Every item
+/// of a list of tables repeats the path, so without a bound the output grows with the square of the value.
+const toml_path_max = 128;
 
-const TomlWriterState = struct {
-    writer: *std.Io.Writer,
-    header_room: u64 = toml_header_bytes,
-    path: [document.max_nesting - 1][]const u8 = undefined, // the root is a container too
-    path_len: usize = 0,
-    wrote_anything: bool = false,
+/// The path of a table that is written with a header.
+const TomlPath = struct {
+    parent: ?*const TomlPath,
+    key: []const u8,
+    /// Its length as written.
+    len: u64,
 
-    fn writeTableHeader(self: *TomlWriterState, array_of_tables: bool) !void {
-        self.header_room += toml_header_bytes_each;
-        for (self.path[0..self.path_len]) |segment| {
-            self.header_room = std.math.sub(u64, self.header_room, segment.len) catch return error.TomlHeadersTooLarge;
-        }
-        if (self.wrote_anything) try self.writer.writeByte('\n');
-        try self.writer.writeAll(if (array_of_tables) "[[" else "[");
-        for (self.path[0..self.path_len], 0..) |segment, index| {
-            if (index != 0) try self.writer.writeByte('.');
-            try toml_format.writeKey(self.writer, segment);
-        }
-        try self.writer.writeAll(if (array_of_tables) "]]\n" else "]\n");
-        self.wrote_anything = true;
+    /// The path of the member `entry` of the table at `parent`, null when it has no header of its own: it is written as `key = value`.
+    fn of(parent: ?*const TomlPath, entry: Entry) !?TomlPath {
+        if (entry.value != .object and !isTomlArrayOfTables(entry.value)) return null;
+        var counter: std.Io.Writer.Discarding = .init(&.{});
+        try toml_format.writeKey(&counter.writer, entry.key.bytes);
+        const len = counter.fullCount() + if (parent) |path| path.len + 1 else 0;
+        return if (len > toml_path_max) null else .{ .parent = parent, .key = entry.key.bytes, .len = len };
     }
 
-    fn writeTableBody(self: *TomlWriterState, entries: []const Entry) !void {
-        self.header_room += toml_header_bytes_each * @as(u64, entries.len);
-        // Every member is a table, an array of tables or a value, so none is left out: a value that TOML cannot hold is an error.
+    /// Each key takes at least a byte and a dot, so this recurses at most `toml_path_max / 2` times.
+    fn write(self: *const TomlPath, writer: *std.Io.Writer) !void {
+        if (self.parent) |parent| {
+            try parent.write(writer);
+            try writer.writeByte('.');
+        }
+        try toml_format.writeKey(writer, self.key);
+    }
+};
+
+/// Writes the tables that have a header, and the root.
+const TomlTables = struct {
+    writer: *std.Io.Writer,
+    wrote_anything: bool = false,
+
+    /// The members of the table at `path`, which is the root when null. `depth` containers are open, this table included.
+    fn write(self: *TomlTables, path: ?*const TomlPath, entries: []const Entry, depth: usize) anyerror!void {
         for (entries) |entry| {
-            if (entry.value == .object or isTomlArrayOfTables(entry.value)) continue;
-            try toml_format.writeKey(self.writer, entry.key.bytes);
-            try self.writer.writeAll(" = ");
-            try writeTomlScalarLike(self.writer, entry.value);
+            if (try TomlPath.of(path, entry) != null) continue;
+            try writeTomlMember(self.writer, entry, depth);
             try self.writer.writeByte('\n');
             self.wrote_anything = true;
         }
 
         for (entries) |entry| {
+            const child = try TomlPath.of(path, entry) orelse continue;
+            const inner = try toml_format.deeper(depth);
             switch (entry.value) {
-                .object => |nested| {
-                    try self.pushPath(entry.key.bytes);
-                    try self.writeTableHeader(false);
-                    try self.writeTableBody(nested);
-                    self.popPath();
+                .object => |members| {
+                    try self.writeHeader(&child, "[", "]\n");
+                    try self.write(&child, members, inner);
                 },
-                .array => |items| {
-                    if (!isTomlArrayOfTables(entry.value)) continue;
-                    try self.pushPath(entry.key.bytes);
-                    for (items) |item| {
-                        try self.writeTableHeader(true);
-                        try self.writeTableBody(item.object);
-                    }
-                    self.popPath();
+                .array => |items| for (items) |item| {
+                    try self.writeHeader(&child, "[[", "]]\n");
+                    try self.write(&child, item.object, try toml_format.deeper(inner));
                 },
-                else => {},
+                else => unreachable, // `TomlPath.of` gave a path
             }
         }
     }
 
-    fn pushPath(self: *TomlWriterState, segment: []const u8) !void {
-        if (self.path_len == self.path.len) return error.TomlNestingTooDeep;
-        self.path[self.path_len] = segment;
-        self.path_len += 1;
-    }
-
-    fn popPath(self: *TomlWriterState) void {
-        self.path_len -= 1;
+    fn writeHeader(self: *TomlTables, path: *const TomlPath, open: []const u8, close: []const u8) !void {
+        if (self.wrote_anything) try self.writer.writeByte('\n');
+        try self.writer.writeAll(open);
+        try path.write(self.writer);
+        try self.writer.writeAll(close);
+        self.wrote_anything = true;
     }
 };
+
+fn writeTomlMember(writer: *std.Io.Writer, entry: Entry, depth: usize) !void {
+    try toml_format.writeKey(writer, entry.key.bytes);
+    try writer.writeAll(" = ");
+    try writeTomlInline(writer, entry.value, depth);
+}
+
+fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
+    switch (value) {
+        .null => return error.TomlNullUnsupported,
+        .bool => |b| try writer.writeAll(if (b) "true" else "false"),
+        .integer => |n| try writer.print("{}", .{n}),
+        .float => |n| try toml_format.writeFloat(writer, n),
+        .string => |s| try toml_format.writeBasicString(writer, s.bytes),
+        .bytes => |bytes| {
+            _ = try toml_format.deeper(depth);
+            try writeByteArray(writer, bytes.bytes, ", ");
+        },
+        .array => |items| {
+            const inner = try toml_format.deeper(depth);
+            try writer.writeByte('[');
+            for (items, 0..) |item, index| {
+                if (index != 0) try writer.writeAll(", ");
+                try writeTomlInline(writer, item, inner);
+            }
+            try writer.writeByte(']');
+        },
+        .object => |entries| {
+            const inner = try toml_format.deeper(depth);
+            try writer.writeByte('{');
+            for (entries, 0..) |entry, index| {
+                try writer.writeAll(if (index == 0) " " else ", ");
+                try writeTomlMember(writer, entry, inner);
+            }
+            try writer.writeAll(if (entries.len == 0) "}" else " }");
+        },
+    }
+}
 
 fn writeCbor(writer: *std.Io.Writer, value: Value) !void {
     switch (value) {
@@ -667,26 +700,6 @@ fn writeByteArray(writer: *std.Io.Writer, bytes: []const u8, comptime separator:
         try writer.print("{}", .{byte});
     }
     try writer.writeByte(']');
-}
-
-fn writeTomlScalarLike(writer: *std.Io.Writer, value: Value) !void {
-    switch (value) {
-        .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
-        .float => |n| try toml_format.writeFloat(writer, n),
-        .string => |s| try toml_format.writeBasicString(writer, s.bytes),
-        .bytes => |bytes| try writeByteArray(writer, bytes.bytes, ", "),
-        .array => |items| {
-            try writer.writeByte('[');
-            for (items, 0..) |item, index| {
-                if (index != 0) try writer.writeAll(", ");
-                try writeTomlScalarLike(writer, item);
-            }
-            try writer.writeByte(']');
-        },
-        .null => return error.TomlNullUnsupported,
-        .object => return error.TomlInlineTableUnsupported,
-    }
 }
 
 fn isTomlArrayOfTables(value: Value) bool {

@@ -280,6 +280,7 @@ pub fn build(b: *std.Build) void {
         "sorted_map_tests",
         "std_premises",
         "text_tests",
+        "toml_tests",
         "types_tests",
         "untagged_tests",
         "untagged_wire_tests",
@@ -325,7 +326,6 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },
         .{ "tests/compile_fail/wire_wide_open_enum.zig", "a non-exhaustive enum on the wire needs a tag type of at most 64 bits: wire_wide_open_enum.Wide" },
         .{ "tests/compile_fail/wire_validate_bytes.zig", "so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)" },
-        .{ "tests/compile_fail/toml_list_of_struct_lists.zig", "TOML has no form here for a list of lists of structs: toml_list_of_struct_lists.Grid" },
         .{ "tests/compile_fail/allowed_tags_tuple.zig", "so write it as `&.{...}`: allowed_tags" },
         .{ "tests/compile_fail/allowed_key_kinds_tuple.zig", "so write it as `&.{...}`: cbor.MapKeyKind" },
         .{ "tests/compile_fail/encode_unbounded.zig", "has no bound a decode can rely on: max_items" },
@@ -459,6 +459,17 @@ pub fn build(b: *std.Build) void {
     const install_transcode = b.addInstallArtifact(transcode_exe, .{});
     const transcode_step = b.step("transcode", "Build the zerde transcoder CLI");
     transcode_step.dependOn(&install_transcode.step);
+
+    // `--max-output` takes an output of exactly its size, and refuses one byte more with nothing on stdout.
+    for ([_][]const u8{ "6", "5" }, [_][]const u8{ "transcode-limit-fits", "transcode-limit-exceeded" }, [_]bool{ true, false }) |limit, name, fits| {
+        const run = b.addRunArtifact(transcode_exe);
+        run.addArgs(&.{ "--from", "json", "--to", "toml", "--max-output", limit });
+        run.setStdIn(.{ .bytes = "{\"a\":1}" });
+        run.expectStdOutEqual(if (fits) "a = 1\n" else "");
+        run.expectStdErrEqual(if (fits) "" else "error: OutputTooLarge\n");
+        run.expectExitCode(if (fits) 0 else 1);
+        suite.addPart(name, &run.step);
+    }
 
     // Benchmarks live in a separate executable so they can use a different root file.
     const bench_exe = b.addExecutable(.{

@@ -63,10 +63,9 @@
 - A CBOR write refuses extras with a key that is not definite text with the shortest head (`error.UnexpectedType`, `error.NonDeterministicEncoding`), and, where it merges them among the declared members, extras whose keys do not ascend.
 - The YAML reader takes a stated subset of YAML 1.2 and refuses the rest, which it read with data dropped or changed: anchors, aliases, tags, block scalars, flow mappings other than `{}`, complex keys, directives and a second document (`error.UnsupportedYamlFeature`), a line that nothing takes or that continues a scalar (`error.InvalidYamlIndentation`), text after a value and a plain scalar that holds `: ` or starts with an indicator (`error.UnexpectedToken`), an empty item of a flow sequence (`error.InvalidYamlFlowSequence`, `[1,]` is `[1]`) and a control character other than a tab (`error.InvalidYamlCharacter`).
 - YAML `yes`, `no`, `on`, `off`, `y` and `n` without quotes are text, which a `bool` field also reads. Booleans are `true` and `false`, capitalized or in capitals too; other spellings such as `tRue` are text. `Null` and `NULL` are null. A plain `# ...` after a value is a comment.
-- TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML 1.0 counts it, through headers and dotted keys (`error.DuplicateField`).
+- TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML counts it, through headers and dotted keys (`error.DuplicateField`).
 - TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers, in YAML and in TOML arrays also in a value that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).
 - The YAML writer quotes more strings and keys (a leading space or indicator, a bool word such as `y` or `no`, `<<`, a text that starts with `...` and a space) and escapes every control character (`\xNN`, `\uNNNN` for C1, U+2028, U+2029, U+FEFF). `indent_width` is at least 2, a sequence item pads its `-` to the width, and a struct that writes no field is `{}`.
-- A TOML write of a list of lists of structs is a compile error. It wrote a document that did not read back.
 - TOML and YAML writes refuse an integer outside the range of `i128` (`error.IntegerOverflow`) and more than 128 open containers, which their readers refuse.
 - A YAML integer outside the range of `i128` is `error.InvalidNumber` (it was read as text), and a hex float such as `0x1.8` is text (it was read as a number).
 - TOML and YAML writes refuse text that is not UTF-8 (`error.InvalidUtf8`), byte arrays and `ByteString` included.
@@ -75,7 +74,9 @@
 - `zerde-transcode` prints `error: NAME` and exits with status 1, with no stack trace, and writes nothing to stdout, when it fails.
 - The wire integer of a non-exhaustive enum holds every number of its tag type, so `enum(u16) { ok = 1, _ }` is a `u16` in `wire.Wire(T)`, where it was a `u8`. A number without a name trapped there, or became another value in ReleaseFast. A tag type whose width depends on the target, such as `usize` or `c_int`, counts as 64 bits, and one of more than 64 bits is a compile error on the wire.
 - A deserializer's `captureExtra` takes no allocator.
-- A TOML write of a `zerde.Value`, `zerde-transcode --to toml` included, refuses table headers of more than 64 MiB of keys, plus 128 bytes for each table and each member (`error.TomlHeadersTooLarge`). The bytes are those of the keys before they are quoted and escaped. A long key over many items gave an output in the square of the value's size.
+- A TOML or YAML list of enums with `enum_repr = .integer` is written as numbers (`[0, 1]`). It was written as names, which a read of the same type refuses.
+- `toml.TomlSerializer` is a struct. It was a function of a config type that it did not use.
+- A TOML write of a `zerde.Value`, `zerde-transcode --to toml` included, puts a table or a list of tables inline when its path takes more than 128 bytes in a header. A long key over many items gave an output in the square of the value's size. More than 128 open containers are `error.TomlNestingTooDeep`, also when bytes, which are written as an array, are the last of them.
 
 ### Added
 
@@ -157,6 +158,9 @@
 - `zerde.gather` (`encode`, `assemble`, `Ref`) writes a CBOR frame as a skeleton plus references to the byte strings and `Raw` items of at least `min_len` bytes that it leaves out. It uses caller regions and no allocator. `typed.serializeInto` takes a serializer the caller made.
 - `zerde.bulk`: word- and vector-at-a-time scans for the end of a JSON string, escaping by runs, and UTF-8 validation. The JSON and CBOR backends use them. Run `zig build bench-bulk` to benchmark them.
 - Read limit `max_items` for TOML and YAML, counted as in CBOR and JSON (`error.TooManyItems`). It is unbounded by default.
+- TOML reads take the whole of TOML 1.1 except dates and times. New are inline tables, over several lines too, literal strings and keys (`'...'`), multi-line strings (`"""` and `'''`), the escapes `\e` and `\xHH`, a byte order mark, and a dotted key into a table that only a longer header made. `error.UnsupportedTomlFeature` is gone.
+- TOML writes use inline tables where TOML has no other form: a typed list of lists of structs, and in a `zerde.Value` an object beside other values in an array or below another array.
+- `zerde-transcode --max-output BYTES` refuses a longer output (`error: OutputTooLarge`).
 
 ### Changed
 
@@ -223,7 +227,7 @@
 - The YAML writer misaligned the fields of a sequence item whose first field is a struct, wrote a struct without fields as null, wrote strings with control characters or a leading indicator that did not read back, put a `ByteString` value on the line below its key, and refused a root list of strings (`error.InvalidYamlState`).
 - A TOML or YAML read into `f80` or `f128` went through a double and changed the value. A repeated YAML key was reported at a later line. A TOML header with a space after `[` was refused.
 - The TOML writer wrote DEL raw, wrote an optional list of structs and a `ByteString` as tables that did not read back, and did not escape an enum name.
-- A TOML write of a `zerde.Value` left out a null and an array that holds an object among other items, without an error. They are `error.TomlNullUnsupported` and `error.TomlInlineTableUnsupported`.
+- A TOML write of a `zerde.Value` left out a null and an array that holds an object among other items, without an error. A null is `error.TomlNullUnsupported`, and such an array has inline tables.
 - A `zerde.Value` write did not compile for a 32-bit target, and one in BSON not for wasm32-freestanding.
 - A CBOR write of the least `i128` in a `zerde.Value` overflowed.
 - An `f80` read from JSON, TOML or YAML could be off by one in its last bit, for a number of 20 digits: `std.fmt.parseFloat` rounds those twice.
