@@ -8,6 +8,8 @@ const expectWritesBack = support.expectWritesBack;
 const expectAnyError = support.expectAnyError;
 const moving_allocator = support.moving_allocator;
 const pieceRepeated = support.pieceRepeated;
+const expectDocument = support.expectDocument;
+const expectDocumentError = support.expectDocumentError;
 
 // ---- ZON: nesting, text and numbers of untrusted documents -----------------------------------------------------------------------
 
@@ -110,29 +112,6 @@ test "a ZON number beyond the range of a double is refused in a dynamic value" {
 }
 
 // ---- TOML and YAML documents ------------------------------------------------------------------------------
-
-/// The document that `input` holds, as the compact JSON of its dynamic value.
-fn expectDocument(comptime Format: type, input: []const u8, json: []const u8) !void {
-    var value = zerde.value.parseSlice(Format, allocator, input) catch |err| {
-        std.debug.print("refused with {s}: {f}\n", .{ @errorName(err), std.zig.fmtString(input) });
-        return err;
-    };
-    defer value.deinit(allocator);
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-    try zerde.value.serialize(zerde.json, &out.writer, value);
-    try std.testing.expectEqualStrings(json, out.written());
-}
-
-fn expectDocumentError(comptime Format: type, expected: anyerror, input: []const u8) !void {
-    var value = zerde.value.parseSlice(Format, allocator, input) catch |err| {
-        if (err != expected) std.debug.print("{s} for: {f}\n", .{ @errorName(err), std.zig.fmtString(input) });
-        return std.testing.expectEqual(expected, err);
-    };
-    value.deinit(allocator);
-    std.debug.print("accepted: {f}\n", .{std.zig.fmtString(input)});
-    return error.TestExpectedError;
-}
 
 test "YAML reads its subset as YAML 1.2 does" {
     const cases = [_][2][]const u8{
@@ -338,7 +317,7 @@ test "TOML refuses control characters, a lone CR and tables defined twice" {
     for (cases) |case| try expectDocumentError(zerde.toml, case[0], case[1]);
 }
 
-test "TOML reads tables as TOML 1.0 defines them" {
+test "TOML reads tables as TOML defines them" {
     const cases = [_][2][]const u8{
         // A header may name the parent of a table that has one already, once.
         .{ "[a.b]\nx = 1\n[a]\ny = 2\n", "{\"a\":{\"b\":{\"x\":1},\"y\":2}}" },
@@ -422,7 +401,7 @@ fn DocumentEverywhere(comptime Format: type) type {
 }
 
 test "TOML and YAML documents are freed after a failed allocation" {
-    const toml = "\"a\\n\" = \"b\\t\"\nc.d = [[\"e\\n\"], [1]]\n[f.g]\nh = 1\n[[i]]\nj = \"\\u00e9\"\n[[i]]\nk0 = 0\nk1 = 1\nk2 = 2\nk3 = 3\nk4 = 4\nk5 = 5\nk6 = 6\nk7 = 7\nk8 = 8\nk9 = 9\nka = 1\nkb = 2\nkc = 3\nkd = 4\nke = 5\nkf = 6\nkg = 7\n";
+    const toml = "\"a\\n\" = \"b\\t\"\nc.d = [[\"e\\n\"], [1]]\nl = { m.n = [{ \"o\\n\" = \"\"\"p\\\n\"\"\" }], q = 1 }\n[f.g]\nh = 1\n[[i]]\nj = \"\\u00e9\"\n[[i]]\nk0 = 0\nk1 = 1\nk2 = 2\nk3 = 3\nk4 = 4\nk5 = 5\nk6 = 6\nk7 = 7\nk8 = 8\nk9 = 9\nka = 1\nkb = 2\nkc = 3\nkd = 4\nke = 5\nkf = 6\nkg = 7\n";
     const yaml = "\"a\\n\": \"b\\t\"\nc:\n  d: [[\"e\\n\"], [1]]\n  f:\n  - g: 'h''i'\n    j: {}\n  - - 1\nk0: 0\nk1: 1\nk2: 2\nk3: 3\nk4: 4\nk5: 5\nk6: 6\nk7: 7\nk8: 8\nk9: 9\nka: 1\nkb: 2\nkc: 3\nkd: 4\nke: 5\n";
     try std.testing.checkAllAllocationFailures(moving_allocator, DocumentEverywhere(zerde.toml).parse, .{@as([]const u8, toml)});
     try std.testing.checkAllAllocationFailures(moving_allocator, DocumentEverywhere(zerde.yaml).parse, .{@as([]const u8, yaml)});

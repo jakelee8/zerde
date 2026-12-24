@@ -1,0 +1,2 @@
+name = "grid"
+rows = [[{ x = 1, tags = ["a", "b"] }, { x = 2, tags = [] }], [], [{ x = 3, tags = ["c"] }]]

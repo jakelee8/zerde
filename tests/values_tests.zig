@@ -4,8 +4,11 @@ const std = @import("std");
 const zerde = @import("zerde");
 const support = @import("support.zig");
 const allocator = std.testing.allocator;
+const longName = support.longName;
 const moving_allocator = support.moving_allocator;
 const pieceRepeated = support.pieceRepeated;
+const expectDocument = support.expectDocument;
+const transcodeFromJson = support.transcodeFromJson;
 
 // ---- what a write accepts reads back: nesting, repeated keys, float-zero keys, out of memory --------------------------------
 
@@ -427,26 +430,84 @@ test "a CBOR write refuses extras that a read would not take back" {
 
 // ---- A dynamic value is written whole or refused -------------------------------------------------------------------------------------
 
-/// `json` as a value in `Format`, or the error of the write.
-fn transcodeFromJson(comptime Format: type, json: []const u8, out: *std.Io.Writer) !void {
-    var value = try zerde.value.parseSlice(zerde.json, allocator, json);
-    defer value.deinit(allocator);
-    try zerde.value.serialize(Format, out, value);
-}
-
 fn expectTranscodeError(comptime Format: type, expected: anyerror, json: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try std.testing.expectError(expected, transcodeFromJson(Format, json, &out.writer));
 }
 
-test "a TOML write of a dynamic value drops nothing: what TOML cannot hold is an error" {
-    try expectTranscodeError(zerde.toml, error.TomlInlineTableUnsupported, "{\"b\":[1,{\"c\":2}]}");
-    try expectTranscodeError(zerde.toml, error.TomlInlineTableUnsupported, "{\"b\":[{\"c\":2},1]}");
-    try expectTranscodeError(zerde.toml, error.TomlInlineTableUnsupported, "{\"b\":[[{\"c\":2}]]}");
+/// `json` as a value is written as the TOML document `text`, which reads back as the same value.
+fn expectTomlText(json: []const u8, text: []const u8) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try transcodeFromJson(zerde.toml, json, &out.writer);
+    try std.testing.expectEqualStrings(text, out.written());
+    try expectDocument(zerde.toml, text, json);
+}
+
+test "a TOML write of a dynamic value uses an inline table where a table has no other form" {
+    try expectTomlText("{\"b\":[1,{\"c\":2,\"d\":\"x\"}]}", "b = [1, { c = 2, d = \"x\" }]\n");
+    try expectTomlText("{\"b\":[{\"c\":2},1]}", "b = [{ c = 2 }, 1]\n");
+    try expectTomlText("{\"b\":[[{\"c\":{\"d e\":[{}]}}]]}", "b = [[{ c = { \"d e\" = [{}] } }]]\n");
+    try expectTomlText("{\"b\":[{\"c\":[[],[{}]]}]}", "[[b]]\nc = [[], [{}]]\n");
     try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"b\":[null]}");
     try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"b\":null}");
     try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"a\":{\"b\":null}}");
+    try expectTranscodeError(zerde.toml, error.TomlNullUnsupported, "{\"a\":[1,{\"b\":null}]}");
+}
+
+test "a TOML header has a path of at most 128 bytes, and a table with a longer one is inline" {
+    const k63 = comptime longName(63, 'k');
+    const k64 = comptime longName(64, 'k');
+    const k65 = comptime longName(65, 'k');
+    const k128 = comptime longName(128, 'k');
+    const k129 = comptime longName(129, 'k');
+    try expectTomlText("{\"" ++ k128 ++ "\":{\"x\":1}}", "[" ++ k128 ++ "]\nx = 1\n");
+    try expectTomlText("{\"" ++ k129 ++ "\":{\"x\":1}}", k129 ++ " = { x = 1 }\n");
+    try expectTomlText("{\"" ++ k129 ++ "\":[{\"x\":{\"y\":1}},{}]}", k129 ++ " = [{ x = { y = 1 } }, {}]\n");
+    // The dot between two keys counts, and so do the quotes and the escapes of a key.
+    try expectTomlText("{\"" ++ k63 ++ "\":{\"" ++ k64 ++ "\":{}}}", "[" ++ k63 ++ "]\n\n[" ++ k63 ++ "." ++ k64 ++ "]\n");
+    try expectTomlText("{\"" ++ k63 ++ "\":{\"" ++ k65 ++ "\":{}}}", "[" ++ k63 ++ "]\n" ++ k65 ++ " = {}\n");
+    try expectTomlText("{\"" ++ k65[0..62] ++ " " ++ k63 ++ "\":{}}", "[\"" ++ k65[0..62] ++ " " ++ k63 ++ "\"]\n");
+    try expectTomlText("{\"" ++ k63 ++ " " ++ k63 ++ "\":{}}", "\"" ++ k63 ++ " " ++ k63 ++ "\" = {}\n");
+    // A header after an inline sibling has the path of its own table again.
+    try expectTomlText("{\"a\":{\"" ++ k129 ++ "\":{},\"b\":{}},\"c\":{}}", "[a]\n" ++ k129 ++ " = {}\n\n[a.b]\n\n[c]\n");
+}
+
+test "a TOML write of a dynamic value counts every container that its read opens" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Value = zerde.Value;
+    // The root is one container, a list of tables is two, and bytes are read back as a list.
+    const Case = struct { value: Value, lists: bool, tables: bool, most: usize };
+    for ([_]Case{
+        .{ .value = .{ .integer = 1 }, .lists = true, .tables = false, .most = 127 },
+        .{ .value = .{ .object = &.{} }, .lists = true, .tables = true, .most = 63 },
+        .{ .value = .{ .integer = 1 }, .lists = false, .tables = true, .most = 128 },
+        .{ .value = .{ .bytes = .{ .bytes = "x", .allocated = false } }, .lists = false, .tables = true, .most = 127 },
+    }) |case| for ([_]usize{ case.most, case.most + 1 }) |count| {
+        var value = case.value;
+        for (0..count) |level| {
+            if (case.lists) {
+                const items = try arena.dupe(Value, &.{value});
+                value = .{ .array = items };
+            }
+            // The outermost container is the root table.
+            if (case.tables or level + 1 == count) {
+                const entries = try arena.dupe(zerde.value.Entry, &.{.{ .key = .{ .bytes = "a", .allocated = false }, .value = value }});
+                value = .{ .object = entries };
+            }
+        }
+        var out: std.Io.Writer.Allocating = .init(arena);
+        const result = zerde.value.serialize(zerde.toml, &out.writer, value);
+        if (count > case.most) {
+            try std.testing.expectError(error.TomlNestingTooDeep, result);
+        } else {
+            try result;
+            _ = try zerde.value.parseSlice(zerde.toml, arena, out.written());
+        }
+    };
 }
 
 test "a dynamic value's keys, text and numbers are refused where the format cannot hold them" {
@@ -589,29 +650,22 @@ const RandomValue = struct {
     }
 };
 
-/// `value` as `Format` reads it back: TOML puts the tables of an object after its other members, and ZON has one form for an empty
-/// array and an empty object.
-fn asReadBack(comptime Format: type, arena: std.mem.Allocator, value: zerde.Value) anyerror!zerde.Value {
+/// `value` without what a round trip through `Format` can change: the order of the members in TOML, which are sorted here, and the kind
+/// of an empty container in ZON, which has one form for both.
+fn withoutForm(comptime Format: type, arena: std.mem.Allocator, value: zerde.Value) anyerror!zerde.Value {
     switch (value) {
         .array => |items| {
             if (Format == zerde.zon and items.len == 0) return .{ .object = &.{} };
             const copy = try arena.alloc(zerde.Value, items.len);
-            for (copy, items) |*item, from| item.* = try asReadBack(Format, arena, from);
+            for (copy, items) |*item, from| item.* = try withoutForm(Format, arena, from);
             return .{ .array = copy };
         },
         .object => |entries| {
             const copy = try arena.alloc(zerde.value.Entry, entries.len);
-            for (copy, entries) |*entry, from| entry.* = .{ .key = from.key, .value = try asReadBack(Format, arena, from.value) };
+            for (copy, entries) |*entry, from| entry.* = .{ .key = from.key, .value = try withoutForm(Format, arena, from.value) };
             if (Format == zerde.toml) std.sort.insertion(zerde.value.Entry, copy, {}, struct {
                 fn less(_: void, a: zerde.value.Entry, b: zerde.value.Entry) bool {
-                    return !isTable(a.value) and isTable(b.value);
-                }
-                fn isTable(member: zerde.Value) bool {
-                    return switch (member) {
-                        .object => true,
-                        .array => |items| items.len > 0 and items[0] == .object,
-                        else => false,
-                    };
+                    return std.mem.lessThan(u8, a.key.bytes, b.key.bytes);
                 }
             }.less);
             return .{ .object = copy };
@@ -635,7 +689,7 @@ test "a random dynamic value is refused by a write or reads back equal, in every
             if (zerde.value.serialize(Format, &out.writer, value)) |_| {
                 written[index] += 1;
                 const back = try zerde.value.parseSlice(Format, arena, out.written());
-                if (!(try asReadBack(Format, arena, value)).eql(back)) {
+                if (!(try withoutForm(Format, arena, value)).eql(try withoutForm(Format, arena, back))) {
                     std.debug.print("{s}:\n{s}\n", .{ @typeName(Format), out.written() });
                     return error.TestUnexpectedResult;
                 }

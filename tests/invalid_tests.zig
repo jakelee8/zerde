@@ -55,6 +55,14 @@ test "invalid toml corpus: truncated_array.toml" {
     try invalid.expectTextParseFails(zerde.toml, CountDoc, "truncated_array.toml", @embedFile("corpus_invalid/toml/truncated_array.toml"), .{}, .{});
 }
 
+test "invalid toml corpus: truncated_inline_table.toml" {
+    try invalid.expectTextParseFails(zerde.toml, CountDoc, "truncated_inline_table.toml", @embedFile("corpus_invalid/toml/truncated_inline_table.toml"), .{}, .{});
+}
+
+test "invalid toml corpus: inline_table_missing_comma.toml" {
+    try invalid.expectTextParseFails(zerde.toml, CountDoc, "inline_table_missing_comma.toml", @embedFile("corpus_invalid/toml/inline_table_missing_comma.toml"), .{}, .{});
+}
+
 test "invalid toml corpus: unterminated_nested_array.toml" {
     try invalid.expectTextParseFails(zerde.toml, CountDoc, "unterminated_nested_array.toml", @embedFile("corpus_invalid/toml/unterminated_nested_array.toml"), .{}, .{});
 }

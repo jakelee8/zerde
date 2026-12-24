@@ -65,7 +65,7 @@ pub fn main() !void {
 | MessagePack | yes | yes | yes | yes | Typed MessagePack path |
 | JSON | yes | yes | yes | yes | Fully typed fast path, benchmarked against `std.json`; canonical form of RFC 8785 (JCS) |
 | ZON | yes | yes | yes | no | Typed ZON path, benchmarked against `std.zon`; slice parse currently owns decoded strings |
-| TOML | yes | yes | yes | yes | A subset of TOML 1.0: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
+| TOML | yes | yes | yes | yes | Reads TOML 1.1 without dates and times, writes TOML 1.0: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
 | CBOR | yes | yes | yes | yes | Default write, or the deterministic encoding of RFC 8949 §4.2.1 (`WriteConfig.deterministic`); lenient or strict read |
 | YAML | yes | yes | yes | yes | A subset of YAML 1.2: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
 
@@ -154,9 +154,9 @@ Then use it like:
 ./zig-out/bin/zerde-transcode --from json --to yaml crew.json
 ```
 
-It currently supports `json`, `zon`, `toml`, `yaml`, `cbor`, `bson`, and `msgpack`. `--canonical` with `--to json` writes RFC 8785 text (see [Canonical JSON](docs/formats.md#canonical-json-rfc-8785)); `--help` says which numbers it refuses.
+It currently supports `json`, `zon`, `toml`, `yaml`, `cbor`, `bson`, and `msgpack`. `--canonical` with `--to json` writes RFC 8785 text (see [Canonical JSON](docs/formats.md#canonical-json-rfc-8785)); `--help` says which numbers it refuses. `--max-output BYTES` bounds the output (`error: OutputTooLarge`). Set it for input that is not trusted: TOML can take some 45 times the bytes of a JSON input and 134 times those of a CBOR one. For BSON it bounds the output and not the memory, because a BSON write builds the document first.
 
-When the input does not parse, or the output format cannot hold the value, it prints `error: NAME` to stderr, writes nothing to stdout and exits with status 1. The same rules hold for a write of a `zerde.Value`: a null or an object inside an array has no form in TOML (`error.TomlNullUnsupported`, `error.TomlInlineTableUnsupported`), an infinity or a NaN none in JSON (`error.NonFiniteFloat`), a key with a NUL byte none in BSON and ZON (`error.InvalidBsonKey`, `error.InvalidZonKey`), and text is UTF-8 everywhere (`error.InvalidUtf8`).
+When the input does not parse, or the output format cannot hold the value, it prints `error: NAME` to stderr, writes nothing to stdout and exits with status 1. The same rules hold for a write of a `zerde.Value`: a null has no form in TOML (`error.TomlNullUnsupported`), an infinity or a NaN none in JSON (`error.NonFiniteFloat`), a key with a NUL byte none in BSON and ZON (`error.InvalidBsonKey`, `error.InvalidZonKey`), and text is UTF-8 everywhere (`error.InvalidUtf8`).
 
 ## Memory and ownership
 
@@ -191,7 +191,7 @@ What you set for your own case:
 
 `trusted_text` skips the UTF-8 check. Set it only for bytes that have been checked before.
 
-What each reader refuses is in [docs/formats.md](docs/formats.md): [CBOR and JSON](docs/formats.md#what-the-cbor-and-json-readers-accept), [the binary format, MessagePack and BSON](docs/formats.md#what-the-binary-format-messagepack-and-bson-readers-accept), [TOML and YAML](docs/formats.md#what-the-toml-and-yaml-readers-accept) and [ZON](docs/formats.md#what-the-zon-reader-accepts). TOML and YAML are subsets, and what they leave out is an error and never read as something else.
+What each reader refuses is in [docs/formats.md](docs/formats.md): [CBOR and JSON](docs/formats.md#what-the-cbor-and-json-readers-accept), [the binary format, MessagePack and BSON](docs/formats.md#what-the-binary-format-messagepack-and-bson-readers-accept), [TOML and YAML](docs/formats.md#what-the-toml-and-yaml-readers-accept) and [ZON](docs/formats.md#what-the-zon-reader-accepts). YAML is a subset and TOML lacks dates and times. What they leave out is an error and never read as something else.
 
 ## Customization
 

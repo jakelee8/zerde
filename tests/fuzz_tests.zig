@@ -196,6 +196,8 @@ const toml_invalid_corpus: []const []const u8 = &.{
     @embedFile("corpus_invalid/toml/truncated_array.toml"),
     @embedFile("corpus_invalid/toml/unterminated_nested_array.toml"),
     @embedFile("corpus_invalid/toml/duplicate_escaped_key.toml"),
+    @embedFile("corpus_invalid/toml/truncated_inline_table.toml"),
+    @embedFile("corpus_invalid/toml/inline_table_missing_comma.toml"),
 };
 
 const yaml_invalid_corpus: []const []const u8 = &.{
@@ -462,6 +464,8 @@ test "mutated documents in every format" {
         @embedFile("corpus/toml/array_of_tables.toml"),
         @embedFile("corpus/toml/escaped_string.toml"),
         @embedFile("corpus/toml/nested_inline_arrays.toml"),
+        @embedFile("corpus/toml/array_nested_objects.toml"),
+        "'a b' = 'c\\'\nd = \"\"\"\ne \\\n f\"\"\"\"\ng = '''\nh'i'''\nj = { k.l = \"\\x41\\e\", # m\n n = [{}], }\n[o.p]\n[o]\nq.r = 1\n",
     });
     try exerciseMutations(zerde.yaml, &.{
         @embedFile("corpus/yaml/object_deep_mix.yaml"),

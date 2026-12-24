@@ -72,6 +72,42 @@ pub const Entry = struct {
 /// the count.
 const index_threshold = 16;
 
+/// How TOML made a table, which says what may add to it later. Anything else is a table defined twice (`error.DuplicateField`).
+pub const State = enum {
+    /// A longer header went through it. A header may name it, which makes it `explicit`. A dotted key may go through it, which makes it `dotted`.
+    implicit,
+    /// A dotted key went through it. Dotted keys and headers may go through it, and no header may name it.
+    dotted,
+    /// A header named it, or it is the root. Headers may go through it, and nothing else.
+    explicit,
+    /// It is an inline table, which is whole where it stands.
+    inlined,
+
+    /// The state after a header names the table.
+    pub fn named(state: State) error{DuplicateField}!State {
+        return switch (state) {
+            .implicit => .explicit,
+            .dotted, .explicit, .inlined => error.DuplicateField,
+        };
+    }
+
+    /// The state after a dotted key goes through the table.
+    pub fn extended(state: State) error{DuplicateField}!State {
+        return switch (state) {
+            .implicit, .dotted => .dotted,
+            .explicit, .inlined => error.DuplicateField,
+        };
+    }
+
+    /// The state after a header goes through the table.
+    pub fn passed(state: State) error{DuplicateField}!State {
+        return switch (state) {
+            .implicit, .dotted, .explicit => state,
+            .inlined => error.DuplicateField,
+        };
+    }
+};
+
 /// The members of a table or a mapping, in the order of the text.
 ///
 /// The index orders the entries by key with comparisons only: a hash without a secret seed can be attacked with keys that
@@ -80,8 +116,7 @@ const index_threshold = 16;
 pub const Table = struct {
     entries: std.ArrayList(Entry) = .empty,
     order: std.ArrayList(u32) = .empty,
-    /// How TOML made the table: as the parent of a header's table, by a dotted key, or by a header (the root included).
-    state: enum { implicit, dotted, explicit } = .implicit,
+    state: State = .implicit,
     /// The table that the storage made before this one.
     older: ?*Table = null,
 

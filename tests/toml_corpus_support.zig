@@ -133,6 +133,11 @@ const MixedScalarsDoc = struct {
     code: [4]u8,
 };
 
+const NestedObjectsDoc = struct {
+    name: []const u8,
+    rows: []const []const struct { x: u8, tags: []const []const u8 },
+};
+
 const EscapedStringDoc = struct {
     value: []const u8,
 };
@@ -165,6 +170,7 @@ pub fn expectRoundTripMatches(comptime case_name: []const u8, input: []const u8)
     if (comptime std.mem.eql(u8, case_name, "array_string.toml")) return corpus.expectTextRoundTrip(zerde.toml, MembersDoc, case_name, input, .{}, .{});
     if (comptime std.mem.eql(u8, case_name, "array_enum.toml")) return corpus.expectTextRoundTrip(zerde.toml, RolesDoc, case_name, input, .{}, .{});
     if (comptime std.mem.eql(u8, case_name, "nested_inline_arrays.toml")) return corpus.expectTextRoundTrip(zerde.toml, InlineArraysDoc, case_name, input, .{}, .{});
+    if (comptime std.mem.eql(u8, case_name, "array_nested_objects.toml")) return corpus.expectTextRoundTrip(zerde.toml, NestedObjectsDoc, case_name, input, .{}, .{});
     if (comptime std.mem.eql(u8, case_name, "nested_table.toml")) return corpus.expectTextRoundTrip(zerde.toml, ServiceDoc, case_name, input, .{ .rename_all = .snake_case }, .{});
     if (comptime std.mem.eql(u8, case_name, "empty_nested_table.toml")) return corpus.expectTextRoundTrip(zerde.toml, EmptyMetadataDoc, case_name, input, .{}, .{});
     if (comptime std.mem.eql(u8, case_name, "array_of_tables.toml")) return corpus.expectTextRoundTrip(zerde.toml, EndpointsDoc, case_name, input, .{ .rename_all = .snake_case }, .{});
