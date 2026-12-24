@@ -1647,10 +1647,10 @@ class Worker(threading.Thread):
 
 
 def first_error(output):
-    if "but not found:" in output:
-        return "[the expected compile error is gone]"
     error = re.search(r"error: \S.*", output)
-    return f"[{error[0][:160]}]" if error else "[no error line]"
+    if not error:
+        return "[the expected compile error is gone]" if "but not found:" in output else "[no error line]"
+    return f"[{error[0][:160]}]"
 
 
 def check():
