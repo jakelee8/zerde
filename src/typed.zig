@@ -192,6 +192,8 @@ pub fn serializeResumable(
     state: *ResumeState,
 ) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
+    // No level holds a presence byte or a tag written ahead of its value, so a step that stops between them writes it twice.
+    if (comptime @hasDecl(Format, "has_no_names")) @compileError("a resumable write writes JSON or CBOR, not " ++ @typeName(Format));
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 
@@ -224,6 +226,8 @@ pub fn structFieldOrder(
     const count = info.field_names.len;
     var order: [count]usize = undefined;
     for (0..count) |index| order[index] = index;
+    // Bytes without names are read in declaration order.
+    if (@hasDecl(Format, "has_no_names")) return order;
     const field_order = meta.effectiveFieldOrder(T, cfg, policy);
     if (field_order == .declaration) return order;
 
@@ -482,9 +486,16 @@ fn serializeValue(
             try reserveRoom(rc, atomic_room);
             try serializer.emitInteger(value);
         },
-        .float, .comptime_float => {
+        .float => {
             try reserveRoom(rc, atomic_room);
             try serializer.emitFloat(value);
+        },
+        // Written as the `f64` it rounds to, which every format has. One that rounds to infinity, or to zero, is another number.
+        .comptime_float => {
+            const narrowed: f64 = value;
+            if (comptime std.math.isInf(narrowed) or (narrowed == 0 and value != 0)) @compileError("this number has no `f64`; give it a float type that holds it");
+            try reserveRoom(rc, atomic_room);
+            try serializer.emitFloat(narrowed);
         },
         .optional => |info| {
             if (@typeInfo(info.child) == .optional) {
@@ -532,13 +543,12 @@ fn serializeValue(
                 inline else => |payload, tag| {
                     const key = comptime meta.effectiveFieldKey(T, @tagName(tag), cfg);
                     const Payload = @TypeOf(payload);
-                    if (comptime key == .integer and !@hasDecl(SerializerType, "supports_integer_keys")) {
-                        @compileError("format " ++ @typeName(SerializerType) ++ " does not support integer keys: " ++ @typeName(T));
-                    }
-                    if (comptime @hasDecl(SerializerType, "unions_by_number")) {
+                    if (comptime @hasDecl(SerializerType, "has_no_names")) {
                         // A format without names writes the number of the tag, as of an enum, and then the payload.
                         try serializer.emitEnum(std.meta.Tag(T), tag);
                         if (Payload != void) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                    } else if (comptime key == .integer and !@hasDecl(SerializerType, "supports_integer_keys")) {
+                        @compileError("format " ++ @typeName(SerializerType) ++ " does not support integer keys: " ++ @typeName(T));
                     } else if (Payload == void) {
                         try reserveRoom(rc, keyRoom(key));
                         switch (comptime key) {
@@ -698,7 +708,7 @@ fn serializeValue(
 
                             if (comptime meta.isExtrasField(T, field_name)) continue;
                             if (SerializerType.includeStructField(T, field_type, pass)) {
-                                if (!omitField(T, field_name, field_type, cfg, @field(value, field_name))) field_count += 1;
+                                if (!omitField(SerializerType, T, field_name, field_type, cfg, @field(value, field_name))) field_count += 1;
                             }
                         }
                     }
@@ -724,10 +734,14 @@ fn serializeValue(
                     if (SerializerType.includeStructField(T, field_type, pass)) {
                         const field_value = @field(value, field_name);
                         // Omission is decided by the typed layer so formats do not duplicate that policy.
-                        const omitted = omitField(T, field_name, field_type, cfg, field_value);
+                        const omitted = omitField(SerializerType, T, field_name, field_type, cfg, field_value);
+                        // The key is what a format with names writes; without them only the member's place counts.
+                        const key: meta.FieldKey = comptime if (@hasDecl(SerializerType, "has_no_names"))
+                            .{ .text = field_name }
+                        else
+                            meta.effectiveFieldKey(T, field_name, cfg);
                         // Also before an omitted member: an extra may not stand in for it.
                         if (comptime merge_extras) {
-                            const key = comptime meta.effectiveFieldKey(T, field_name, cfg);
                             if (comptime extras_order == .utf16) {
                                 try serializer.emitExtrasBeforeName(&extras, comptime key.text);
                             } else {
@@ -739,8 +753,8 @@ fn serializeValue(
                             written += 1;
                             if (!resumable or mine >= level.index) {
                                 if (level.phase == 0) {
-                                    try reserveRoom(rc, keyRoom(comptime meta.effectiveFieldKey(T, field_name, cfg)));
-                                    level.flag = switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
+                                    try reserveRoom(rc, keyRoom(key));
+                                    level.flag = switch (comptime key) {
                                         .text => |emitted_name| try beginMember(serializer, T, emitted_name, field_type, field_value),
                                         .integer => |emitted_key| if (@hasDecl(SerializerType, "supports_integer_keys"))
                                             try serializer.beginStructFieldInteger(T, emitted_key, field_type)
@@ -751,10 +765,13 @@ fn serializeValue(
                                 }
                                 if (level.phase == 1) {
                                     if (level.flag) {
-                                        // A present nested optional field is written as its inner optional: null is
-                                        // a value there, and the outer null was omitted above.
+                                        // A nested optional field is written as its inner optional, where null is a value. A format
+                                        // with names has omitted the outer null above; one without them marks the outer optional.
                                         if (comptime isNestedOptional(field_type)) {
-                                            try serializeValue(serializer, field_value.?, cfg, Format, order_policy, rc);
+                                            if (comptime @hasDecl(SerializerType, "has_no_names")) {
+                                                try serializer.beginOptional(field_value != null);
+                                                if (field_value) |inner| try serializeValue(serializer, inner, cfg, Format, order_policy, rc);
+                                            } else try serializeValue(serializer, field_value.?, cfg, Format, order_policy, rc);
                                         } else {
                                             try serializeValue(serializer, field_value, cfg, Format, order_policy, rc);
                                         }
@@ -762,7 +779,7 @@ fn serializeValue(
                                     level.phase = 2;
                                 }
                                 try reserveRoom(rc, atomic_room);
-                                switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
+                                switch (comptime key) {
                                     .text => |emitted_name| try serializer.endStructField(T, emitted_name, field_type),
                                     .integer => try serializer.endStructField(T, field_name, field_type),
                                 }
@@ -823,7 +840,7 @@ fn serializeUntagged(
 
 /// A compile error for an untagged union in a format whose input states no kind of value.
 fn assertUntaggedReadable(comptime F: type, comptime T: type) void {
-    if (@hasDecl(F, "unions_by_number")) @compileError("an untagged union goes by the kind of a value, which this format does not state: " ++ @typeName(T));
+    if (@hasDecl(F, "has_no_names")) @compileError("an untagged union goes by the kind of a value, which this format does not state: " ++ @typeName(T));
 }
 
 /// The items of an array or slice, as an array of `Child`, going on from the item a resumable write stopped in.
@@ -946,9 +963,10 @@ pub fn isNestedOptional(comptime T: type) bool {
 }
 
 /// Whether a struct field is left out of the output. The field's `optional` policy decides for a
-/// plain optional; a nested optional (`??T`) is absent when its outer optional is null.
-fn omitField(comptime T: type, comptime field_name: []const u8, comptime FieldType: type, comptime cfg: anytype, value: FieldType) bool {
-    if (@typeInfo(FieldType) != .optional) return false;
+/// plain optional; a nested optional (`??T`) is absent when its outer optional is null. A format without names leaves none
+/// out: its reader could not tell which.
+fn omitField(comptime SerializerType: type, comptime T: type, comptime field_name: []const u8, comptime FieldType: type, comptime cfg: anytype, value: FieldType) bool {
+    if (@typeInfo(FieldType) != .optional or @hasDecl(SerializerType, "has_no_names")) return false;
     if (comptime isNestedOptional(FieldType)) return value == null;
     return switch (comptime meta.effectiveOptionalPolicy(T, field_name, cfg)) {
         .lenient => meta.effectiveOmitNullFields(T, cfg) and value == null,
@@ -1315,7 +1333,7 @@ fn deserializeUnion(
     const integer_keys = comptime unionHasIntegerKeys(T, info, cfg);
     assertIntegerKeys(T, DeserializerType, integer_keys);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.unionValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
-    if (comptime @hasDecl(DeserializerType, "unions_by_number")) return deserializeNumberedUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    if (comptime @hasDecl(DeserializerType, "has_no_names")) return deserializeNumberedUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
     switch (try deserializer.peekKind()) {
         .string => {
@@ -1535,7 +1553,7 @@ fn anyIntegerKey(comptime T: type, comptime names: anytype, comptime cfg: anytyp
 }
 
 fn assertIntegerKeys(comptime T: type, comptime DeserializerType: type, comptime needed: bool) void {
-    if (needed and !@hasDecl(DeserializerType, "supports_integer_keys")) {
+    if (needed and !@hasDecl(DeserializerType, "supports_integer_keys") and !@hasDecl(DeserializerType, "has_no_names")) {
         @compileError("format " ++ @typeName(DeserializerType) ++ " does not support integer keys: " ++ @typeName(T));
     }
 }
@@ -2157,7 +2175,14 @@ fn deserializeStruct(
         errdefer freePartialStruct(s, T, allocator, dest, &ordered_seen, borrowed_strings);
 
         inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
-            try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
+            // Every member is there, so the outer null of a nested optional is a presence byte of its own.
+            if (comptime !isNestedOptional(field_type)) {
+                try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
+            } else if (try readNullIfPresent(deserializer)) {
+                try s.none(field_type, &@field(dest.*, field_name));
+            } else {
+                try deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            }
             ordered_seen[i] = true;
         }
 
