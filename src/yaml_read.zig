@@ -276,7 +276,11 @@ const Parser = struct {
                 entry = .explicit;
             } else {
                 try checkStart(line.content, .block);
-                entry = .{ .keyed = try self.splitEntry(line.content) orelse break };
+                entry = .{ .keyed = try self.splitEntry(line.content) orelse {
+                    // A collection here is a key, which `scanValue` refuses as one, or else a line that no node takes.
+                    if (line.content[0] == '[' or line.content[0] == '{') _ = try self.scanValue(line.content, .block, indent + 1);
+                    break;
+                } };
             }
         }
 
@@ -420,8 +424,12 @@ const Parser = struct {
                 const quoted = try self.parseQuoted(text, min_indent);
                 return .{ .node = .{ .string = quoted.token }, .rest = quoted.rest };
             },
-            '[' => return self.parseFlowSequence(text, min_indent),
-            '{' => return self.parseFlowMapping(text, min_indent),
+            '[', '{' => {
+                const flow = try if (text[0] == '[') self.parseFlowSequence(text, min_indent) else self.parseFlowMapping(text, min_indent);
+                // A colon behind it in a block makes it a key.
+                if (context == .block and entryRest(flow.rest) != null) return error.UnsupportedYamlFeature;
+                return flow;
+            },
             // Not a comment, since no white space stands before it: only an item of a flow sequence or a value of a flow
             // mapping can start with one here.
             '#' => return error.InvalidYamlFlowSequence,
@@ -554,7 +562,7 @@ const Parser = struct {
         self.next = continuation.next;
     }
 
-    /// The block scalar with the header `header`, in a node whose parent is at the column before `min_indent`. Its content is
+    /// The block scalar with the header `header`, whose further lines are indented by at least `min_indent`. Its content is
     /// indented as its first line that is not blank is, or by the indicator of the header from the parent's column.
     fn parseBlockScalar(self: *Parser, header: []const u8, min_indent: usize) Error!StringToken {
         const folded = header[0] == '>';
@@ -567,9 +575,11 @@ const Parser = struct {
                     chomping = if (sign == '-') .strip else .keep;
                     continue;
                 },
-                // The parent is at `min_indent - 1`, which is -1 at the root.
+                // The indicator counts from the parent's column, `min_indent - 1`, and from column 0 for the root. YAML 1.2.2
+                // puts the root at column -1 (9.1), but PyYAML, go-yaml and js-yaml count from 0 and write it so for a root
+                // string that starts with a space or a line break.
                 '1'...'9' => |digit| if (indent == null) {
-                    indent = min_indent + (digit - '0') - 1;
+                    indent = (min_indent -| 1) + (digit - '0');
                     continue;
                 },
                 else => {},
@@ -694,6 +704,7 @@ const Parser = struct {
             if (rest.len != 0 and rest[0] == ':' and (quoted or endsIndicator(rest, 1, .flow))) {
                 rest = try self.flowSpace(rest[1..], min_indent);
                 if (rest.len != 0 and rest[0] != ',' and rest[0] != '}') {
+                    if (rest[0] == '#') return error.InvalidYamlFlowMapping;
                     const scanned = try self.scanValue(rest, .flow, min_indent);
                     value = scanned.node;
                     rest = try self.flowSpace(scanned.rest, min_indent);
@@ -1016,7 +1027,7 @@ fn endsToken(text: []const u8, index: usize) bool {
 }
 
 /// Whether the `-`, `?` or `:` before `index` is an indicator and no part of a plain scalar: white space or the end of the
-/// line follows it, or in a flow sequence a flow indicator.
+/// line follows it, or in a flow collection a flow indicator.
 fn endsIndicator(text: []const u8, index: usize, comptime context: Context) bool {
     return endsToken(text, index) or (context == .flow and isFlowIndicator(text[index]));
 }

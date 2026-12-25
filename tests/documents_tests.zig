@@ -187,7 +187,7 @@ test "a YAML bool word is text that a bool field reads" {
 test "YAML refuses what its subset does not have" {
     const Case = struct { anyerror, []const u8 };
     const cases = [_]Case{
-        // Anchors, aliases, tags, block scalars, collections as keys, reserved indicators.
+        // Anchors, aliases, tags, collections as keys, reserved indicators.
         .{ error.UnsupportedYamlFeature, "a: &x 1\n" },
         .{ error.UnsupportedYamlFeature, "b: *x\n" },
         .{ error.UnsupportedYamlFeature, "a: !!str 1\n" },
@@ -233,7 +233,7 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnexpectedToken, "a: [1] x\n" },
         .{ error.UnexpectedToken, "a: {} x\n" },
         .{ error.UnexpectedToken, "\"a\":1\n" },
-        .{ error.UnexpectedToken, "[a]: 1\n" },
+        .{ error.UnsupportedYamlFeature, "[a]: 1\n" },
         .{ error.UnexpectedToken, "a: b: c\n" },
         .{ error.UnexpectedToken, "a: b:\n" },
         .{ error.UnexpectedToken, "a: : b\n" },

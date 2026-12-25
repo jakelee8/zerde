@@ -156,7 +156,7 @@ test "a YAML flow mapping is read" {
     try expectRefusedAll(error.ExpectedMappingKey, &.{ "a: {: 1}\n", "a: {? : 1}\n", "a: {? }\n", "a: {?\n , b}\n" });
     try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "a: {[b]: 1}\n", "a: {{}: 1}\n", "a: {? [b]: 1}\n", "a: {!!str b: 1}\n", "a: {&x b: 1}\n", "a: {b: *x}\n", "a: {!!binary aGk=: 1}\n" });
     try expectRefusedAll(error.DuplicateField, &.{"a: {b: 1, \"b\": 2}\n"});
-    try expectRefusedAll(error.UnexpectedToken, &.{ "{a: 1}: 2\n", "a: {b: 1} c\n" });
+    try expectRefusedAll(error.UnexpectedToken, &.{"a: {b: 1} c\n"});
 }
 
 test "a YAML flow collection goes over lines that are indented more than its parent" {
@@ -297,7 +297,7 @@ test "a YAML scalar or flow collection may follow `---` on its line" {
         .{ "--- # c\na: 1\n", "{\"a\":1}" },
     });
     try expectRefusedAll(error.InvalidYamlIndentation, &.{ "--- a: 1\n", "--- \"a\": 1\n", "--- - a\n", "--- ? a\n" });
-    try expectRefusedAll(error.UnexpectedToken, &.{"--- [a]: 1\n"});
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{"--- [a]: 1\n"});
     try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "--- !!str a\n", "--- &x a\n", "--- 1\n--- 2\n", "a\n--- b\n" });
     try expectRefusedAll(error.InvalidYamlIndentation, &.{"--- [a]\nb: 1\n"});
 }
@@ -369,4 +369,27 @@ test "a YAML !!binary node goes to a variant that is a byte array" {
     };
     const got = try zerde.parseSlice(zerde.yaml, Either, allocator, "!!binary aGk=");
     try std.testing.expectEqualStrings("hi", &got.fixed);
+}
+
+test "a YAML flow collection is refused as a key wherever it stands" {
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{
+        "[a]: 1\n",
+        "{a: 1}: 2\n",
+        "k:\n  [a]: 1\n",
+        "- [a]: 1\n",
+        "a: 1\n[b]: 2\n",
+        "- a: 1\n  {b: c} : 2\n",
+        "a: 1\n[b,\n  c]: 2\n",
+    });
+    try expectRefusedAll(error.UnexpectedToken, &.{"[a]:1\n"});
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "a: 1\n[b]\n", "a: 1\n{}\n" });
+    try expectRefusedAll(error.InvalidYamlFlowMapping, &.{"{\"a\":#b}\n"});
+}
+
+test "the indentation indicator of a YAML root block scalar counts from column 0" {
+    try expectAll(&.{
+        .{ "|2\n    one\n  two\n", "\"  one\\ntwo\\n\"" },
+        .{ "--- |1\n  one\n", "\" one\\n\"" },
+        .{ ">1-\n one\n", "\"one\"" },
+    });
 }

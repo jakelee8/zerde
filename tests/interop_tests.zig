@@ -416,3 +416,18 @@ test "what YAML encoders write for long strings, line breaks and bytes is read" 
         .{ .key = &@as([130]u8, @splat('k')), .value = 1 },
     } }, python_keys);
 }
+
+test "a root YAML block scalar with an indentation indicator is read as its writer means it" {
+    // PyYAML 6.0.5: yaml.safe_dump(V, default_style="|") for V = " a\nb" and "\na\nb", with default_style=">" and, for the
+    // first, with explicit_start=True
+    try expectRead(zerde.yaml, []const u8, " a\nb", "|2-\n   a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, "\na\nb", "|2-\n\n  a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, " a\nb", ">2-\n   a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, "\na\nb", ">2-\n\n  a\n\n  b\n");
+    try expectRead(zerde.yaml, []const u8, " a\nb", "--- |2-\n   a\n  b\n");
+    // go-yaml 3.0.1: yaml.Marshal(" a\nb")
+    try expectRead(zerde.yaml, []const u8, " a\nb", "|4-\n     a\n    b\n");
+    // js-yaml 4.1.0: dump(V) for the two
+    try expectRead(zerde.yaml, []const u8, " a\nb", "|2-\n   a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, "\na\nb", "|-\n\n  a\n  b\n");
+}
