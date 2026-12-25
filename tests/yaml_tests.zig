@@ -308,3 +308,13 @@ test "a YAML !!binary scalar may follow `---` on its line" {
         try std.testing.expectEqualStrings("hi", got.bytes);
     }
 }
+
+// ---- tabs ---------------------------------------------------------------------------------------------------------
+
+test "a tab does not indent a YAML block collection behind `-`, `?` or `:`" {
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "-\t- 1\n", "- \t- 1\n", "-\ta: 1\n", "- \t\"a\": 1\n", "-\t? a\n", "? a\n:\t- b\n", "? a\n: \tb: 1\n" });
+    try expectAll(&.{
+        .{ "-\t-1\n- \t[a]\n-\t\"b\"\n", "[-1,[\"a\"],\"b\"]" },
+        .{ "?\ta\n:\tb\n", "{\"a\":\"b\"}" },
+    });
+}

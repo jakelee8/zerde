@@ -294,7 +294,7 @@ const Parser = struct {
             const next = self.current orelse return error.ExpectedMappingKey;
             if (next.indent < indent or (next.indent == indent and !isSequenceLine(next.content))) return error.ExpectedMappingKey;
         } else {
-            self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+            self.enterRest(indent, line.content, rest);
         }
 
         const content = self.current.?.content;
@@ -326,8 +326,7 @@ const Parser = struct {
         if (line.indent != indent or line.content[0] != ':' or !endsToken(line.content, 1)) return .null;
         const rest = trimStart(line.content[1..]);
         if (rest.len == 0 or rest[0] == '#') return self.parseEntryValue(indent, rest);
-        // What follows on the line is a node at its own column, a mapping or a sequence too.
-        self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+        self.enterRest(indent, line.content, rest);
         return self.parseNode(indent + 1);
     }
 
@@ -363,14 +362,21 @@ const Parser = struct {
                     if (next.indent > indent) value = try self.parseNode(indent + 1);
                 }
             } else {
-                // The item's content is a node at its own column, so this line becomes the first line of that node.
-                self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+                self.enterRest(indent, line.content, rest);
                 value = try self.parseNode(indent + 1);
             }
             try self.storage.addItem(array, value);
         }
 
         return array;
+    }
+
+    /// Makes `rest`, which follows the `-`, `?` or `:` that starts `content`, the line at hand: it is a node at its own column, a
+    /// mapping or a sequence too. A block collection has its indentation there, so it opens none when a tab stands before it
+    /// (YAML 1.2.2 sections 6.1 and 8.2.1).
+    fn enterRest(self: *Parser, indent: usize, content: []const u8, rest: []const u8) void {
+        const column = content.len - rest.len;
+        self.current = .{ .indent = indent + column, .content = rest, .opens_block = std.mem.findScalar(u8, content[1..column], '\t') == null };
     }
 
     /// The key at the start of `content` and what follows its colon, or null when `content` is not the entry of a mapping.
