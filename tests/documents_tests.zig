@@ -500,7 +500,7 @@ test "a YAML string that reads as something else is written quoted" {
 }
 
 test "a YAML string or key that starts as a number or a date does is written quoted" {
-    // go-yaml, js-yaml or PyYAML reads each of the first ones, written plain, as another type or as a marker.
+    // go-yaml, js-yaml or PyYAML reads each of these, written plain, as another type or as a marker, but for the last two.
     for ([_][]const u8{ "1_", "+1_0_", "-1_", "._e1", "0X1_", "0b+1", "0o-7", "2001-01-01", "---g", "1.2.3", "9 lives" }) |text| {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
