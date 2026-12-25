@@ -198,7 +198,7 @@ test "a YAML scalar key behind `? ` is read" {
     try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "? [a]\n: 1\n", "? {a: 1}\n", "? - a\n", "?\n- a\n", "? a: 1\n", "? \"a\": 1\n", "? ? a\n", "? !!binary aGk=\n: 1\n", "? &x a\n" });
     try expectRefusedAll(error.ExpectedMappingKey, &.{ "?\n: 1\n", "?\n", "a:\n  ?\nb: 1\n", "? a\n: b\n: c\n" });
     try expectRefusedAll(error.DuplicateField, &.{"a: 1\n? a\n: 2\n"});
-    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "a: [b]\n  ? c\n" });
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{"a: [b]\n  ? c\n"});
     try expectRefusedAll(error.UnexpectedToken, &.{"? a\n : b\n"});
 }
 
