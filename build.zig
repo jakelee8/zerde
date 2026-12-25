@@ -219,7 +219,7 @@ pub fn build(b: *std.Build) void {
     // `zig build test` exercises the library as a package module.
     const debug_host = optimize == .debug and target.query.isNative();
     const strip = b.option(bool, "strip", "Build the tests without debug info (default: unless the build is Debug for this host)") orelse !debug_host;
-    const compile_mib: usize = if (debug_host) 320 else if (strip) 760 else 1472;
+    const compile_mib: usize = if (debug_host) 352 else if (strip) 832 else 1500;
     const suite: Suite = .{
         .b = b,
         .step = b.step("test", "Run zerde tests"),
