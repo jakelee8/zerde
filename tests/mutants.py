@@ -953,7 +953,9 @@ MUTANTS = [
     ("number_text.zig", "4 * (digits_seen - 1 - last_index) + last_zero_bits", "last_zero_bits"),
     ("number_text.zig", "return std.math.cast(T, signed) orelse error.IntegerOverflow;", "return @bitCast(@as(@Int(.unsigned, @typeInfo(T).int.bits), @truncate(@as(@Int(.unsigned, @typeInfo(@TypeOf(signed)).int.bits), @bitCast(signed)))));"),
     # YAML and TOML numbers, and floats written so that they read back.
-    ("yaml_read.zig", "const hex = hasHexPrefix(text);", "const hex = false;"),
+    ("yaml_read.zig", "'x' => {},\n        else => {", "else => {"),
+    ("yaml_read.zig", "'X', 'O', 'B' => return .string,", "'X', 'O', 'B' => {},"),
+    ("yaml_read.zig", "'o' => if (digits.len != text.len) return .string,", "'o' => {},"),
     ("yaml_read.zig", "if (specialFloat(text)) |value| return .{ .float_word = value };", "if (specialFloat(text)) |value| if (false) return .{ .float_word = value };"),
     ("yaml_read.zig", "{ \".inf\", \".Inf\", \".INF\" }", "{ \".inf\", \".Inf\" }"),
     ("yaml_read.zig", "{ \".nan\", \".NaN\", \".NAN\" }", "{ \".nan\", \".NaN\" }"),
