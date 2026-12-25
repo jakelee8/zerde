@@ -289,6 +289,13 @@ test "YAML refuses what its subset does not have" {
     for (cases) |case| try expectDocumentError(zerde.yaml, case[0], case[1]);
 }
 
+test "of two faults in a YAML document the first one is reported" {
+    // The second line's fault is found before the third's, though the third's is one that needs no parse.
+    try expectDocumentError(zerde.yaml, error.UnsupportedYamlFeature, "a: *x\nb: 1\n\tc: 2\n");
+    try expectDocumentError(zerde.yaml, error.InvalidYamlString, "a: 'x\n---\n");
+    try expectDocumentError(zerde.yaml, error.UnsupportedYamlFeature, "a: &x 1\nb: \x00\n");
+}
+
 test "TOML refuses control characters, a lone CR and tables defined twice" {
     const Case = struct { anyerror, []const u8 };
     const cases = [_]Case{

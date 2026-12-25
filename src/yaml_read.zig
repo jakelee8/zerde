@@ -29,6 +29,7 @@ pub const ReadConfig = struct {
 
 const Line = struct {
     indent: usize,
+    /// The line without its indentation and trailing white space.
     content: []const u8,
 };
 
@@ -37,15 +38,12 @@ pub const YamlDeserializer = document.Deserializer(struct {
     pub const state_error = error.InvalidYamlState;
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
-        var parser = Parser{ .storage = storage, .input = input };
-        defer parser.lines.deinit(storage.allocator);
-        parser.loadLines() catch |err| {
+        var parser = Parser{ .storage = storage, .input = input, .next = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0 };
+        return parser.parse() catch |err| {
             // Allocation failures have no input position, so the offset stays unset for them.
-            offset.* = parser.failure_offset;
+            if (err != error.OutOfMemory) offset.* = parser.errorOffset();
             return err;
         };
-        errdefer offset.* = parser.errorOffset();
-        return .{ .root = try parser.parseDocument(), .empty = parser.lines.items.len == 0 };
     }
 });
 
@@ -136,11 +134,15 @@ const Scanned = struct {
 const Parser = struct {
     storage: *document.Storage,
     input: []const u8,
-    lines: std.ArrayList(Line) = .empty,
-    line_index: usize = 0,
+    /// The line at hand, the one line of lookahead; null at the end of the input.
+    current: ?Line = null,
+    /// The input offset at which the line after `current` starts.
+    next: usize,
+    /// Where the one document is: before its first line or marker, in it, or behind its `...`.
+    state: enum { before, started, ended } = .before,
     /// The collections open around the node being read.
     depth: usize = 0,
-    /// Input offset at which `loadLines` rejected the document, if the failure has a position.
+    /// Input offset of a failure that is not at the line at hand.
     failure_offset: ?usize = null,
 
     const Error = Allocator.Error || error{
@@ -158,30 +160,38 @@ const Parser = struct {
         TooManyItems,
     };
 
-    /// Input offset of the line being parsed, or the end of input once all lines are consumed.
+    /// Input offset of the failure: the one that was set, or else the line being parsed, or the end of input once all lines are
+    /// consumed.
     fn errorOffset(self: *const Parser) usize {
-        if (self.line_index >= self.lines.items.len) return self.input.len;
-        return @intFromPtr(self.lines.items[self.line_index].content.ptr) - @intFromPtr(self.input.ptr);
+        if (self.failure_offset) |offset| return offset;
+        const line = self.current orelse return self.input.len;
+        return self.offsetOf(line.content);
     }
 
-    fn parseDocument(self: *Parser) Error!Node {
-        if (self.lines.items.len == 0) return .null;
+    /// Where `text`, a slice of the input, starts in it.
+    fn offsetOf(self: *const Parser, text: []const u8) usize {
+        return @intFromPtr(text.ptr) - @intFromPtr(self.input.ptr);
+    }
+
+    fn parse(self: *Parser) Error!document.Parsed {
+        try self.advance();
+        if (self.current == null) return .{ .root = .null, .empty = true };
         const root = try self.parseNode();
         // A line that no node took is misplaced, or continues a scalar of more than one line.
-        if (self.line_index < self.lines.items.len) return error.InvalidYamlIndentation;
-        return root;
+        if (self.current != null) return error.InvalidYamlIndentation;
+        return .{ .root = root };
     }
 
     /// The node that starts on the current line.
     fn parseNode(self: *Parser) Error!Node {
-        const line = self.lines.items[self.line_index];
+        const line = self.current.?;
         if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
 
         try checkStart(line.content, .block);
         if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, first) };
 
         const value = try self.parseInlineValue(line.content);
-        self.line_index += 1;
+        try self.advance();
         return value;
     }
 
@@ -197,16 +207,15 @@ const Parser = struct {
 
         var entry = first;
         while (true) {
-            const key_line = self.line_index;
+            const key_line = self.current.?.content;
             const value = try self.parseEntryValue(indent, entry.rest);
             self.storage.addEntry(table, entry.key, value) catch |err| {
                 // The error is at the repeated key, not behind its value.
-                self.line_index = key_line;
+                self.failure_offset = self.offsetOf(key_line);
                 return err;
             };
 
-            if (self.line_index >= self.lines.items.len) break;
-            const line = self.lines.items[self.line_index];
+            const line = self.current orelse break;
             if (line.indent != indent or isSequenceLine(line.content)) break;
             try checkStart(line.content, .block);
             entry = try self.splitEntry(line.content) orelse break;
@@ -219,14 +228,13 @@ const Parser = struct {
     fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!Node {
         if (rest.len != 0 and rest[0] != '#') {
             const value = try self.parseInlineValue(rest);
-            self.line_index += 1;
+            try self.advance();
             return value;
         }
 
         // The block below: more indented, or a sequence at the key's own column.
-        self.line_index += 1;
-        if (self.line_index < self.lines.items.len) {
-            const next = self.lines.items[self.line_index];
+        try self.advance();
+        if (self.current) |next| {
             if (next.indent > indent or (next.indent == indent and isSequenceLine(next.content))) return self.parseNode();
         }
         return .null;
@@ -237,20 +245,19 @@ const Parser = struct {
         defer self.depth -= 1;
         const array = try self.storage.newArray();
 
-        while (self.line_index < self.lines.items.len) {
-            const line = self.lines.items[self.line_index];
+        while (self.current) |line| {
             if (line.indent != indent or !isSequenceLine(line.content)) break;
 
             const rest = trimStart(line.content[1..]);
             var value: Node = .null;
             if (rest.len == 0 or rest[0] == '#') {
-                self.line_index += 1;
-                if (self.line_index < self.lines.items.len and self.lines.items[self.line_index].indent > indent) {
-                    value = try self.parseNode();
+                try self.advance();
+                if (self.current) |next| {
+                    if (next.indent > indent) value = try self.parseNode();
                 }
             } else {
                 // The item's content is a node at its own column, so this line becomes the first line of that node.
-                self.lines.items[self.line_index] = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+                self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
                 value = try self.parseNode();
             }
             try self.storage.addItem(array, value);
@@ -436,56 +443,63 @@ const Parser = struct {
         return index;
     }
 
-    /// Splits the input into the lines that hold content, without indentation, trailing white space, comment lines and the
-    /// markers of the one document.
-    fn loadLines(self: *Parser) Error!void {
-        const input = self.input;
-        var start: usize = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0;
-        var state: enum { before, started, ended } = .before;
-        while (start < input.len) {
-            var end = findControl(input, start);
-            while (end < input.len and input[end] != '\n' and input[end] != '\r') : (end = findControl(input, end + 1)) {
-                if (input[end] != '\t') {
-                    self.failure_offset = end;
-                    return error.InvalidYamlCharacter;
-                }
-            }
-
-            const line = std.mem.trimEnd(u8, input[start..end], " \t");
-            const line_start = start;
-            start = end + 1;
+    /// Makes the next line with content the line at hand: blank lines, comment lines and the markers of the one document are
+    /// taken on the way.
+    fn advance(self: *Parser) Error!void {
+        while (try self.nextLine()) |raw| {
+            const line = std.mem.trimEnd(u8, raw, " \t");
 
             var indent: usize = 0;
             while (indent < line.len and line[indent] == ' ') : (indent += 1) {}
             if (indent == line.len) continue;
             if (line[indent] == '\t') {
-                self.failure_offset = line_start + indent;
+                self.failure_offset = self.offsetOf(line) + indent;
                 return error.InvalidYamlIndentation;
             }
             const content = line[indent..];
             if (content[0] == '#') continue;
 
-            errdefer self.failure_offset = line_start + indent;
+            errdefer self.failure_offset = self.offsetOf(content);
             if (indent == 0) {
                 // A directive.
                 if (content[0] == '%') return error.UnsupportedYamlFeature;
                 if (isMarker(content, "---")) {
                     // A second document, or content on the marker's line.
-                    if (state != .before or !isComment(content[3..])) return error.UnsupportedYamlFeature;
-                    state = .started;
+                    if (self.state != .before or !isComment(content[3..])) return error.UnsupportedYamlFeature;
+                    self.state = .started;
                     continue;
                 }
                 if (isMarker(content, "...")) {
                     if (!isComment(content[3..])) return error.UnsupportedYamlFeature;
-                    state = .ended;
+                    self.state = .ended;
                     continue;
                 }
             }
-            if (state == .ended) return error.UnsupportedYamlFeature;
-            state = .started;
+            if (self.state == .ended) return error.UnsupportedYamlFeature;
+            self.state = .started;
 
-            try self.lines.append(self.storage.allocator, .{ .indent = indent, .content = content });
+            self.current = .{ .indent = indent, .content = content };
+            return;
         }
+        self.current = null;
+    }
+
+    /// The next physical line of the input, without its break, and null at the end. A control character other than a tab is
+    /// refused.
+    fn nextLine(self: *Parser) Error!?[]const u8 {
+        const input = self.input;
+        const start = self.next;
+        if (start >= input.len) return null;
+        var end = findControl(input, start);
+        while (end < input.len and input[end] != '\n' and input[end] != '\r') : (end = findControl(input, end + 1)) {
+            if (input[end] != '\t') {
+                self.failure_offset = end;
+                return error.InvalidYamlCharacter;
+            }
+        }
+        // CRLF is one break.
+        self.next = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+        return input[start..end];
     }
 };
 
