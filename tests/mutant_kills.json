@@ -579,7 +579,6 @@
   "5a47cab3fb3da39a": ["test-compile-fail-bytes_untagged_list", null],
   "5a784370537c955b": ["test-cbor_deterministic_tests", "a JSON encode hook meets its lengths, and checks text and raw values"],
   "5a98964163676276": ["test-documents_tests", "TOML refuses control characters, a lone CR and tables defined twice"],
-  "5a9f735d9fce285c": ["test-binary_tests", "bin tells an absent nested optional from a null one"],
   "5ab4b56442e38ccf": ["test-bounds_tests", "bounds are enforced on text, bytes, arrays, optionals, raw items and integers"],
   "5ac4417a6c49b895": ["test-bounds_tests", "a JSON diagnostic gives a field's minimum length"],
   "5af2da9e1cba40c7": ["test-text_tests", "every text format reads a number once, in the type of its field, with `_` in it or without"],
