@@ -1703,26 +1703,30 @@ fn deserializeArray(
 
     if (comptime @TypeOf(s).Of(T) == T) setSentinel(T, dest);
 
-    // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers, whose
-    // items are then read as those of any array are.
-    const known_len = if (info.child != u8) try beginArrayWithKnownLen(deserializer) else switch (try deserializer.readByteItem(allocator, std.math.maxInt(usize))) {
-        .bytes => |token| {
-            defer token.deinit(allocator);
+    if (info.child == u8) {
+        // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers.
+        switch (try deserializer.readByteItem(allocator, std.math.maxInt(usize))) {
+            .bytes => |token| {
+                defer token.deinit(allocator);
 
-            if (token.bytes.len != info.len) return error.LengthMismatch;
-            var result: T = undefined;
-            @memcpy(result[0..], token.bytes);
-            setSentinel(T, &result);
-            dest.* = try s.scalar(T, result);
-            return;
-        },
-        .none => return error.UnexpectedType,
-        .list => |len| blk: {
-            // A list is held to the length that a byte string may have.
-            if (info.len > stringLimit(deserializer)) return error.StringTooLong;
-            break :blk len;
-        },
-    };
+                if (token.bytes.len != info.len) return error.LengthMismatch;
+                var result: T = undefined;
+                @memcpy(result[0..], token.bytes);
+                setSentinel(T, &result);
+                dest.* = try s.scalar(T, result);
+            },
+            .none => return error.UnexpectedType,
+            .list => |len| {
+                if (len) |stated| if (stated != info.len) return error.LengthMismatch;
+                // A list is held to the length that a byte string may have.
+                if (info.len > stringLimit(deserializer)) return error.StringTooLong;
+                try readByteItems(dest[0..info.len], len != null, allocator, deserializer, cfg, diagnostics, track_diagnostics);
+            },
+        }
+        return;
+    }
+
+    const known_len = try beginArrayWithKnownLen(deserializer);
     if (known_len) |len| {
         if (len != info.len) return error.LengthMismatch;
     }
@@ -2010,7 +2014,6 @@ fn readByteList(
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
 ) anyerror![]const u8 {
-    const DeserializerType = @TypeOf(deserializer.*);
     const len = known_len orelse blk: {
         var probe = deserializer.*;
         var count: usize = 0;
@@ -2027,17 +2030,31 @@ fn readByteList(
     try checkByteCount(bounds, stringLimit(deserializer), len);
     const bytes = try allocator.alloc(u8, len);
     errdefer allocator.free(bytes);
-    const stated = known_len != null and @hasDecl(DeserializerType, "finishKnownLenArray");
-    for (bytes, 0..) |*byte, index| {
-        // The input is the one that stated or gave the count.
-        if (!stated) std.debug.assert(try deserializer.nextArrayItem());
-        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, diagnostics, track_diagnostics, index, NoRead{});
-    }
-    if (stated) {
-        if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
-    } else std.debug.assert(!try deserializer.nextArrayItem());
+    try readByteItems(bytes, known_len != null, allocator, deserializer, cfg, diagnostics, track_diagnostics);
     try checkLength(bounds, len);
     return bytes;
+}
+
+/// Reads the items of the list of bytes that has begun into `bytes`, which has room for exactly as many as the list should have
+/// (`error.LengthMismatch` otherwise). `stated` says that the format stated the list's length, which the caller has compared.
+fn readByteItems(
+    bytes: []u8,
+    stated: bool,
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+) anyerror!void {
+    const DeserializerType = @TypeOf(deserializer.*);
+    const counted = stated and @hasDecl(DeserializerType, "finishKnownLenArray");
+    for (bytes, 0..) |*byte, index| {
+        if (!counted and !try deserializer.nextArrayItem()) return error.LengthMismatch;
+        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, diagnostics, track_diagnostics, index, NoRead{});
+    }
+    if (counted) {
+        if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
+    } else if (try deserializer.nextArrayItem()) return error.LengthMismatch;
 }
 
 /// Refuses a list of `count` bytes that no byte string of the field could hold.
