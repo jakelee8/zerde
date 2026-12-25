@@ -390,16 +390,17 @@ fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
 /// A float as a YAML 1.2 float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits
 /// of `1e39`, which the reader takes for a string); `.inf`, `-.inf` and `.nan` are the core schema's own words.
 pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
-    if (std.math.isNan(value)) {
+    const held = if (@TypeOf(value) == comptime_float) typed.comptimeF64(value) else value;
+    if (std.math.isNan(held)) {
         try writer.writeAll(".nan");
         return;
     }
-    if (std.math.isInf(value)) {
-        try writer.writeAll(if (value < 0) "-.inf" else ".inf");
+    if (std.math.isInf(held)) {
+        try writer.writeAll(if (held < 0) "-.inf" else ".inf");
         return;
     }
     var buffer: [json_format.float_text_pointed_max]u8 = undefined;
-    try writer.writeAll(json_format.floatTextPointed(&buffer, value));
+    try writer.writeAll(json_format.floatTextPointed(&buffer, held));
 }
 
 /// Writes a mapping key: plain when it is a word that reads as a string, else double-quoted.

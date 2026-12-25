@@ -45,3 +45,24 @@ test "a comptime_float is written as its f64, in ZON as its f128, and canonical 
     const inexact: comptime_float = 0.1;
     try std.testing.expectError(error.InexactNumber, zerde.serializeWith(zerde.json, &out.writer, inexact, .{}, .{ .canonical = true }));
 }
+
+test "every format writes a literal" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const literal: comptime_float = 0.5;
+    inline for (.{
+        .{ zerde.json, "0.5" },
+        .{ zerde.zon, "0.5" },
+        .{ zerde.yaml, "0.5" },
+        .{ zerde.cbor, "\xfb\x3f\xe0\x00\x00\x00\x00\x00\x00" },
+        .{ zerde.msgpack, "\xcb\x3f\xe0\x00\x00\x00\x00\x00\x00" },
+        .{ zerde.bin, "\x00\x00\x00\x00\x00\x00\xe0\x3f" },
+    }) |case| {
+        out.clearRetainingCapacity();
+        try zerde.serialize(case[0], &out.writer, literal);
+        try std.testing.expectEqualStrings(case[1], out.written());
+    }
+    // A TOML document and a BSON document are tables, so the root takes no number.
+    try std.testing.expectError(error.TomlInvalidTopLevelType, zerde.serialize(zerde.toml, &out.writer, literal));
+    try std.testing.expectError(error.BsonRootMustBeDocument, zerde.serialize(zerde.bson, &out.writer, literal));
+}

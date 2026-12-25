@@ -337,7 +337,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
-            const written = if (self.normalizesZero()) unsignedZero(value) else value;
+            const held = if (@TypeOf(value) == comptime_float) typed.comptimeF64(value) else value;
+            const written = if (self.normalizesZero()) unsignedZero(held) else held;
             if (deterministic) return writePreferredFloat(self.writer, written);
             try writeFloat(self.writer, written);
         }

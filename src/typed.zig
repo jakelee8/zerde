@@ -192,9 +192,6 @@ pub fn serializeResumable(
     state: *ResumeState,
 ) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
-    // Only their serializers write a text in parts. The others also keep no level for what they write ahead of a value (a
-    // presence byte, a tag), or write their whole document at the end.
-    if (comptime !@hasDecl(@TypeOf(serializer.*), "emitStringPart")) @compileError("a resumable write writes JSON or CBOR, not " ++ @typeName(Format));
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 

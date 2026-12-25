@@ -46,6 +46,9 @@ pub const Filled = struct {
 
 pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype) type {
     const Serializer = @TypeOf(Format.serializer(@as(*std.Io.Writer, undefined), format_cfg));
+    // Only the JSON and CBOR serializers write a text in parts. The others also keep no level for what they write ahead of a
+    // value (a presence byte, a tag), or write their whole document at the end.
+    if (!@hasDecl(Serializer, "emitStringPart")) @compileError("a resumable write writes JSON or CBOR, not " ++ @typeName(Format));
     return struct {
         state: typed.ResumeState = .{},
         serializer: Serializer,
