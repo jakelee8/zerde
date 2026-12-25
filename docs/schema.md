@@ -65,11 +65,24 @@ pub fn main() !void {
 
 ## Byte fields
 
-A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a length known only at run time) are native byte strings in CBOR, MessagePack, BSON and the binary format. A `[]const u8` field is a text string in every format. Text that is not UTF-8 is `error.InvalidUtf8` in every format, so other bytes go in a byte field, in a format that has byte strings or in ZON. A string literal (`*const [N:0]u8`) is text in CBOR, as a `[]const u8` is. In CBOR, MessagePack and BSON, a byte string reads only from a byte string and text only from text. JSON has no byte type, so a byte field reads in the configured `bytes` encoding. The `.string` encoding writes the raw bytes, so it refuses bytes that are not UTF-8.
+A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a length known only at run time) are native byte strings in CBOR, MessagePack, BSON and the binary format. A `[]const u8` field is a text string in every format. Text that is not UTF-8 is `error.InvalidUtf8` in every format, so other bytes go in a byte field, in a format that has byte strings or in ZON. A string literal (`*const [N:0]u8`) is text in CBOR, as a `[]const u8` is. In CBOR, MessagePack and BSON, a byte field never reads a text string, and a text field never reads a byte string. JSON has no byte type, so a byte field reads a string in the configured `bytes` encoding. The `.string` encoding writes the raw bytes, so it refuses bytes that are not UTF-8.
+
+A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever the `bytes` encoding says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
 
 ## Unions
 
-A tagged union (`union(enum)`) is written in CBOR and JSON as its variant name when the variant has no payload. Otherwise it is written as a map with one entry: the name and the payload. The name follows `rename_all` and per-field `rename`, as for a struct field. A read accepts only those two forms: one entry with a known name, or a bare name for a variant without a payload. Other formats do not support unions and report this at compile time.
+A tagged union (`union(enum)`) is written as its variant name when the variant has no payload. Otherwise it is written as a map with one entry: the name and the payload. The name follows `rename_all` and per-field `rename`, as for a struct field. A read accepts only those two forms: one entry with a known name, or a bare name for a variant without a payload. This is the form of serde's externally tagged enums and of `std.zon`.
+
+| format | a variant without payload | any other variant |
+| --- | --- | --- |
+| JSON, CBOR, MessagePack, BSON, YAML | the name as text | a map, object or document of one entry |
+| ZON | the enum literal `.name` (a read also takes a string) | `.{ .name = payload }` |
+| TOML | a string | an inline table, `{ name = payload }`; at the root, a table of one member |
+| binary format | the number of its tag | the number of its tag, then the payload |
+
+A union at the root of a TOML or BSON document needs a payload, since the root is a table. In TOML the write is `error.TomlInvalidTopLevelType` and in BSON `error.BsonRootMustBeDocument`.
+
+The binary format has no names. A variant goes there by the number of its tag, as an enum does. So a new variant goes at the end of the union or of a tag type with stated numbers.
 
 A variant can have an integer key like a struct field (`.fields = .{ .get = .{ .key = 2 } }`). A variant without a payload is then the bare integer. Any other variant is `{2: payload}`. Integer variant keys need a format with integer keys (CBOR). Text and integer keys can mix in one union.
 
@@ -77,7 +90,7 @@ An enum is written as its name by default (MessagePack and the binary format wri
 
 ## Untagged unions
 
-Some data has no tag: the next value is a number, a string, a list or a map, and that alone says which variant it is. `pub const serde = .{ .union_repr = .untagged }` on a union writes the payload alone and reads the variant from the kind of the value in the input. It is a property of the union type (a call-site `union_repr` is a compile error), and it works in CBOR and JSON, in the whole-input read, the resumable read and both writes. `Wire(T)` and tagged unions are unchanged.
+Some data has no tag: the next value is a number, a string, a list or a map, and that alone says which variant it is. `pub const serde = .{ .union_repr = .untagged }` on a union writes the payload alone and reads the variant from the kind of the value in the input. It is a property of the union type (a call-site `union_repr` is a compile error), and it works in every format but the binary format, whose input states no kind (a compile error). CBOR and JSON also have it in the resumable read and write. `Wire(T)` and tagged unions are unchanged.
 
 ```zig
 const Scalar = union(enum) {
@@ -96,6 +109,8 @@ const Item = union(enum) {
 };
 ```
 
+`Item` goes through CBOR and JSON only, since only they write a `SortedMap` (see [Sorted maps](#sorted-maps)).
+
 The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and `object`. Each variant takes the kinds of its payload:
 
 | payload | kind |
@@ -104,9 +119,9 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 | `bool` | bool |
 | an integer, a `packed struct`, an enum with `enum_repr = .integer` | integer |
 | a float | float |
-| an enum with `enum_repr = .name` | string (only: its number form is not a kind here); a non-exhaustive enum takes string and integer, since a value without a name is written as its number |
+| an enum with `enum_repr = .name` | string (only: its number form is not a kind here); string and integer where the enum can be written as its number: a non-exhaustive enum, whose values without a name are, and every enum in MessagePack |
 | `[]const u8` | string |
-| `[N]u8`, `ByteString` | bytes; in JSON, which has no byte string, string |
+| `[N]u8`, `ByteString` | bytes; in JSON, TOML, YAML and ZON, which have no byte string, string |
 | any other slice or array | array |
 | a struct, a `SortedMap` | object |
 | an untagged union | the kinds of its variants |
@@ -114,7 +129,9 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 
 Each kind may belong to at most one variant. A union that breaks this is a compile error that names the variants and the kind: two structs, `i32` and `i64`, `[]const u8` and `ByteString` in JSON. Keep the tagged form for such a union. A variant whose payload has no kind of its own is a compile error too: an optional (a `void` variant is the null), a pointer to one value, a `Raw`, a type with `zerdeDecode` or `zerdeEncode`, a tuple. `rename_all` on the union, and `rename` or `key` on a variant, are compile errors, since the variants have no names on the wire; `min`, `max`, `min_len`, `max_len` and `elem` apply to the payload. An optional of a union that takes null is a compile error, since `Some(null)` would read back as `none`. A call-site `enum_repr = .integer` can make a valid union overlap, by turning a name-form enum into an integer.
 
-A number goes to a variant by its token, never by its value: in JSON a fraction or an exponent makes a float (`2` is an integer; `2.0`, `1e2` and `-0.0` are floats; `-0` is an integer), and in CBOR a head of major type 7 is a float. With an integer and a float variant, each token goes to its own variant, with one exception: an integer token that the integer variant's type cannot hold goes to the float variant (`300` for a `u8`, `-1` for a `u32`, `100000000000000000000` for an `i64`), as serde does, and it is rounded as any float is. That decision looks at the range of the variant's type alone, so an integer-repr enum or an integer with a bound (`max`) still refuses a value of its own type that it does not take (`error.InvalidEnumTag`, `error.ValueOutOfRange`). An integer variant read through `usize`, `isize` or a C integer type beside a float variant is a compile error, because its range, and so the variant that a number such as 2^40 goes to, would depend on the target. With only one of the number variants, it takes every number and reads it as a field of its type would: a float variant takes `3` as 3.0; an integer variant takes `2.0` and `1e2` in JSON (see "What the CBOR and JSON readers accept") and refuses `2.5` (`error.UnexpectedType`), and in CBOR it refuses a float (`f94000`) with `error.UnexpectedType`. Writers disagree on `2.0` (JavaScript and Go write `2`, Python writes `2.0`), so a union that must treat `2` and `2.0` as one number uses a float variant only, which takes both. A float variant writes a float token: CBOR already does (deterministic CBOR writes `2.0` as `f94000`), and JSON adds `.0` to a whole number (`2.0`, `-0.0`, `100000000000000000000.0`; `1e+21` and `1.5` are as ever). A plain float field is still written `2`. So JSON to CBOR to JSON through untagged unions keeps each number's variant. Paths that know no types (`resumable.Render`, `zerde.Value`, `json.valueWriter`, the transcoder) write a float `2.0` as `2`, and an untagged union that reads that JSON gets its integer variant. To keep the kind, read with a typed untagged union, or use a union with a float variant and no integer variant, which takes `2` as well.
+ZON writes an empty list and a struct without written fields as the same text, `.{}`. So in ZON a union with a variant of kind array and a variant of kind object is a compile error. In a union with one of the two, `.{}` goes to that variant.
+
+A number goes to a variant by its token, never by its value: in JSON a fraction or an exponent makes a float (`2` is an integer; `2.0`, `1e2` and `-0.0` are floats; `-0` is an integer), and in CBOR a head of major type 7 is a float. TOML, YAML and ZON also go by the literal, and MessagePack and BSON by the type of the number. `std.zon` writes a whole float such as `2.0` as `2`, so from its output that number is an integer. zerde writes `2.0` there. With an integer and a float variant, each token goes to its own variant, with one exception: an integer token that the integer variant's type cannot hold goes to the float variant (`300` for a `u8`, `-1` for a `u32`, `100000000000000000000` for an `i64`), as serde does, and it is rounded as any float is. That decision looks at the range of the variant's type alone, so an integer-repr enum or an integer with a bound (`max`) still refuses a value of its own type that it does not take (`error.InvalidEnumTag`, `error.ValueOutOfRange`). An integer variant read through `usize`, `isize` or a C integer type beside a float variant is a compile error, because its range, and so the variant that a number such as 2^40 goes to, would depend on the target. With only one of the number variants, it takes every number and reads it as a field of its type would: a float variant takes `3` as 3.0; an integer variant takes `2.0` and `1e2` in JSON (see "What the CBOR and JSON readers accept") and refuses `2.5` (`error.UnexpectedType`), and in CBOR it refuses a float (`f94000`) with `error.UnexpectedType`. Writers disagree on `2.0` (JavaScript and Go write `2`, Python writes `2.0`), so a union that must treat `2` and `2.0` as one number uses a float variant only, which takes both. A float variant writes a float token: CBOR already does (deterministic CBOR writes `2.0` as `f94000`), and JSON adds `.0` to a whole number (`2.0`, `-0.0`, `100000000000000000000.0`; `1e+21` and `1.5` are as ever). A plain float field is still written `2`. So JSON to CBOR to JSON through untagged unions keeps each number's variant. Paths that know no types (`resumable.Render`, `zerde.Value`, `json.valueWriter`, the transcoder) write a float `2.0` as `2`, and an untagged union that reads that JSON gets its integer variant. To keep the kind, read with a typed untagged union, or use a union with a float variant and no integer variant, which takes `2` as well.
 
 A value that no variant takes is `error.UnexpectedType`, and with diagnostics `expected` is the kinds the union takes (plus `integer` when it has a float variant) and `found` is the kind of the value, also when the dispatched payload refuses it (an integer variant given `2.5`). A tagged union reports the kinds of its payload instead. The path has no segment for the variant. A CBOR tag is not a kind: `error.UnexpectedTag`, and tag 55799 is read through as for any typed value. The payload is read by the rules of its type, so strict CBOR, repeated keys, `SortedMap` order, bounds and limits hold inside it.
 
@@ -136,6 +153,8 @@ Two kinds of field are compile errors, in the packed struct and in each packed s
 On the wire (`wire.Wire(T)`) the backing integer is widened to the smallest of `u8`, `u16`, `u32` and `u64` that holds it, keeping its signedness (`packed struct(u3)` is a `u8`, `packed struct(i32)` an `i32` with its negative values). A backing integer of more than 64 bits is a compile error. `wire.fromWire` refuses a wire integer outside the backing integer's range and a pattern the type does not define with `error.InvalidValue`. A list of packed structs is not a scalar list: `fromWire` checks each element's bits, so it rebuilds the list in its arena.
 
 ## Optional fields
+
+A `null` for a list or a `SortedMap` that is not optional is read as empty, at a field, an item or the root: Go writes `null` for a nil slice and a nil map. A `min_len` still holds, and a field default is not used, since the input states a value. `?[]T` keeps the two apart. Text, `[N]T` and a struct take no `null`, and a strict CBOR read takes none here, since an empty list has one encoding. An untagged union does not change: `null` goes to its variant without a payload.
 
 A plain `?T` field reads an absent field and `null` alike. It is written as `null` or, with `omit_null_fields`, left out. Three more cases are set in the type or per field:
 

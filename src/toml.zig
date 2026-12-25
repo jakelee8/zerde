@@ -76,9 +76,13 @@ pub const TomlSerializer = struct {
         try writeBasicString(self.writer, @tagName(value));
     }
 
-    /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables.
-    pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
-        if (comptime std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)) return false;
+    /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables. A union is
+    /// written inline too, since whether it is a table depends on its value; at the root it is the document itself, which the
+    /// walk writes as a table of one member.
+    pub fn serializeWhole(self: *Self, comptime T: type, value: T, comptime cfg: anytype) !bool {
+        if (comptime @typeInfo(T) == .@"union") {
+            if (self.current_field == null) return false;
+        } else if (comptime std.meta.Elem(T) == u8 or isArrayOfStructs(T)) return false;
 
         try self.ensureValueContext();
         var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
@@ -156,7 +160,7 @@ pub const TomlSerializer = struct {
         self.depth -= 1;
     }
 
-    /// The list is of structs: `serializeSequence` writes every other one.
+    /// The list is of structs: `serializeWhole` writes every other one.
     pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
         if (comptime !isStructType(Child)) unreachable;
         self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);

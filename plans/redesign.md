@@ -27,8 +27,6 @@ This plan covers two goals. zerde reads what the common encoders of each format 
 
 ## 1. Unions in every format
 
-**Now.** `typed.zig` refuses a union at compile time in a format without `supports_unions`: MessagePack, BSON, TOML, YAML, ZON and the binary format.
-
 **Design.** The declaration `supports_unions` goes. The tagged form is the one that serde, Go and `std.zon` share: a variant without a payload is its name, and any other is a map of one entry. The existing walk writes and reads it with calls that every self-describing format has (`beginStruct`, `beginStructField`, `emitString`, `peekKind`, `beginObject`, `nextObjectField`). What is missing:
 
 - **Member start.** YAML has only `beginStructFieldValue`. The struct walk and the union walk start a member through one function, `beginMember(serializer, T, name, Field, value)`, which picks the call that the format has.
@@ -36,6 +34,9 @@ This plan covers two goals. zerde reads what the common encoders of each format 
 - **TOML.** Whether a union is a table depends on its value, and the writer decides at compile time which members are tables. So a union that is a member or an item is written inline: `shape = { Circle = { r = 1 } }`. A union with a payload at the root is a table with one member. One without a payload at the root is `error.TomlInvalidTopLevelType`, as any scalar is. `serializeSequence` becomes `serializeWhole(T, value, cfg) !bool`, which the walk calls for a list, an array and a union, so that a format can write such a value in its own way. `InlineSerializer` writes it.
 - **Binary format.** It has no names. A union is the number of its tag, as an enum is its number there, and then the payload. The reader takes the tag with `readEnumTag`. A new variant goes at the end or has a stated number, as with an enum. An untagged union stays a compile error, because the input does not state a kind.
 - **Untagged unions** then work in each self-describing format. MessagePack, BSON, TOML, YAML and ZON get `peekIntegerFits`, which looks at the head byte or the node. ZON also gets `emitFloatAsFloat`, because it writes `2` for `2.0`.
+- **ZON's `.{}`.** It is an empty list and an empty struct. A format states that the two are one text, and the plan of an untagged union refuses a list variant beside an object variant there (compile error). In a union with one of the two, `.{}` goes to that variant.
+- **Enums that are numbers.** MessagePack writes every enum as its number. So there an enum in name form takes the kinds string and integer in an untagged union.
+- **A union in CBOR.** Its map states its one entry in a write that is not deterministic too, because serde reads a union over ciborium from such a map only.
 
 **Refused.** A second entry in the map (`error.LengthMismatch`), an unknown name (`error.InvalidEnumTag`), and an integer key in a format without integer keys (compile error), as in CBOR and JSON.
 
@@ -48,7 +49,7 @@ This plan covers two goals. zerde reads what the common encoders of each format 
 - `beginList() !ListStart`, where `ListStart` is `union(enum) { none, items: ?usize }`. `none` means that a null was taken. `beginArrayLen` calls it and gives `error.UnexpectedType` for `none`.
 - `beginMap() !bool`, false when a null was taken. `beginObject` calls it in the same way.
 
-Each format adds one arm to the switch that refuses the head today. The typed layer makes the empty value and checks `min_len`. A field default is not used: the input stated a value. An untagged union does not change: null goes to its variant without a payload, or is refused.
+Each format has one arm for null in the switch that refuses any other head. The typed layer makes the empty value and checks `min_len`. A field default is not used: the input stated a value. An untagged union does not change: null goes to its variant without a payload, or is refused.
 
 For `ByteString` the null comes from `readByteItem` of item 3.
 
@@ -57,7 +58,7 @@ A strict CBOR read refuses null there as today, because empty would have two enc
 **A schema or a call can refuse it.** In a JSON merge patch (RFC 7396) null means "remove this value", so an empty list would be wrong data without an error. The serde option `deny_null_lists` stands next to `deny_unknown_fields`, and the call goes before the type, as there. With it, null for these types is `error.UnexpectedType`.
 
 - A type states it for what the rule at the top gives, a tagged union for its payloads too. The call states it for every type that it reads, a list at the root included.
-- The formats do not know the option. They say `none`, and the one place in the typed layer that makes the empty value refuses instead. So the usual spelling pays nothing.
+- The formats do not know the option. They say `none`, and the typed layer refuses where it would make the empty value: of a list, of a sorted map and of a `ByteString`. So the usual spelling pays nothing.
 - A strict CBOR read refuses null with or without it.
 
 ## 3. Bytes as a list of integers
@@ -68,7 +69,7 @@ A strict CBOR read refuses null there as today, because empty would have two enc
 
 ```zig
 /// `max` is the field's `max_len`.
-fn readByteItem(self, allocator, max: usize) !ByteItem
+fn readByteItem(self, allocator, comptime max: usize) !ByteItem
 const ByteItem = union(enum) { bytes: StringToken, list: ?usize, none };
 ```
 
@@ -89,7 +90,7 @@ The typed layer reads the items of a `list`, in one function `readByteList`:
 
 - Each item is read as a `u8` field is, so `256` is `error.IntegerOverflow` and `"x"` is `error.UnexpectedType`.
 - `[N]u8` is filled in place. A count other than `N` is `error.LengthMismatch`, and `none` is `error.UnexpectedType`.
-- `ByteString` is counted first, on a copy of the reader's state, and then read into one allocation of its exact length. The copy holds no memory of its own, since a list of numbers records no key.
+- `ByteString` is read into one allocation of its exact length. Where the format does not state the length, the items are counted first, on a copy of the reader's state. The copy holds no memory of its own, since a list of numbers records no key.
 - The count stops at the smaller of `max_len` (`error.LengthOutOfBounds`) and `max_string_len` (`error.StringTooLong`), as the length of a byte string does.
 
 **Memory of a wire read.** The size functions do not change. A byte string is charged its `max_len` or `max_string_len`, and at most the input when `max_input_bytes` is stated. A list obeys the same two limits, takes at least one byte of input for each item, and is written once at its exact length.

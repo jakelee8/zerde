@@ -46,8 +46,9 @@ pub const Error = Allocator.Error || error{
 /// `[]const u8` is text and `[N]u8` is a fixed-length byte string, so a byte string whose length
 /// is only known at run time needs its own type for the format to tell the two apart. It is
 /// written as a CBOR byte string, a MessagePack `bin`, a BSON binary and a JSON string in the
-/// configured `bytes` encoding, and read only from the same kind of token. `zerde.free` releases
-/// it like any other slice.
+/// configured `bytes` encoding. It is read from the same kind of token, or from a list of integers
+/// (`ByteItem`), and never from text where the format has byte strings. `zerde.free` releases it
+/// like any other slice.
 pub const ByteString = struct {
     bytes: []const u8,
 };
@@ -119,6 +120,21 @@ pub const ValueKind = enum {
 pub const Number = union(enum) {
     integer: i128,
     float: f64,
+};
+
+/// What a deserializer's `beginList` found: a list that has begun, with its length when the format states it, or a null, which
+/// is taken and stands for an empty list. Its `beginMap` says the same of a map with a `bool`, false for a null.
+pub const ListStart = union(enum) {
+    none,
+    items: ?usize,
+};
+
+/// What a deserializer's `readByteItem` found at a byte field: the byte string (the text of a format without byte strings), a
+/// list that has begun, with its length when the format states it, or a null, which is taken.
+pub const ByteItem = union(enum) {
+    bytes: StringToken,
+    list: ?usize,
+    none,
 };
 
 pub const ObjectFieldLookup = union(enum) {
@@ -375,12 +391,18 @@ fn beginMembers(serializer: anytype, comptime T: type, count: usize) !void {
     }
 }
 
-/// The format's own write of a whole array or slice (`serializeSequence`), when it has one: whether it wrote the value.
-fn writeSequence(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype, comptime resumable: bool) !bool {
+/// Writes the start of a member named `name`, of a struct or of the one entry of a union: whether its value is to follow.
+fn beginMember(serializer: anytype, comptime T: type, comptime name: []const u8, comptime Field: type, value: Field) !bool {
+    if (@hasDecl(@TypeOf(serializer.*), "beginStructFieldValue")) return serializer.beginStructFieldValue(T, name, Field, value);
+    return serializer.beginStructField(T, name, Field);
+}
+
+/// The format's own write of a whole list, array or union (`serializeWhole`), when it has one: whether it wrote the value.
+fn writeWhole(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype, comptime resumable: bool) !bool {
     const SerializerType = @TypeOf(serializer.*);
-    if (comptime !@hasDecl(SerializerType, "serializeSequence")) return false;
-    if (comptime resumable) @compileError("a resumable write cannot use the sequence fast path of " ++ @typeName(SerializerType));
-    return serializer.serializeSequence(T, value, cfg);
+    if (comptime !@hasDecl(SerializerType, "serializeWhole")) return false;
+    if (comptime resumable) @compileError("a resumable write cannot use the fast path of " ++ @typeName(SerializerType));
+    return serializer.serializeWhole(T, value, cfg);
 }
 
 /// The room a struct field's or union variant's key can take on the wire: the escaped name, or a number.
@@ -500,10 +522,8 @@ fn serializeValue(
         },
         .@"union" => |info| {
             if (info.tag_type == null) @compileError("a union without a tag type cannot be serialized: " ++ @typeName(T));
-            if (!@hasDecl(SerializerType, "supports_unions")) {
-                @compileError("format " ++ @typeName(SerializerType) ++ " does not support unions: " ++ @typeName(T));
-            }
             comptime meta.checkUnionRepr(T, cfg);
+            if (try writeWhole(serializer, T, value, cfg, resumable)) return;
             if (comptime meta.unionRepr(T) == .untagged) return serializeUntagged(serializer, value, cfg, Format, order_policy, rc);
             // Externally tagged: a variant without a payload is its key; any other is a map of one
             // entry, the key and the payload. A key is the variant's name, or an integer when the
@@ -515,10 +535,14 @@ fn serializeValue(
                     if (comptime key == .integer and !@hasDecl(SerializerType, "supports_integer_keys")) {
                         @compileError("format " ++ @typeName(SerializerType) ++ " does not support integer keys: " ++ @typeName(T));
                     }
-                    if (Payload == void) {
+                    if (comptime @hasDecl(SerializerType, "unions_by_number")) {
+                        // A format without names writes the number of the tag, as of an enum, and then the payload.
+                        try serializer.emitEnum(std.meta.Tag(T), tag);
+                        if (Payload != void) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                    } else if (Payload == void) {
                         try reserveRoom(rc, keyRoom(key));
                         switch (comptime key) {
-                            .text => |name| try serializer.emitString(name),
+                            .text => |name| if (@hasDecl(SerializerType, "emitName")) try serializer.emitName(name) else try serializer.emitString(name),
                             .integer => |number| try serializer.emitInteger(number),
                         }
                     } else {
@@ -528,14 +552,14 @@ fn serializeValue(
                         if (level.phase == 0) {
                             try reserveRoom(rc, keyRoom(key));
                             try beginMembers(serializer, T, 1);
-                            switch (comptime key) {
-                                .text => |name| _ = try serializer.beginStructField(T, name, Payload),
-                                .integer => |number| _ = try serializer.beginStructFieldInteger(T, number, Payload),
-                            }
+                            level.flag = switch (comptime key) {
+                                .text => |name| try beginMember(serializer, T, name, Payload, payload),
+                                .integer => |number| try serializer.beginStructFieldInteger(T, number, Payload),
+                            };
                             level.phase = 1;
                         }
                         if (level.phase == 1) {
-                            try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                            if (level.flag) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
                             level.phase = 2;
                         }
                         try reserveRoom(rc, atomic_room);
@@ -552,7 +576,7 @@ fn serializeValue(
                 return;
             }
 
-            if (try writeSequence(serializer, T, value, cfg, resumable)) return;
+            if (try writeWhole(serializer, T, value, cfg, resumable)) return;
 
             try serializeItems(serializer, info.child, value[0..], cfg, Format, order_policy, rc);
         },
@@ -563,7 +587,7 @@ fn serializeValue(
                     return;
                 }
 
-                if (try writeSequence(serializer, T, value, cfg, resumable)) return;
+                if (try writeWhole(serializer, T, value, cfg, resumable)) return;
 
                 try serializeItems(serializer, info.child, value, cfg, Format, order_policy, rc);
             },
@@ -717,10 +741,7 @@ fn serializeValue(
                                 if (level.phase == 0) {
                                     try reserveRoom(rc, keyRoom(comptime meta.effectiveFieldKey(T, field_name, cfg)));
                                     level.flag = switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
-                                        .text => |emitted_name| if (@hasDecl(SerializerType, "beginStructFieldValue"))
-                                            try serializer.beginStructFieldValue(T, emitted_name, field_type, field_value)
-                                        else
-                                            try serializer.beginStructField(T, emitted_name, field_type),
+                                        .text => |emitted_name| try beginMember(serializer, T, emitted_name, field_type, field_value),
                                         .integer => |emitted_key| if (@hasDecl(SerializerType, "supports_integer_keys"))
                                             try serializer.beginStructFieldInteger(T, emitted_key, field_type)
                                         else
@@ -781,7 +802,8 @@ fn serializeUntagged(
     const T = @TypeOf(value);
     const SerializerType = @TypeOf(serializer.*);
     comptime {
-        _ = untagged.plan(T, cfg, untagged.hasByteStrings(SerializerType));
+        assertUntaggedReadable(SerializerType, T);
+        _ = untagged.plan(T, cfg, untagged.formOf(SerializerType));
     }
     switch (value) {
         inline else => |payload| {
@@ -797,6 +819,11 @@ fn serializeUntagged(
             }
         },
     }
+}
+
+/// A compile error for an untagged union in a format whose input states no kind of value.
+fn assertUntaggedReadable(comptime F: type, comptime T: type) void {
+    if (@hasDecl(F, "unions_by_number")) @compileError("an untagged union goes by the kind of a value, which this format does not state: " ++ @typeName(T));
 }
 
 /// The items of an array or slice, as an array of `Child`, going on from the item a resumable write stopped in.
@@ -1215,7 +1242,7 @@ pub fn deserializeValue(
         .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, .{}, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, .{}, rc));
             } else if (comptime isSortedMap(T)) {
@@ -1282,15 +1309,13 @@ fn deserializeUnion(
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
     if (info.tag_type == null) @compileError("a union without a tag type cannot be deserialized: " ++ @typeName(T));
-    if (!@hasDecl(DeserializerType, "supports_unions")) {
-        @compileError("format " ++ @typeName(DeserializerType) ++ " does not support unions: " ++ @typeName(T));
-    }
     comptime meta.checkUnionRepr(T, cfg);
     if (comptime meta.unionRepr(T) == .untagged) return deserializeUntagged(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
     const borrowed_strings = borrowsStrings(deserializer);
     const integer_keys = comptime unionHasIntegerKeys(T, info, cfg);
     assertIntegerKeys(T, DeserializerType, integer_keys);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.unionValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    if (comptime @hasDecl(DeserializerType, "unions_by_number")) return deserializeNumberedUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
     switch (try deserializer.peekKind()) {
         .string => {
@@ -1342,6 +1367,31 @@ fn deserializeUnion(
     }
 }
 
+/// A union of a format without names: the number of the tag, as of an enum, and then the payload.
+fn deserializeNumberedUnion(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Union,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    rc: anytype,
+) anyerror!void {
+    const Tag = info.tag_type.?;
+    const tag = try deserializer.readEnumTag(Tag);
+    inline for (info.field_names, info.field_types) |name, FieldType| {
+        if (tag == @field(Tag, name)) {
+            if (FieldType == void) return s.unionVoid(T, name, dest);
+            return deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+        }
+    }
+    // A value without a name of a non-exhaustive tag type is no variant.
+    return error.InvalidEnumTag;
+}
+
 /// An untagged union (`untagged.zig`): the variant is the one that takes the kind of the next value, which is only peeked.
 /// A resumable read decides once (`phase` 0), at the head of the value, and goes on into the same variant (`pick`) from then
 /// on, as `deserializeOptional` does. A read of the whole input takes the same path with a local level.
@@ -1358,7 +1408,8 @@ fn deserializeUntagged(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const plan = comptime untagged.plan(T, cfg, untagged.hasByteStrings(DeserializerType));
+    comptime assertUntaggedReadable(DeserializerType, T);
+    const plan = comptime untagged.plan(T, cfg, untagged.formOf(DeserializerType));
     var local: ReadLevel = .{};
     const level = enterRead(rc, &local);
     defer leaveRead(rc);
@@ -1389,6 +1440,11 @@ fn deserializeUntagged(
 /// goes to it, any other number to the float variant. With one of them, to it.
 fn pickVariant(comptime plan: untagged.Plan, deserializer: anytype) anyerror!?usize {
     const kind = try deserializer.peekKind();
+    // Where the two empty containers are one text, which reads as an object, it is the empty list of a union that takes no object.
+    const array = plan.by_value[@backingInt(ValueKind.array)];
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "empty_list_is_empty_object") and array != null and plan.by_value[@backingInt(ValueKind.object)] == null) {
+        if (kind == .object and try deserializer.peekEmptyContainer()) return array;
+    }
     if (kind != .number) return plan.by_value[@backingInt(kind)];
     if (comptime plan.integer != null and plan.float != null and plan.integer.? != plan.float.?) {
         if (comptime !@hasDecl(@TypeOf(deserializer.*), "peekIntegerFits")) {
@@ -1649,15 +1705,25 @@ fn deserializeArray(
     if (comptime @TypeOf(s).Of(T) == T) setSentinel(T, dest);
 
     if (info.child == u8) {
-        // A byte array is read from the format's byte-string token, never from a text string.
-        const token = try readByteToken(allocator, deserializer);
-        defer token.deinit(allocator);
+        // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers.
+        switch (try deserializer.readByteItem(allocator, std.math.maxInt(usize))) {
+            .bytes => |token| {
+                defer token.deinit(allocator);
 
-        if (token.bytes.len != info.len) return error.LengthMismatch;
-        var result: T = undefined;
-        @memcpy(result[0..], token.bytes);
-        setSentinel(T, &result);
-        dest.* = try s.scalar(T, result);
+                if (token.bytes.len != info.len) return error.LengthMismatch;
+                var result: T = undefined;
+                @memcpy(result[0..], token.bytes);
+                setSentinel(T, &result);
+                dest.* = try s.scalar(T, result);
+            },
+            .none => return error.UnexpectedType,
+            .list => |len| {
+                if (len) |stated| if (stated != info.len) return error.LengthMismatch;
+                // A list is held to the length that a byte string may have.
+                if (info.len > stringLimit(deserializer)) return error.StringTooLong;
+                try readByteItems(dest[0..info.len], len != null, allocator, deserializer, cfg, diagnostics, track_diagnostics);
+            },
+        }
         return;
     }
 
@@ -1800,7 +1866,15 @@ fn deserializePointer(
             }
             if (comptime @TypeOf(rc) != NoRead) return resume_read.list(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
 
-            const known_len = try beginArrayWithKnownLen(deserializer);
+            const known_len = switch (try deserializer.beginList()) {
+                .items => |len| len,
+                // A field default is not used: the input stated a value.
+                .none => {
+                    try checkLength(bounds, 0);
+                    dest.* = try s.list(T, try allocator.alloc(Out(info.child), 0));
+                    return;
+                },
+            };
             if (known_len) |len| {
                 // Bounds are checked before the allocation they exist to limit.
                 try checkLength(bounds, len);
@@ -1878,41 +1952,116 @@ fn beginArrayWithKnownLen(deserializer: anytype) anyerror!?usize {
     return null;
 }
 
-/// Reads one byte-string token. A format with a `readBytes` has a distinct byte-string kind, and
-/// only that kind is a byte string: text is not bytes, whatever its content.
-fn readByteToken(allocator: Allocator, deserializer: anytype) anyerror!StringToken {
-    const DeserializerType = @TypeOf(deserializer.*);
-    if (@hasDecl(DeserializerType, "readByteToken")) {
-        return try deserializer.readByteToken(allocator);
-    }
-    if (@hasDecl(DeserializerType, "readBytes")) {
-        return switch (try deserializer.peekKind()) {
-            .bytes => try deserializer.readBytes(allocator),
-            else => error.UnexpectedType,
-        };
-    }
-    return try deserializer.readString(allocator);
+/// The reader's `max_string_len`, which a format without one does not bound.
+fn stringLimit(deserializer: anytype) usize {
+    if (@hasDecl(@TypeOf(deserializer.*), "maxStringLen")) return deserializer.maxStringLen();
+    return std.math.maxInt(usize);
 }
 
-/// A `ByteString` into `dest`: as the format reads a byte string, or for a resumable read as it arrives (`typed_resume.textInto`).
-fn readByteString(s: anytype, comptime T: type, dest: *@TypeOf(s).Of(T), allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds, rc: anytype) anyerror!void {
+/// A `ByteString` into `dest`: as the format reads a byte string or a list of integers, or for a resumable read as it arrives
+/// (`typed_resume.textInto`).
+fn readByteString(
+    s: anytype,
+    comptime T: type,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    comptime bounds: meta.Bounds,
+    rc: anytype,
+) anyerror!void {
     if (comptime @TypeOf(rc) != NoRead) return resume_read.textInto(s, T, dest, 2, allocator, deserializer, bounds, rc);
-    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, bounds));
+    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds));
 }
 
 /// Reads a variable-length byte string into memory the caller owns, or into the input when the
-/// parse aliases it.
-fn readByteSlice(allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds) anyerror![]const u8 {
+/// parse aliases it. A null is empty.
+fn readByteSlice(
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    comptime bounds: meta.Bounds,
+) anyerror![]const u8 {
+    switch (try deserializer.readByteItem(allocator, bounds.max_len)) {
+        .bytes => |token| {
+            errdefer token.deinit(allocator);
+            try checkLength(bounds, token.bytes.len);
+            if (borrowsStrings(deserializer)) return token.bytes;
+            if (token.allocated) return token.bytes;
+            return allocator.dupe(u8, token.bytes);
+        },
+        .list => |len| return readByteList(allocator, deserializer, len, cfg, diagnostics, track_diagnostics, bounds),
+        .none => {
+            try checkLength(bounds, 0);
+            return allocator.alloc(u8, 0);
+        },
+    }
+}
+
+/// The bytes of a list of integers that has begun, each read as a `u8` field is, in one allocation of their exact number. The
+/// number is held to what a byte string's length is: `bounds.max_len` and the reader's `max_string_len`. A list whose length the
+/// format does not state is counted first, on a copy of the reader, which holds no memory of its own, since a list of numbers
+/// records no key.
+fn readByteList(
+    allocator: Allocator,
+    deserializer: anytype,
+    known_len: ?usize,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    comptime bounds: meta.Bounds,
+) anyerror![]const u8 {
+    const len = known_len orelse blk: {
+        var probe = deserializer.*;
+        var count: usize = 0;
+        var item: u8 = undefined;
+        // A failure is the read's, so the reader stands where it happened.
+        errdefer deserializer.* = probe;
+        while (try probe.nextArrayItem()) {
+            count += 1;
+            try checkByteCount(bounds, stringLimit(deserializer), count);
+            try deserializeIndexedValue(TypedSink{}, u8, &item, allocator, &probe, cfg, diagnostics, track_diagnostics, count - 1, NoRead{});
+        }
+        break :blk count;
+    };
+    try checkByteCount(bounds, stringLimit(deserializer), len);
+    const bytes = try allocator.alloc(u8, len);
+    errdefer allocator.free(bytes);
+    try readByteItems(bytes, known_len != null, allocator, deserializer, cfg, diagnostics, track_diagnostics);
+    try checkLength(bounds, len);
+    return bytes;
+}
+
+/// Reads the items of the list of bytes that has begun into `bytes`, which has room for exactly as many as the list should have
+/// (`error.LengthMismatch` otherwise). `stated` says that the format stated the list's length, which the caller has compared.
+fn readByteItems(
+    bytes: []u8,
+    stated: bool,
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const token = if (comptime hasMax(bounds) and @hasDecl(DeserializerType, "readByteTokenMax"))
-        try deserializer.readByteTokenMax(allocator, bounds.max_len)
-    else
-        try readByteToken(allocator, deserializer);
-    errdefer token.deinit(allocator);
-    try checkLength(bounds, token.bytes.len);
-    if (borrowsStrings(deserializer)) return token.bytes;
-    if (token.allocated) return token.bytes;
-    return allocator.dupe(u8, token.bytes);
+    const counted = stated and @hasDecl(DeserializerType, "finishKnownLenArray");
+    for (bytes, 0..) |*byte, index| {
+        if (!counted and !try deserializer.nextArrayItem()) return error.LengthMismatch;
+        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, diagnostics, track_diagnostics, index, NoRead{});
+    }
+    if (counted) {
+        if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
+    } else if (try deserializer.nextArrayItem()) return error.LengthMismatch;
+}
+
+/// Refuses a list of `count` bytes that no byte string of the field could hold.
+fn checkByteCount(comptime bounds: meta.Bounds, string_limit: usize, count: usize) error{ LengthOutOfBounds, StringTooLong }!void {
+    if (count > bounds.max_len and bounds.max_len < string_limit) return error.LengthOutOfBounds;
+    if (count > string_limit) return error.StringTooLong;
 }
 
 /// Reads the next item as raw bytes into memory the caller owns, or into the input when the parse aliases it.
@@ -2103,7 +2252,11 @@ fn deserializeSortedMap(
     const Out = @TypeOf(s).Of;
     const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.sortedMap(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
-    try deserializer.beginObject();
+    if (!try deserializer.beginMap()) {
+        try checkLength(bounds, 0);
+        dest.* = .{ .entries = try s.list([]const Entry, try allocator.alloc(Out(Entry), 0)) };
+        return;
+    }
     var items: std.ArrayList(Out(Entry)) = .empty;
     errdefer {
         for (items.items) |item| s.free(Entry, allocator, item, borrowed_strings);
@@ -2466,7 +2619,7 @@ fn deserializeBounded(
             comptime assertNoRange(T, bounds);
             if (comptime !isSortedMap(T)) comptime assertElem(T, bounds);
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, bounds, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, bounds, rc));
             } else if (comptime isSortedMap(T)) {
@@ -2577,7 +2730,7 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diag
         .optional => |info| expectedKinds(info.child, cfg, D).unionWith(Set.initOne(.null)),
         .@"enum" => if (meta.effectiveEnumRepr(T, cfg) == .integer) Set.initOne(.integer) else Set.initMany(&.{ .string, .integer }),
         .@"union" => |info| if (meta.unionRepr(T) == .untagged)
-            untagged.plan(T, cfg, untagged.hasByteStrings(D)).expected()
+            untagged.plan(T, cfg, untagged.formOf(D)).expected()
         else if (unionHasIntegerKeys(T, info, cfg)) Set.initMany(&.{ .string, .object, .integer }) else Set.initMany(&.{ .string, .object }),
         .array => |info| if (info.child == u8) bytesKinds(D) else Set.initOne(.array),
         .pointer => |info| switch (info.size) {

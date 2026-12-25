@@ -91,6 +91,11 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         const Self = @This();
 
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
+        pub const has_byte_strings = true;
+        /// `emitEnum` writes the number (`untagged.formOf`).
+        pub const writes_enums_as_numbers = true;
+
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
                 .writer = writer,
@@ -128,11 +133,11 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             try self.emitInteger(@backingInt(value));
         }
 
-        pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        pub fn serializeWhole(self: *Self, comptime T: type, value: T, comptime cfg: anytype) !bool {
             _ = cfg;
-            if (!isInlineSequenceType(Sequence)) return false;
+            if (comptime !isInlineSequenceType(T)) return false;
 
-            try writeInlineSequence(self, Sequence, value);
+            try writeInlineSequence(self, T, value);
             return true;
         }
 
@@ -277,6 +282,8 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
     return struct {
         /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
+        /// What the serializer writes; a read takes a name too (`untagged.formOf`).
+        pub const writes_enums_as_numbers = true;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,
@@ -346,6 +353,14 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             };
         }
 
+        /// After `peekKind` said `.number`: whether the head is an integer that fits `T`, which is not taken.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            const at = self.index;
+            defer self.index = at;
+            const tag = try self.readByte();
+            return classify(tag) == .integer and std.math.cast(T, try self.decodeInteger(tag)) != null;
+        }
+
         pub fn readNull(self: *Self) !void {
             const tag = try self.readByte();
             if (tag != 0xc0) return error.UnexpectedType;
@@ -413,6 +428,20 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return try self.readStringLike(allocator, len);
         }
 
+        /// The head of a byte field (`typed.ByteItem`): a byte string, an array of integers or nil.
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+            _ = max;
+            const tag = try self.readByte();
+            return switch (classify(tag)) {
+                .binary => .{ .bytes = try self.readStringLike(allocator, try decodeRawLen(self, tag, .binary)) },
+                .array => .{ .list = try self.openArray(tag) },
+                .nil => .none,
+                .extension => error.UnsupportedExtensionType,
+                .invalid => error.UnexpectedToken,
+                else => error.UnexpectedType,
+            };
+        }
+
         /// The bytes not read yet, and the containers open: what bounds the memory a stated length gets (`sizing.firstItems`).
         pub fn bytesLeft(self: *Self) usize {
             return self.input.len - self.index;
@@ -423,22 +452,36 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// The count of a container whose items take at least `per_item` bytes each: more than the input holds is refused at once.
-        fn boundedLen(self: *Self, comptime kind: anytype, per_item: usize) !usize {
-            const len = try self.readContainerLen(kind);
+        fn boundedLen(self: *Self, tag: u8, comptime kind: HeaderClass, per_item: usize) !usize {
+            const len = try decodeContainerLen(self, tag, kind);
             if (len > self.bytesLeft() / per_item) return error.UnexpectedEndOfInput;
             return len;
         }
 
         pub fn beginArray(self: *Self) !void {
-            const len = try self.boundedLen(.array, 1);
-            try self.push(.{
-                .kind = .array,
-                .remaining = len,
-            });
+            _ = try self.beginArrayLen();
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
-            const len = try self.boundedLen(.array, 1);
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The head of an array, or a nil in its place (`typed.ListStart`).
+        pub inline fn beginList(self: *Self) !typed.ListStart {
+            const tag = try self.readByte();
+            if (classify(tag) != .array) {
+                if (tag != 0xc0) return error.UnexpectedType;
+                return .none;
+            }
+            return .{ .items = try self.openArray(tag) };
+        }
+
+        /// Begins the array whose head byte is `tag`, and gives its length.
+        fn openArray(self: *Self, tag: u8) !usize {
+            const len = try self.boundedLen(tag, .array, 1);
             try self.push(.{
                 .kind = .array,
                 .remaining = len,
@@ -464,12 +507,23 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
-            const len = try self.boundedLen(.map, 2);
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The head of a map: false for a nil in its place (`typed.ListStart`).
+        pub inline fn beginMap(self: *Self) !bool {
+            const tag = try self.readByte();
+            if (classify(tag) != .map) {
+                if (tag != 0xc0) return error.UnexpectedType;
+                return false;
+            }
+            const len = try self.boundedLen(tag, .map, 2);
             try self.push(.{
                 .kind = .object,
                 .remaining = len,
                 .keys = self.repeats.mark(),
             });
+            return true;
         }
 
         /// The next key of the map being read, recorded for the repeat check when the map closes.
@@ -485,17 +539,25 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return try self.readString(allocator);
         }
 
+        /// The next key of a struct's map, matched to one of `T`'s fields. A key that is no text names none, so it is
+        /// `.unknown` as a text that no field has is.
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !ObjectFieldLookup {
             if (!try self.startKey()) return .end;
-            const key = try self.readBorrowedString();
+            // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
+            const refused = comptime meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null;
+            const tag = try self.peekByte();
+            if (classify(tag) != .string) {
+                const other = try self.skipKey(self.stack_len);
+                if (comptime !refused) try self.repeats.add(self.allocator, other);
+                return .unknown;
+            }
+            self.index += 1;
+            const key = try self.readBorrowedStringTagged(tag);
             // A key that names a field is UTF-8, as the name is.
             typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             try self.checkText(key);
-            // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
-            if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
-                try self.repeats.add(self.allocator, .{ .text = key });
-            }
+            if (comptime !refused) try self.repeats.add(self.allocator, .{ .text = key });
             return .unknown;
         }
 
@@ -580,13 +642,6 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return try decodeRawLen(self, tag, expected);
         }
 
-        fn readContainerLen(self: *Self, expected: HeaderClass) !usize {
-            const tag = try self.readByte();
-            const actual = classify(tag);
-            if (actual != expected) return error.UnexpectedType;
-            return try decodeContainerLen(self, tag, expected);
-        }
-
         /// Steps over one value with `depth` containers open around it, refusing a map that repeats a key, at any depth.
         fn skipOne(self: *Self, depth: usize) anyerror!void {
             const tag = try self.readByte();
@@ -628,7 +683,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             }
         }
 
-        /// Steps over a key of a skipped map, and gives what the repeat check compares.
+        /// Steps over a key that no field or entry takes, and gives what the repeat check compares.
         fn skipKey(self: *Self, depth: usize) !RecordedKey {
             const start = self.index;
             const tag = try self.peekByte();

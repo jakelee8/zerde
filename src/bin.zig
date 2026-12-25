@@ -48,6 +48,9 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
 
 pub fn BinSerializer(comptime Config: type) type {
     return struct {
+        /// A union is the number of its tag and its payload, since the format has no names.
+        pub const unions_by_number = true;
+
         writer: *std.Io.Writer,
         cfg: Config,
 
@@ -161,6 +164,9 @@ pub fn BinSerializer(comptime Config: type) type {
 
 pub fn BinDeserializer(comptime Config: type) type {
     return struct {
+        /// A union is the number of its tag and its payload, since the format has no names.
+        pub const unions_by_number = true;
+
         input: []const u8,
         cfg: Config,
         index: usize = 0,
@@ -302,12 +308,19 @@ pub fn BinDeserializer(comptime Config: type) type {
             return token;
         }
 
-        pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
-            return try self.readLengthPrefixedBytes(allocator);
+        /// A byte field is a byte string, and nothing else (`typed.ByteItem`).
+        pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+            _ = max;
+            return .{ .bytes = try self.readLengthPrefixedBytes(allocator) };
         }
 
         pub fn beginArray(self: *Self) !void {
             _ = try self.beginArrayLen();
+        }
+
+        /// The format has no null in place of a list (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
+            return .{ .items = try self.beginArrayLen() };
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {

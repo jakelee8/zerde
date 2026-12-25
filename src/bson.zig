@@ -99,6 +99,9 @@ pub fn BsonSerializer(comptime Config: type) type {
         const Self = @This();
         const allocator = std.heap.page_allocator;
 
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
+        pub const has_byte_strings = true;
+
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
                 .writer = writer,
@@ -360,6 +363,20 @@ pub fn BsonDeserializer(comptime Config: type) type {
             };
         }
 
+        /// After `peekKind` said `.number`: whether the element is an integer that fits `T`, which is not taken.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            const at = self.index;
+            const tag = self.pending_type;
+            defer {
+                self.index = at;
+                self.pending_type = tag;
+            }
+            return switch (try self.readNumber()) {
+                .integer => |value| std.math.cast(T, value) != null,
+                .float => false,
+            };
+        }
+
         pub fn readNull(self: *Self) !void {
             try self.expectType(.null);
         }
@@ -401,24 +418,55 @@ pub fn BsonDeserializer(comptime Config: type) type {
             };
         }
 
+        /// The head of a byte field (`typed.ByteItem`): a binary, an array of integers or null.
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+            _ = allocator;
+            _ = max;
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            switch (tag) {
+                .binary => return .{ .bytes = .{ .bytes = try self.readBinaryBytes(), .allocated = false } },
+                .array => {
+                    try self.openArray();
+                    return .{ .list = null };
+                },
+                .null => return .none,
+                else => return mismatch(tag),
+            }
+        }
+
         pub fn beginArray(self: *Self) !void {
+            _ = try self.beginArrayLen();
+        }
+
+        pub fn beginArrayLen(self: *Self) !?usize {
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The start of an array, or a null in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             if (self.takePendingType()) |tag| {
-                if (tag != .array) return mismatch(tag);
+                if (tag != .array) {
+                    if (tag != .null) return mismatch(tag);
+                    return .none;
+                }
             } else if (self.stack_len == 0) {
                 return error.BsonRootMustBeDocument;
             } else {
                 return error.UnexpectedType;
             }
 
+            try self.openArray();
+            return .{ .items = null };
+        }
+
+        fn openArray(self: *Self) !void {
             try self.push(.{
                 .kind = .array,
                 .end = try self.readDocumentEnd(),
             });
-        }
-
-        pub fn beginArrayLen(self: *Self) !?usize {
-            try self.beginArray();
-            return null;
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -439,8 +487,16 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The start of a document: false for a null in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             if (self.takePendingType()) |tag| {
-                if (tag != .document) return mismatch(tag);
+                if (tag != .document) {
+                    if (tag != .null) return mismatch(tag);
+                    return false;
+                }
             }
 
             try self.push(.{
@@ -448,6 +504,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .end = try self.readDocumentEnd(),
                 .keys = self.repeats.mark(),
             });
+            return true;
         }
 
         /// The next key of the document being read, recorded for the repeat check when the document closes.

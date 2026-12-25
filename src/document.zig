@@ -310,6 +310,14 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.currentNode().kind();
         }
 
+        /// After `peekKind` said `.number`: whether the node is an integer that fits `T`.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            return switch (self.currentNode().*) {
+                .integer => |value| std.math.cast(T, value) != null,
+                else => false,
+            };
+        }
+
         pub fn readNull(self: *Self) !void {
             if (self.currentNode().* != .null) return error.UnexpectedType;
         }
@@ -348,6 +356,18 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.handOut(allocator, try self.currentText());
         }
 
+        /// The head of a byte field (`typed.ByteItem`): a string, an array of integers or a null.
+        pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+            _ = max;
+            return switch (self.currentNode().*) {
+                .array, .null => switch (try self.beginList()) {
+                    .items => |len| .{ .list = len },
+                    .none => .none,
+                },
+                else => .{ .bytes = try self.readString(allocator) },
+            };
+        }
+
         /// A name that is only compared, from the document.
         pub fn readStringShort(self: *Self, comptime cap: usize, _: *[cap]u8) !typed.ShortText {
             const token = try self.currentText();
@@ -374,12 +394,21 @@ pub fn Deserializer(comptime Dialect: type) type {
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The start of an array, or a null in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             const array = switch (self.currentNode().*) {
                 .array => |value| value,
+                .null => return .none,
                 else => return error.UnexpectedType,
             };
             try self.push(.{ .array = .{ .array = array, .index = 0 } });
-            return array.items.items.len;
+            return .{ .items = array.items.items.len };
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -399,13 +428,19 @@ pub fn Deserializer(comptime Dialect: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The start of a table: false for a null in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             const table = switch (self.currentNode().*) {
                 .table => |value| value,
                 // An empty document is the serialized form of a struct without fields.
-                .null => if (self.empty_document and self.current == null) &self.empty_table else return error.UnexpectedType,
+                .null => if (self.empty_document and self.current == null) &self.empty_table else return false,
                 else => return error.UnexpectedType,
             };
             try self.push(.{ .object = .{ .table = table, .index = 0 } });
+            return true;
         }
 
         /// A key that is only compared: it lies in the document, or in the input, until the read ends.

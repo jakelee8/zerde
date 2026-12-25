@@ -44,6 +44,9 @@ pub fn ZonSerializer(comptime Config: type) type {
 
         const Self = @This();
 
+        /// An empty list and a struct without written fields are both `.{}`.
+        pub const empty_list_is_empty_object = true;
+
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
                 .low = .{
@@ -75,6 +78,13 @@ pub fn ZonSerializer(comptime Config: type) type {
             try self.low.float(value);
         }
 
+        /// A float that reads back as a float: ZON's own form of a whole number is an integer literal.
+        pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {
+            try self.low.float(value);
+            // -0 is written `-0.0` already.
+            if (std.math.isFinite(value) and @trunc(value) == value and !(value == 0 and std.math.signbit(value))) try self.low.writer.writeAll(".0");
+        }
+
         pub fn emitString(self: *Self, value: []const u8) !void {
             try writeText(&self.low, value);
         }
@@ -85,7 +95,12 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
-            try self.low.ident(@tagName(value));
+            try self.emitName(@tagName(value));
+        }
+
+        /// A name that a type states, of an enum's value or of a variant without a payload, as an enum literal.
+        pub fn emitName(self: *Self, name: []const u8) !void {
+            try self.low.ident(name);
         }
 
         pub fn beginStructSized(self: *Self, comptime T: type, field_count: usize) !void {

@@ -118,14 +118,18 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
-    return JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
+    var deserializer = JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
+    deserializer.skipByteOrderMark();
+    return deserializer;
 }
 
 /// Slice-backed deserializer. The raw bytes are borrowed from the caller.
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
-    return JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
+    var deserializer = JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
+    deserializer.skipByteOrderMark();
+    return deserializer;
 }
 
 /// Streaming JSON writer used by the typed layer. `mode` is `.plain`, `.canonical` (RFC 8785, streams, no allocator) or
@@ -183,9 +187,6 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         pub fn freeSortedOrder(self: *Self, order: []usize) void {
             self.allocator.free(order);
         }
-
-        /// A tagged union is a string or a one-entry object (see `typed.zig`).
-        pub const supports_unions = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -515,9 +516,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
-        /// A tagged union is a string or a one-entry object (see `typed.zig`).
-        pub const supports_unions = true;
-
         fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
             return init(allocator, input, cfg, false);
         }
@@ -538,6 +536,12 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .owns_input = owns_input,
                 .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
             };
+        }
+
+        /// Skips one byte order mark before a whole text, which is not part of it (RFC 8259 section 8.1); offsets count its bytes.
+        /// A read of one item inside another text does not call this.
+        fn skipByteOrderMark(self: *Self) void {
+            if (std.mem.startsWith(u8, self.input, byte_order_mark)) self.parser.index = byte_order_mark.len;
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -587,16 +591,38 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return .{ .offset = start, .kind = kind };
         }
 
-        /// Reads a `[N]u8` field in the configured `ReadConfig.bytes` encoding.
-        pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
+        /// The head of a byte field (`typed.ByteItem`): a string in the configured `ReadConfig.bytes` encoding, a list of integers,
+        /// whatever the encoding, or a null. `max` is the field's `max_len`, to which the string is held as it is read: the text
+        /// that `max` bytes take in the encoding.
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+            self.parser.skipWhitespace();
+            const next = self.parser.peek() orelse 0;
+            if (next == '[') return .{ .list = (try self.beginList()).items };
+            if (next == 'n') {
+                try self.readNull();
+                return .none;
+            }
+            try self.count();
+            if (comptime max == std.math.maxInt(usize)) return .{ .bytes = try self.parseEncodedBytes(allocator) };
+            const text_max = switch (bytesEncoding(Config, self.cfg)) {
+                .string => max,
+                .base64, .base64url => (max / 3) *| 4 +| 8,
+            };
+            return .{ .bytes = try self.readWithin(allocator, text_max, parseEncodedBytes) };
+        }
+
+        /// The string at the cursor, decoded as the configured `ReadConfig.bytes` encoding says.
+        fn parseEncodedBytes(self: *Self, allocator: Allocator) !StringToken {
             const codec = switch (bytesEncoding(Config, self.cfg)) {
-                .string => return self.readString(allocator),
+                .string => return self.parser.parseStringToken(allocator),
                 .base64 => &std.base64.standard.Decoder,
                 .base64url => &std.base64.url_safe_no_pad.Decoder,
             };
-            try self.count();
-            self.parser.skipWhitespace();
             return self.parser.parseBytesToken(allocator, codec);
+        }
+
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.parser.max_string_len;
         }
 
         // The typed layer uses this to branch for optionals, enums, and skipping.
@@ -678,16 +704,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return self.readWithin(allocator, max, readString);
         }
 
-        /// `readByteToken` for a field with a `max_len` on the decoded bytes: the token it is read from
-        /// is at most as long as `max` bytes take in the config's encoding.
-        pub fn readByteTokenMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
-            const text_max = switch (bytesEncoding(Config, self.cfg)) {
-                .string => max,
-                .base64, .base64url => std.math.add(usize, max / 3 * 4, 8) catch std.math.maxInt(usize),
-            };
-            return self.readWithin(allocator, text_max, readByteToken);
-        }
-
         fn readWithin(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {
             const saved = self.parser.max_string_len;
             defer self.parser.max_string_len = saved;
@@ -696,10 +712,27 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArray(self: *Self) !void {
+            if (try self.beginList() == .none) return error.UnexpectedToken;
+        }
+
+        /// The start of an array, or a null in its place (`typed.ListStart`).
+        pub inline fn beginList(self: *Self) !typed.ListStart {
             try self.count();
             self.parser.skipWhitespace();
-            if (self.parser.consume() != '[') return error.UnexpectedToken;
+            const first = self.parser.consume();
+            if (first != '[') {
+                try self.takeEmptyNull(first);
+                return .none;
+            }
             try self.push(.{ .kind = .array, .first = true });
+            return .{ .items = null };
+        }
+
+        /// The null whose first byte `first` was taken where an array or an object is due.
+        fn takeEmptyNull(self: *Self, first: ?u8) !void {
+            if (first != 'n') return error.UnexpectedToken;
+            self.parser.index -= 1;
+            try self.parser.consumeLiteral("null");
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
@@ -737,10 +770,20 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedToken;
+        }
+
+        /// The start of an object: false for a null in its place (`typed.ListStart`).
+        pub inline fn beginMap(self: *Self) !bool {
             try self.count();
             self.parser.skipWhitespace();
-            if (self.parser.consume() != '{') return error.UnexpectedToken;
+            const first = self.parser.consume();
+            if (first != '{') {
+                try self.takeEmptyNull(first);
+                return false;
+            }
             try self.push(.{ .kind = .object, .first = true, .keys = self.repeats.mark() });
+            return true;
         }
 
         /// Moves to the next key of the map being read: false at its end, with the map closed.
@@ -991,6 +1034,7 @@ pub fn PullReader(comptime Config: type) type {
         fn init(allocator: Allocator, input: []const u8, cfg: Config) !Self {
             const d = try allocator.create(JsonDeserializer(Config));
             d.* = JsonDeserializer(Config).initBorrowed(allocator, input, cfg);
+            d.skipByteOrderMark();
             return .{ .d = d, .owns = true, .base = 0, .allocator = allocator };
         }
 
@@ -1720,7 +1764,8 @@ pub fn serializeCanonical(
 /// The canonical form of an item a write holds, which has no input limit of its own: the write put no bound on the item either.
 /// `outer` is how many containers the write has open around the item, which the item's own nesting adds to.
 fn canonicalizeItem(allocator: Allocator, bytes: []const u8, outer: usize) ![]u8 {
-    var reader = try sliceDeserializer(allocator, bytes, .{});
+    // Not `sliceDeserializer`: the item goes inside another text, where a byte order mark is not before the text.
+    var reader = JsonDeserializer(@TypeOf(.{})).initBorrowed(allocator, bytes, .{});
     defer reader.deinit(allocator);
     reader.max_depth -= outer;
     return canonicalizeFrom(allocator, &reader);
@@ -2027,8 +2072,12 @@ fn writeCanonicalInteger(writer: *std.Io.Writer, value: anytype) !void {
 /// `error.JsonNestingTooDeep` and the others). JSON that is not canonical is `error.NonCanonicalJson`, a repeated key is
 /// `error.DuplicateField`, and a number that is infinite as an `f64` is `error.InexactNumber`.
 pub fn verifyCanonical(bytes: []const u8) !void {
+    // A read takes a byte order mark, and the canonical form has none.
+    if (std.mem.startsWith(u8, bytes, byte_order_mark)) return error.NonCanonicalJson;
     return verifyCanonicalAt(bytes, 0);
 }
+
+const byte_order_mark = "\xef\xbb\xbf";
 
 /// `verifyCanonical` for a text that a write puts inside `outer` containers, which its own nesting adds to.
 fn verifyCanonicalAt(bytes: []const u8, outer: usize) !void {
