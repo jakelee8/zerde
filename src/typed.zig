@@ -46,8 +46,9 @@ pub const Error = Allocator.Error || error{
 /// `[]const u8` is text and `[N]u8` is a fixed-length byte string, so a byte string whose length
 /// is only known at run time needs its own type for the format to tell the two apart. It is
 /// written as a CBOR byte string, a MessagePack `bin`, a BSON binary and a JSON string in the
-/// configured `bytes` encoding, and read only from the same kind of token. `zerde.free` releases
-/// it like any other slice.
+/// configured `bytes` encoding. It is read from the same kind of token, or from a list of integers
+/// (`ByteItem`), and never from text where the format has byte strings. `zerde.free` releases it
+/// like any other slice.
 pub const ByteString = struct {
     bytes: []const u8,
 };

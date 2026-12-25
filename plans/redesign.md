@@ -61,7 +61,7 @@ A strict CBOR read refuses null there as today, because empty would have two enc
 
 ```zig
 /// `max` is the field's `max_len`.
-fn readByteItem(self, allocator, max: usize) !ByteItem
+fn readByteItem(self, allocator, comptime max: usize) !ByteItem
 const ByteItem = union(enum) { bytes: StringToken, list: ?usize, none };
 ```
 
@@ -82,7 +82,7 @@ The typed layer reads the items of a `list`, in one function `readByteList`:
 
 - Each item is read as a `u8` field is, so `256` is `error.IntegerOverflow` and `"x"` is `error.UnexpectedType`.
 - `[N]u8` is filled in place. A count other than `N` is `error.LengthMismatch`, and `none` is `error.UnexpectedType`.
-- `ByteString` is counted first, on a copy of the reader's state, and then read into one allocation of its exact length. The copy holds no memory of its own, since a list of numbers records no key.
+- `ByteString` is read into one allocation of its exact length. Where the format does not state the length, the items are counted first, on a copy of the reader's state. The copy holds no memory of its own, since a list of numbers records no key.
 - The count stops at the smaller of `max_len` (`error.LengthOutOfBounds`) and `max_string_len` (`error.StringTooLong`), as the length of a byte string does.
 
 **Memory of a wire read.** The size functions do not change. A byte string is charged its `max_len` or `max_string_len`, and at most the input when `max_input_bytes` is stated. A list obeys the same two limits, takes at least one byte of input for each item, and is written once at its exact length.
