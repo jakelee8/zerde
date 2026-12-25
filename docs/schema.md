@@ -119,6 +119,25 @@ A `[N]u8` and a `ByteString` in each format but the binary format also read a li
 - A number without a tag is refused, because it can be seconds or milliseconds. A tag 1 number whose seconds do not fit an `i64` is `error.TimestampOutOfRange`; a float gives the nearest nanosecond.
 - As a variant of an untagged union the type is a compile error.
 
+## Items of one format
+
+| Type | Holds |
+| --- | --- |
+| `bson.ObjectId`, `bson.Decimal128` | the 12 and 16 bytes of the element |
+| `bson.Element` | an element of any type: its type byte and its payload |
+| `msgpack.Ext` | an extension: its type and its data |
+
+Each is read and written in its own format alone; in another it does not compile, as `cbor.Raw` does not. CBOR needs no such type: a `cbor.Raw` holds a tagged item. As a variant of an untagged union each is a compile error. A write checks an `Element` as a read skips one, so data that is not one payload of its type is `error.InvalidNative`. An aliased read hands out the input's own bytes as their data.
+
+A dynamic `Value` has two variants for what has no other: `timestamp`, a `zerde.Timestamp`, and `native`, an item that only its own format can write.
+
+- A CBOR tag 0 or 1, a MessagePack extension -1 and a BSON datetime are read as `timestamp`. A malformed one is an error. The instant is kept, and its spelling is not: a write puts out the form of its own format.
+- Any other CBOR tag, MessagePack extension or BSON element type is `native`, checked as a skipped item is. So is a BSON binary of a subtype other than 0 and 2, such as a UUID. Subtype 2, the old form of 0, is read as `bytes` and written as 0, and an integer is written as BSON's 32-bit type where it fits.
+- A write in another format is `error.NativeValue`. A text format writes a `timestamp` as text.
+- A write in the item's own format checks it, whatever made it. What is not one item of its kind is `error.InvalidNative`, and so is a type that `Value` has another variant for: a CBOR item that does not start with a tag, or starts with 0, 1 or 55799; the MessagePack type -1; a BSON double, string, document, array, boolean, datetime, null, int32, int64 or binary of subtype 0 or 2. A deterministic CBOR write takes no tag (`error.UnexpectedTag`).
+
+So a MongoDB document can be read, inspected and written back as BSON. To convert it to JSON, the program first replaces the ObjectIds, since only it knows the form that its reader expects.
+
 ## Unions
 
 A tagged union (`union(enum)`) is written as its variant name when the variant has no payload. Otherwise it is written as a map with one entry: the name and the payload. The name follows `rename_all` and per-field `rename`, as for a struct field. A read accepts only those two forms: one entry with a known name, or a bare name for a variant without a payload. This is the form of serde's externally tagged enums and of `std.zon`.

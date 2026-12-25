@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const untagged = @import("untagged.zig");
@@ -99,6 +100,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
         const Self = @This();
 
         pub const form = format_form;
+        pub const native_format: typed.NativeFormat = .msgpack;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -122,6 +124,11 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
             try writeFloat(self.writer, value);
+        }
+
+        /// A `msgpack.Ext`, the one item of its own.
+        pub fn emitNative(self: *Self, value: Ext) !void {
+            try writeExt(self.writer, value.type, value.data);
         }
 
         pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
@@ -295,6 +302,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 pub fn MsgpackDeserializer(comptime Config: type) type {
     return struct {
         pub const form = format_form;
+        pub const native_format: typed.NativeFormat = .msgpack;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,
@@ -375,6 +383,38 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         /// Whether the next value is an extension, which has no kind.
         pub fn atNative(self: *Self) !bool {
             return classify(try self.peekByte()) == .extension;
+        }
+
+        /// A `msgpack.Ext`: any extension, whose data is the input's own bytes when the read aliases it.
+        pub fn readNative(self: *Self, comptime T: type, allocator: Allocator) !T {
+            comptime std.debug.assert(T == Ext);
+            const extension = try self.readExtension();
+            return .{ .type = extension.type, .data = if (self.can_borrow_strings) extension.data else try allocator.dupe(u8, extension.data) };
+        }
+
+        /// The next item, which is an extension, for a dynamic read: the timestamp one as a time, any other as it is.
+        pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
+            const start = self.index;
+            const extension = try self.readExtension();
+            if (extension.type == @as(i8, @bitCast(timestamp_type))) {
+                self.index = start;
+                return .{ .timestamp = try self.readTimestamp(allocator) };
+            }
+            return .{ .native = .{ .msgpack = .{ .type = extension.type, .data = .{ .bytes = try allocator.dupe(u8, extension.data), .allocated = true } } } };
+        }
+
+        fn readExtension(self: *Self) !struct { type: i8, data: []const u8 } {
+            const tag = try self.readByte();
+            switch (classify(tag)) {
+                .extension => {},
+                .invalid => return error.UnexpectedToken,
+                else => return error.UnexpectedType,
+            }
+            const len = try self.extensionLen(tag);
+            const kind: i8 = @bitCast(try self.readByte());
+            const start = self.index;
+            try self.skipBytes(len);
+            return .{ .type = kind, .data = self.input[start..self.index] };
         }
 
         /// A time: the extension -1 in any of its three lengths, or a text.
@@ -1036,7 +1076,7 @@ fn writeStrHeader(writer: *std.Io.Writer, len: usize) !void {
 }
 
 /// The type byte of the timestamp extension, -1.
-const timestamp_type = 0xff;
+const timestamp_type: u8 = 0xff;
 
 /// Writes `value` as the timestamp extension, in the shortest of its three forms that holds it.
 pub fn writeTimestamp(writer: *std.Io.Writer, value: Timestamp) !void {
@@ -1055,6 +1095,36 @@ pub fn writeTimestamp(writer: *std.Io.Writer, value: Timestamp) !void {
     try writer.writeAll(&.{ 0xc7, 12, timestamp_type });
     try writeBigEndian(writer, @as(u32, parts.nanoseconds));
     try writeBigEndian(writer, @as(u64, @bitCast(parts.seconds)));
+}
+
+/// An extension: its type and its data. A read takes any type, the timestamp's -1 included.
+pub const Ext = struct {
+    type: i8,
+    data: []const u8,
+
+    pub const zerde_native: typed.NativeFormat = .msgpack;
+};
+
+/// Writes an extension with the shortest head that its length has.
+pub fn writeExt(writer: *std.Io.Writer, kind: i8, data: []const u8) !void {
+    switch (data.len) {
+        1 => try writer.writeByte(0xd4),
+        2 => try writer.writeByte(0xd5),
+        4 => try writer.writeByte(0xd6),
+        8 => try writer.writeByte(0xd7),
+        16 => try writer.writeByte(0xd8),
+        else => if (data.len <= std.math.maxInt(u8)) {
+            try writer.writeAll(&.{ 0xc7, @intCast(data.len) });
+        } else if (data.len <= std.math.maxInt(u16)) {
+            try writer.writeByte(0xc8);
+            try writeBigEndian(writer, @as(u16, @intCast(data.len)));
+        } else {
+            try writer.writeByte(0xc9);
+            try writeBigEndian(writer, std.math.cast(u32, data.len) orelse return error.LengthMismatch);
+        },
+    }
+    try writer.writeByte(@bitCast(kind));
+    try writer.writeAll(data);
 }
 
 pub fn writeBinHeader(writer: *std.Io.Writer, len: usize) !void {

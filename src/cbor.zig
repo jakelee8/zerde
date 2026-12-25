@@ -25,6 +25,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
 const diagnostic_mod = @import("diagnostic.zig");
@@ -739,6 +740,21 @@ pub fn CborDeserializer(comptime Config: type) type {
                 if (header.major != 6) return false;
                 if (header.value != self_described_tag) return true;
             }
+        }
+
+        /// The next item, which is tagged, for a dynamic read: tag 0 or 1 as a time, any other as the bytes it is written in,
+        /// checked as a skipped item is.
+        pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
+            var start = self.index;
+            var header = try parseHeader(self.input, &self.index);
+            while (header.value == self_described_tag) {
+                start = self.index;
+                header = try parseHeader(self.input, &self.index);
+            }
+            self.index = start;
+            if (header.value == 0 or header.value == 1) return .{ .timestamp = try self.readTimestamp(allocator) };
+            try self.skipItem(self.stack_len);
+            return .{ .native = .{ .cbor = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true } } };
         }
 
         /// A time: the text of tag 0, a text alone, or the seconds of tag 1. A strict read takes a text alone, in its one form.
@@ -1905,6 +1921,19 @@ fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: 
 
 /// `verifyItem` as a strict read checks an item: a repeated key is `error.DuplicateField`, and with `check_text` false (a read
 /// under `trusted_text`) text is not checked as UTF-8. A resumable read of a `Raw` uses it on the item once it is whole.
+/// Writes the bytes of a dynamic `Value`'s CBOR item, with `depth` containers open around it: one well-formed item that starts
+/// with a tag, and not with one of a time, for which a `Value` has a variant of its own, nor 55799 (`error.InvalidNative`).
+pub fn writeNativeItem(writer: *std.Io.Writer, bytes: []const u8, depth: usize) !void {
+    var index: usize = 0;
+    const header = parseHeader(bytes, &index) catch return error.InvalidNative;
+    if (header.major != 6 or header.value <= 1 or header.value == self_described_tag) return error.InvalidNative;
+    verifyItem(bytes, false, false, depth) catch |err| return switch (err) {
+        error.CborNestingTooDeep => err,
+        else => error.InvalidNative,
+    };
+    try writer.writeAll(bytes);
+}
+
 pub fn verifyStrict(input: []const u8, check_text: bool) !void {
     try verifyAs(input, 0, true, false, if (check_text) .read else .read_trusted);
 }

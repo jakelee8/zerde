@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- `zerde.Value` has two variants more, `timestamp` and `native`, so a `switch` over it must name them. A dynamic read keeps a CBOR tag, a MessagePack extension and every BSON element type, which were errors (`error.UnexpectedTag`, `error.UnsupportedExtensionType`, `error.UnsupportedBsonType`), and reads a CBOR tag 0 or 1, a MessagePack extension -1 and a BSON datetime as a time. A write of an item in another format is `error.NativeValue`.
 - The binary format writes every field of a struct, in declaration order. A null with `omit_null_fields` or `.optional = .absent` is the byte `00`; it was left out. A `??T` field has a presence byte for each of its two levels (`00`, `01 00`, `01 01 v`); it was left out, `00` or `01 v`, which no read of the type took. `field_order` no longer reorders the fields; the reordered bytes read back wrong. A struct or union with an integer `key` is written, and such a union read; each was a compile error.
 - A `resumable.Writer` of a format other than JSON and CBOR is a compile error. The binary format repeated a presence byte or a union's tag behind a full window, BSON gave `error.WriteFailed` for a document longer than the window, and MessagePack, YAML and TOML compiled for some types.
 - ZON writes an `f80` or `f128` whose digits do not fit 347 bytes in full, up to some 5,000 bytes; it wrote the text `(float)` without an error.
@@ -41,7 +42,7 @@
 - JSON, MessagePack and BSON reads reject an object that repeats a key at any depth, typed or untyped (`error.DuplicateField`), as CBOR, TOML, YAML and ZON already did. JSON compares decoded names.
 - MessagePack and BSON reads reject more than 128 open containers in a skipped value (`error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`).
 - A BSON read walks a skipped sub-document and sizes every element as the BSON specification defines. It previously jumped over the declared length. Malformed documents give `error.InvalidDocumentTerminator` or `error.InvalidDocumentLength`. An undefined type byte gives `error.UnsupportedBsonType`.
-- A dynamic `Value` rejects a CBOR tag (`error.UnexpectedTag`; it was dropped) and a JSON number that is not a finite double (`error.FloatOutOfRange`; it was infinity). A `Value` read from CBOR holds a byte string as bytes; it was text.
+- A dynamic `Value` rejects a JSON number that is not a finite double (`error.FloatOutOfRange`; it was infinity). A `Value` read from CBOR holds a byte string as bytes; it was text.
 - The JSON writer writes a float as the shortest digits that read back to the same value, laid out as ECMAScript `Number::toString` (RFC 8785): `1e+21`, `5e-324`. Values from 1e-6 up to 1e21 are unchanged.
 - The JSON writer rejects NaN and infinity (`error.NonFiniteFloat`). The JSON string writer, the CBOR text writer and the JSON `.string` byte encoding reject text that is not UTF-8 (`error.InvalidUtf8`).
 - `sliceDeserializer` and `readerDeserializer` of CBOR, JSON, MessagePack and BSON allocate while reading. A caller that uses one directly must call `deinit`, also for borrowed input. `parseSlice*`, `deserialize*` and `value.parse*` already do.
@@ -102,6 +103,7 @@
 
 ### Added
 
+- `bson.ObjectId`, `bson.Decimal128`, `bson.Element` and `msgpack.Ext`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
 - `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
 #### Canonical JSON (RFC 8785)
 

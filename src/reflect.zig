@@ -31,6 +31,8 @@ pub const Kind = enum {
     byte_array,
     /// a `Raw`: an item kept as its bytes.
     raw,
+    /// An item of one format's own, such as `bson.ObjectId`.
+    native,
     /// `zerde.Timestamp`: an instant, in the format's form for a time or as RFC 3339 text.
     timestamp,
     /// `?T`, and `??T` as a struct field (see `FieldInfo.nested_optional`).
@@ -73,7 +75,7 @@ pub fn kindOf(comptime T: type) Kind {
             .one => if (typed.isTextLiteral(info.child)) .text else .pointer,
             else => .pointer,
         },
-        .@"struct" => if (T == Timestamp) .timestamp else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else .@"struct",
+        .@"struct" => if (typed.isNativeItem(T)) .native else if (T == Timestamp) .timestamp else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else .@"struct",
         else => @compileError("zerde has no wire form for " ++ @typeName(T)),
     };
 }

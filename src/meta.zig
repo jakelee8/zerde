@@ -442,10 +442,10 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
     }
 }
 
-/// Whether the walk treats the struct `T` as one value and not by its fields: a packed struct, a `Raw`, a `ByteString` or a
-/// `Timestamp`.
+/// Whether the walk treats the struct `T` as one value and not by its fields: a packed struct, a `Raw`, a `ByteString`, a
+/// `Timestamp` or a format's own item.
 fn isOneValue(comptime T: type) bool {
-    return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp;
+    return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp or typed.isNativeItem(T);
 }
 
 /// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with the

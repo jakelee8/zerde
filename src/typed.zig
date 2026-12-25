@@ -79,6 +79,14 @@ pub const isSortedMap = sorted.isSortedMap;
 /// order, through an index the serializer makes (`sortedOrder`) and frees (`freeSortedOrder`). A serializer says it by a decl `sorted_maps`.
 pub const SortedMaps = enum { stored, refused, indexed };
 
+/// The formats that have items of their own kind, which a field type names (`bson.ObjectId`) and a dynamic `Value` keeps.
+pub const NativeFormat = enum { msgpack, bson };
+
+/// Whether `T` is a type of one format's own items: `msgpack.Ext`, `bson.ObjectId` and their like.
+pub fn isNativeItem(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zerde_native");
+}
+
 /// Whether `T` is a `Raw` of some format.
 pub fn isRaw(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "zerde_raw_format");
@@ -648,6 +656,13 @@ fn serializeValue(
                     var buffer: [Timestamp.max_text]u8 = undefined;
                     try serializer.emitString(try value.format(&buffer));
                 }
+                return;
+            }
+            if (comptime isNativeItem(T)) {
+                if (!@hasDecl(SerializerType, "native_format") or SerializerType.native_format != T.zerde_native) {
+                    @compileError("format " ++ @typeName(SerializerType) ++ " cannot write a " ++ @typeName(T) ++ ", an item of " ++ @tagName(T.zerde_native));
+                }
+                try serializer.emitNative(value);
                 return;
             }
             if (T == ByteString) {
@@ -1325,6 +1340,11 @@ pub fn deserializeValue(
         .@"struct" => |info| {
             if (T == Timestamp) {
                 dest.* = try s.scalar(T, try readTimestamp(allocator, deserializer, rc));
+            } else if (comptime isNativeItem(T)) {
+                if (!@hasDecl(DeserializerType, "native_format") or DeserializerType.native_format != T.zerde_native) {
+                    @compileError("format " ++ @typeName(DeserializerType) ++ " cannot read a " ++ @typeName(T) ++ ", an item of " ++ @tagName(T.zerde_native));
+                }
+                dest.* = try s.scalar(T, try deserializer.readNative(T, allocator));
             } else if (T == ByteString) {
                 try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
@@ -1688,9 +1708,9 @@ pub fn readTimestampText(allocator: Allocator, deserializer: anytype) anyerror!T
     return Timestamp.parse(token.bytes);
 }
 
-/// Whether a format may hold a `T` as an item of its own, which `peekKind` does not name: a `Timestamp` or a `Raw`.
+/// Whether a format may hold a `T` as an item of its own, which `peekKind` does not name.
 fn isNative(comptime T: type) bool {
-    return T == Timestamp or isRaw(T);
+    return T == Timestamp or isRaw(T) or isNativeItem(T);
 }
 
 /// An integer of type `T` from the deserializer, by its own `readInt` or through the common number token.

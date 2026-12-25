@@ -77,7 +77,11 @@ test "msgpack skips an extension value by its length" {
         try std.testing.expectEqual(@as(u8, 7), (try zerde.msgpack.parseSlice(T, allocator, input)).a);
         // Cut inside the extension.
         try std.testing.expectError(error.UnexpectedEndOfInput, zerde.msgpack.parseSlice(T, allocator, input[0 .. 3 + extension.len - 1]));
-        try std.testing.expectError(error.UnsupportedExtensionType, zerde.value.parseSlice(zerde.msgpack, allocator, input));
+        // A dynamic read keeps it: the timestamp one as a time, any other as an item of MessagePack's own.
+        var value = try zerde.value.parseSlice(zerde.msgpack, allocator, input);
+        defer value.deinit(allocator);
+        const kept = value.object[0].value;
+        try std.testing.expect(if (extension[1] == 0xff) kept == .timestamp else kept == .native);
     }
     try std.testing.expectError(error.UnexpectedToken, zerde.msgpack.parseSlice(T, allocator, "\x82\xa1x\xc1\xa1a\x07"));
 }
@@ -140,7 +144,10 @@ test "bson skips an unknown member of any type, and refuses it in a field" {
         const document = try bsonDocument(input);
         defer allocator.free(document);
         try std.testing.expectEqual(@as(i32, 7), (try zerde.bson.parseSlice(T, allocator, document)).a);
-        try std.testing.expectError(error.UnsupportedBsonType, zerde.value.parseSlice(zerde.bson, allocator, document));
+        // A dynamic read keeps it, as an item of BSON's own.
+        var value = try zerde.value.parseSlice(zerde.bson, allocator, document);
+        defer value.deinit(allocator);
+        try std.testing.expectEqual(member[0], value.object[0].value.native.bson.type);
 
         // The same element under the name of the field.
         const name_end = std.mem.indexOfScalarPos(u8, member, 1, 0).?;

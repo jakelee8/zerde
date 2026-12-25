@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const untagged = @import("untagged.zig");
@@ -32,6 +33,30 @@ pub const WriteConfig = struct {
     trusted_text: bool = false,
 };
 pub const ParseError = anyerror;
+
+pub const ObjectId = struct {
+    bytes: [12]u8,
+
+    pub const zerde_native: typed.NativeFormat = .bson;
+};
+
+/// An IEEE 754-2008 128-bit decimal, as its 16 bytes.
+pub const Decimal128 = struct {
+    bytes: [16]u8,
+
+    pub const zerde_native: typed.NativeFormat = .bson;
+};
+
+/// An element of any type: its type byte and its payload, checked as a skipped element is, when read and when written.
+pub const Element = struct {
+    type: u8,
+    data: []const u8,
+
+    pub const zerde_native: typed.NativeFormat = .bson;
+};
+
+const object_id_type = 0x07;
+const decimal128_type = 0x13;
 
 const ContainerKind = enum {
     object,
@@ -107,6 +132,7 @@ pub fn BsonSerializer(comptime Config: type) type {
         const allocator = std.heap.page_allocator;
 
         pub const form = format_form;
+        pub const native_format: typed.NativeFormat = .bson;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -143,6 +169,18 @@ pub fn BsonSerializer(comptime Config: type) type {
                 else => return error.UnsupportedType,
             }))));
             try self.appendScalar(.double, &payload);
+        }
+
+        /// An `ObjectId`, a `Decimal128` or an `Element`.
+        pub fn emitNative(self: *Self, value: anytype) !void {
+            if (self.stack_len == 0) return error.BsonRootMustBeDocument;
+            const slot = self.takePendingSlot() orelse return error.InvalidBsonState;
+            switch (@TypeOf(value)) {
+                ObjectId => try appendElementToBuffer(&self.buffer, @fromBackingInt(object_id_type), slot, &value.bytes),
+                Decimal128 => try appendElementToBuffer(&self.buffer, @fromBackingInt(decimal128_type), slot, &value.bytes),
+                Element => try appendChecked(&self.buffer, value.type, slot, value.data, self.stack_len),
+                else => comptime unreachable,
+            }
         }
 
         /// A time as a datetime, which counts milliseconds; a part below one is not rounded away (`Timestamp.floor`).
@@ -303,6 +341,7 @@ pub fn BsonSerializer(comptime Config: type) type {
 pub fn BsonDeserializer(comptime Config: type) type {
     return struct {
         pub const form = format_form;
+        pub const native_format: typed.NativeFormat = .bson;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,
@@ -390,9 +429,45 @@ pub fn BsonDeserializer(comptime Config: type) type {
             };
         }
 
-        /// Whether the next value is a datetime, which has no kind.
+        /// Whether the next value is an item of BSON's own, which has no kind: an element of a type that the typed walk does not
+        /// name, or a binary of a subtype other than 0 and its old form 2, which is more than bytes.
         pub fn atNative(self: *Self) !bool {
-            return self.pending_type == .datetime;
+            const tag = self.pending_type orelse return false;
+            return switch (tag) {
+                .double, .string, .document, .array, .bool, .null, .int32, .int64 => false,
+                // The subtype stands after the length.
+                .binary => self.input.len - self.index > 4 and self.input[self.index + 4] != 0x00 and self.input[self.index + 4] != 0x02,
+                .datetime, _ => true,
+            };
+        }
+
+        /// An `ObjectId`, a `Decimal128` or an `Element`, whose data is the input's own bytes when the read aliases it.
+        pub fn readNative(self: *Self, comptime T: type, allocator: Allocator) !T {
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            if (T == Element) {
+                const data = try self.takePayload(@backingInt(tag));
+                return .{ .type = @backingInt(tag), .data = if (self.can_borrow_strings) data else try allocator.dupe(u8, data) };
+            }
+            if (@backingInt(tag) != if (T == ObjectId) object_id_type else decimal128_type) return mismatch(tag);
+            var out: T = undefined;
+            const data = try self.takePayload(@backingInt(tag));
+            @memcpy(&out.bytes, data);
+            return out;
+        }
+
+        /// The next element, which `atNative` named, for a dynamic read: a datetime as a time, any other as it is.
+        pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
+            if (self.pending_type == .datetime) return .{ .timestamp = try self.readTimestamp(allocator) };
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            const data = try self.takePayload(@backingInt(tag));
+            return .{ .native = .{ .bson = .{ .type = @backingInt(tag), .data = .{ .bytes = try allocator.dupe(u8, data), .allocated = true } } } };
+        }
+
+        /// The payload of an element of type `tag`, checked as a skipped one is.
+        fn takePayload(self: *Self, tag: u8) ![]const u8 {
+            const start = self.index;
+            try self.skipElement(tag, self.stack_len);
+            return self.input[start..self.index];
         }
 
         /// A time: a datetime, or a text.
@@ -779,6 +854,19 @@ pub fn BsonDeserializer(comptime Config: type) type {
             return &self.stack[self.stack_len - 1];
         }
     };
+}
+
+/// Appends the element of type `kind` whose payload is `data`, refused unless `data` is one payload of that type, as a
+/// skipped element is checked (`error.InvalidNative`). `depth` containers are open around it.
+pub fn appendChecked(buffer: *std.ArrayListUnmanaged(u8), kind: u8, slot: ElementSlot, data: []const u8, depth: usize) !void {
+    var check = BsonDeserializer(ReadConfig).initBorrowed(std.heap.page_allocator, data, .{});
+    defer check.deinit(std.heap.page_allocator);
+    check.skipElement(kind, depth) catch |err| return switch (err) {
+        error.OutOfMemory, error.BsonNestingTooDeep => err,
+        else => error.InvalidNative,
+    };
+    if (check.index != data.len) return error.InvalidNative;
+    try appendElementToBuffer(buffer, @fromBackingInt(kind), slot, data);
 }
 
 /// The milliseconds of a datetime.

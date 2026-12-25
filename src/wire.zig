@@ -127,7 +127,8 @@ pub fn Wire(comptime T: type) type {
         .@"packed" => PackedWire(T),
         .@"struct" => StructWire(T),
         .@"union" => UnionWire(T),
-        .hook, .none => @compileError(@typeName(T) ++ " has no wire layout"),
+        // A wire read takes CBOR or JSON, which have none of another format's items.
+        .hook, .none, .native => @compileError(@typeName(T) ++ " has no wire layout"),
     };
 }
 
@@ -343,7 +344,7 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
                 }
             },
         },
-        .hook, .none, .pointer => unreachable,
+        .hook, .none, .pointer, .native => unreachable,
     }
 }
 
@@ -504,7 +505,7 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
             }
             break :blk error.InvalidTag;
         },
-        .hook, .none, .pointer => unreachable,
+        .hook, .none, .pointer, .native => unreachable,
     };
 }
 
@@ -1223,7 +1224,7 @@ fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 
 fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) Cost {
     if (depth > limits.max_depth) return .{};
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none, .native => .{},
         // A slice aliases the memory its span names; a literal's type is an array of its own, with the sentinel.
         .text => if (comptime @typeInfo(T).pointer.size == .one) .{ .literals = .{ .fixed = @sizeOf(@typeInfo(T).pointer.child) } } else .{},
         .list => blk: {
@@ -1395,7 +1396,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
     // charged down to it and no further.
     if (depth > limits.max_depth) return .{};
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .hook, .none => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .hook, .none, .native => .{},
         .text, .byte_string => blk: {
             // A strict read has only definite strings, which it never rewrites: they are spans of the input.
             if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};
