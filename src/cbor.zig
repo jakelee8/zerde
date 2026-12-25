@@ -310,7 +310,6 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         const Self = @This();
 
-        /// A tagged union is a one-entry map, and a struct field may have an integer key.
         /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
@@ -484,12 +483,11 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
             }
         }
 
-        /// A deterministic map states its length; any other map is indefinite, which keeps the
-        /// default encoding byte-identical to earlier releases.
+        /// A deterministic map states its length, and so does the map of a union, which has one entry: serde's decoders over
+        /// ciborium read a union from such a map only. Any other map is indefinite.
         pub fn beginStructSized(self: *Self, comptime T: type, field_count: usize) !void {
-            _ = T;
             if (self.depth >= max_nesting) return error.CborNestingTooDeep;
-            if (deterministic) {
+            if (deterministic or @typeInfo(T) == .@"union") {
                 try writeMajorValue(self.writer, 5, field_count);
             } else {
                 try self.writer.writeByte(0xbf);
@@ -541,8 +539,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         pub fn endStruct(self: *Self, comptime T: type) !void {
-            _ = T;
-            if (!deterministic) try self.writer.writeByte(0xff);
+            if (!deterministic and @typeInfo(T) != .@"union") try self.writer.writeByte(0xff);
             self.depth -= 1;
         }
 

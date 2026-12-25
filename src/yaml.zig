@@ -106,18 +106,18 @@ pub fn YamlSerializer(comptime Config: type) type {
             try writeScalarString(self.writer, @tagName(value));
         }
 
-        pub fn serializeWhole(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        pub fn serializeWhole(self: *Self, comptime T: type, value: T, comptime cfg: anytype) !bool {
             // A union is a mapping or its payload, as the walk writes it.
-            if (comptime @typeInfo(Sequence) == .@"union") return false;
+            if (comptime @typeInfo(T) == .@"union") return false;
             // An empty sequence has no items to put on separate lines, so it is always written inline.
-            if (!isInlineSequenceType(Sequence) and !isEmptySequence(Sequence, value)) return false;
+            if (!isInlineSequenceType(T) and !isEmptySequence(T, value)) return false;
 
             try self.prepareValuePrefix();
             var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
-            if (comptime isInlineSequenceType(Sequence)) {
+            if (comptime isInlineSequenceType(T)) {
                 try typed.serializeWithin(&inner, value, cfg, Format, .{});
             } else {
-                const Child = std.meta.Elem(Sequence);
+                const Child = std.meta.Elem(T);
                 try inner.beginArray(Child, 0);
                 try inner.endArray(Child, 0);
             }

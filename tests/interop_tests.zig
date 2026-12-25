@@ -341,3 +341,15 @@ test "a wire read of the largest list of bytes fits the size of a byte string, w
         try std.testing.expect(used >= 1000 and used <= bound);
     }
 }
+
+test "a byte order mark is before a whole text: a pull reader takes it, and a Raw item with one is not written" {
+    var reader = try zerde.json.pullReader(allocator, python_bom, .{});
+    defer reader.deinit();
+    try std.testing.expect((try reader.next()).? == .map_begin);
+    const T = struct { raw: zerde.json.Raw };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const value: T = .{ .raw = .{ .bytes = "\xef\xbb\xbf{\"a\":1}" } };
+    try std.testing.expectError(error.UnexpectedToken, zerde.json.serializeCanonical(allocator, &out.writer, value, .{}, .{}));
+    try std.testing.expectError(error.InvalidNumber, zerde.serialize(zerde.json, &out.writer, value));
+}

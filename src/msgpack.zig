@@ -93,6 +93,8 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
+        /// `emitEnum` writes the number (`untagged.formOf`).
+        pub const writes_enums_as_numbers = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -131,11 +133,11 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             try self.emitInteger(@backingInt(value));
         }
 
-        pub fn serializeWhole(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        pub fn serializeWhole(self: *Self, comptime T: type, value: T, comptime cfg: anytype) !bool {
             _ = cfg;
-            if (comptime !isInlineSequenceType(Sequence)) return false;
+            if (comptime !isInlineSequenceType(T)) return false;
 
-            try writeInlineSequence(self, Sequence, value);
+            try writeInlineSequence(self, T, value);
             return true;
         }
 
@@ -280,6 +282,8 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
     return struct {
         /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
+        /// What the serializer writes; a read takes a name too (`untagged.formOf`).
+        pub const writes_enums_as_numbers = true;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,

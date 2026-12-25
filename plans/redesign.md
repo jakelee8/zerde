@@ -35,6 +35,8 @@ This plan covers two goals. zerde reads what the common encoders of each format 
 - **Binary format.** It has no names. A union is the number of its tag, as an enum is its number there, and then the payload. The reader takes the tag with `readEnumTag`. A new variant goes at the end or has a stated number, as with an enum. An untagged union stays a compile error, because the input does not state a kind.
 - **Untagged unions** then work in each self-describing format. MessagePack, BSON, TOML, YAML and ZON get `peekIntegerFits`, which looks at the head byte or the node. ZON also gets `emitFloatAsFloat`, because it writes `2` for `2.0`.
 - **ZON's `.{}`.** It is an empty list and an empty struct. A format states that the two are one text, and the plan of an untagged union refuses a list variant beside an object variant there (compile error). In a union with one of the two, `.{}` goes to that variant.
+- **Enums that are numbers.** MessagePack writes every enum as its number. So there an enum in name form takes the kinds string and integer in an untagged union.
+- **A union in CBOR.** Its map states its one entry in a write that is not deterministic too, because serde reads a union over ciborium from such a map only.
 
 **Refused.** A second entry in the map (`error.LengthMismatch`), an unknown name (`error.InvalidEnumTag`), and an integer key in a format without integer keys (compile error), as in CBOR and JSON.
 

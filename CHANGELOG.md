@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- The default CBOR write of a tagged union is a definite map of one entry (`a1`, no break byte), which serde reads over ciborium; it was an indefinite map.
 - A byte field (`[N]u8`, `zerde.ByteString`) reads a list of integers, a `ByteString` reads `null` as empty, and CBOR reads tag 64 around a byte string. Each was an error. A strict CBOR read takes none of them.
 - A `null` for a list or a `SortedMap` that is not optional is read as empty, except in a strict CBOR read; it was `error.UnexpectedType` or `error.UnexpectedToken`.
 - The YAML writer puts out `{}` for a struct without written fields at the root; it wrote nothing, which reads as null. A read takes both for such a struct.

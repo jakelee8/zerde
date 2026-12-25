@@ -169,7 +169,7 @@ pub fn unionRepr(comptime T: type) meta.UnionRepr {
 /// integer, since a value without a name is written as its number.
 pub fn variantKinds(comptime T: type, comptime cfg: anytype) []const diagnostic.KindSet {
     if (comptime meta.unionRepr(T) != .untagged) @compileError("variantKinds needs an untagged union (`serde.union_repr = .untagged`): " ++ @typeName(T));
-    return untagged.plan(T, cfg, .{ .byte_strings = true, .empty_list_is_empty_object = false }).kinds;
+    return untagged.plan(T, cfg, .{ .byte_strings = true, .empty_list_is_empty_object = false, .enums_are_numbers = false }).kinds;
 }
 
 /// One variant of a tagged union.

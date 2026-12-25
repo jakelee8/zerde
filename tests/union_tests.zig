@@ -297,3 +297,48 @@ test "YAML writes a root mapping without entries as `{}`, so a value there is no
     // Other programs write an empty file for a mapping without entries.
     try expectRead(zerde.yaml, P, .{}, "");
 }
+
+test "zerde writes a union as serde's encoders do" {
+    const v: []const Shape = &.{ .none, .{ .int = 7 }, .{ .text = "a" }, .{ .list = &.{ 1, 300 } } };
+    var buffer: [128]u8 = undefined;
+    // serde reads a union over ciborium from a definite map of one entry only, not from an indefinite one.
+    // ciborium 0.2.2: ciborium::into_writer of the same serde enum values
+    try expectWritten(zerde.cbor, v, try std.fmt.hexToBytes(&buffer, "84646e6f6e65a163696e7407a164746578746161a1646c697374820119012c"));
+    // rmp-serde 1.3.1: rmp_serde::to_vec_named
+    try expectWritten(zerde.msgpack, v, try std.fmt.hexToBytes(&buffer, "94a46e6f6e6581a3696e740781a474657874a16181a46c6973749201cd012c"));
+    // bson 3.1.0: bson::serialize_to_vec of a struct { v: Vec<Shape> }
+    try expectWritten(zerde.bson, @as(struct { v: []const Shape }, .{ .v = v }), try std.fmt.hexToBytes(&buffer, "5f00000004760057000000023000050000006e6f6e65000331000e00000010696e7400070000000003320011000000027465787400020000006100000333001e000000046c6973740013000000103000010000001031002c01000000000000"));
+    // The head is the same around a payload that is an indefinite map itself.
+    const point = try written(zerde.cbor, shapes.one);
+    defer allocator.free(point);
+    try std.testing.expectEqualSlices(u8, "\xa1\x65point\xbf\x61x\x01\x61y\x21\xff", point);
+}
+
+fn expectWritten(comptime Format: type, value: anytype, expected: []const u8) !void {
+    const bytes = try written(Format, value);
+    defer allocator.free(bytes);
+    try std.testing.expectEqualSlices(u8, expected, bytes);
+}
+
+test "an enum in an untagged union comes back as itself in every format that has them" {
+    const Named = union(enum) {
+        color: Color,
+        list: []const u16,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const T = struct { v: []const Named };
+    const value: T = .{ .v = &.{ .{ .color = .green }, .{ .color = .red }, .{ .list = &.{1} } } };
+    inline for (.{ zerde.json, zerde.cbor, zerde.msgpack, zerde.bson, zerde.toml, zerde.yaml, zerde.zon }) |Format| try expectRoundtrip(Format, T, value);
+    // rmp-serde writes the name of a variant, and zerde its number: a read takes both.
+    try expectRead(zerde.msgpack, T, .{ .v = &.{.{ .color = .green }} }, "\x81\xa1v\x91\xa5green");
+    // Where an enum is written as its name, an integer variant goes beside it.
+    const Either = union(enum) {
+        color: Color,
+        int: i64,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    inline for (.{ zerde.json, zerde.cbor, zerde.bson, zerde.toml, zerde.yaml, zerde.zon }) |Format| {
+        try expectRoundtrip(Format, struct { v: Either }, .{ .v = .{ .color = .green } });
+        try expectRoundtrip(Format, struct { v: Either }, .{ .v = .{ .int = 1 } });
+    }
+}

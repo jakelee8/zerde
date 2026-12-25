@@ -341,6 +341,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/untagged_optional_null.zig", "would read back as none: untagged_optional_null.Scalar" },
         .{ "tests/compile_fail/untagged_rename.zig", "has no variant names, so `rename` of `number` has no meaning: untagged_rename.Bad" },
         .{ "tests/compile_fail/untagged_call_site.zig", "not of a call: untagged_call_site.Plain" },
+        .{ "tests/compile_fail/untagged_msgpack_enum.zig", "so an untagged union cannot tell them apart (a tagged union can): untagged_msgpack_enum.Bad" },
         .{ "tests/compile_fail/untagged_bin_write.zig", "an untagged union goes by the kind of a value, which this format does not state: untagged_bin_write.Bad" },
         .{ "tests/compile_fail/untagged_bin_read.zig", "an untagged union goes by the kind of a value, which this format does not state: untagged_bin_read.Bad" },
         .{ "tests/compile_fail/untagged_zon_empty_write.zig", "so an untagged union cannot tell them apart: untagged_zon_empty_write.Bad" },

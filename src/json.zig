@@ -118,14 +118,18 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
     const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
-    return JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
+    var deserializer = JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
+    deserializer.skipByteOrderMark();
+    return deserializer;
 }
 
 /// Slice-backed deserializer. The raw bytes are borrowed from the caller.
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     comptime checkLimits(cfg);
-    return JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
+    var deserializer = JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
+    deserializer.skipByteOrderMark();
+    return deserializer;
 }
 
 /// Streaming JSON writer used by the typed layer. `mode` is `.plain`, `.canonical` (RFC 8785, streams, no allocator) or
@@ -526,13 +530,18 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
-                // One byte order mark before the text is not part of it (RFC 8259 section 8.1). Offsets count its bytes.
-                .parser = .{ .input = input, .index = if (std.mem.startsWith(u8, input, byte_order_mark)) byte_order_mark.len else 0, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
+                .parser = .{ .input = input, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
                 .max_depth = readLimit(cfg, "max_depth", 128),
                 .max_items = readLimit(cfg, "max_items", std.math.maxInt(usize)),
                 .owns_input = owns_input,
                 .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
             };
+        }
+
+        /// Skips one byte order mark before a whole text, which is not part of it (RFC 8259 section 8.1); offsets count its bytes.
+        /// A read of one item inside another text does not call this.
+        fn skipByteOrderMark(self: *Self) void {
+            if (std.mem.startsWith(u8, self.input, byte_order_mark)) self.parser.index = byte_order_mark.len;
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -1025,6 +1034,7 @@ pub fn PullReader(comptime Config: type) type {
         fn init(allocator: Allocator, input: []const u8, cfg: Config) !Self {
             const d = try allocator.create(JsonDeserializer(Config));
             d.* = JsonDeserializer(Config).initBorrowed(allocator, input, cfg);
+            d.skipByteOrderMark();
             return .{ .d = d, .owns = true, .base = 0, .allocator = allocator };
         }
 
@@ -1754,7 +1764,8 @@ pub fn serializeCanonical(
 /// The canonical form of an item a write holds, which has no input limit of its own: the write put no bound on the item either.
 /// `outer` is how many containers the write has open around the item, which the item's own nesting adds to.
 fn canonicalizeItem(allocator: Allocator, bytes: []const u8, outer: usize) ![]u8 {
-    var reader = try sliceDeserializer(allocator, bytes, .{});
+    // Not `sliceDeserializer`: the item goes inside another text, where a byte order mark is not before the text.
+    var reader = JsonDeserializer(@TypeOf(.{})).initBorrowed(allocator, bytes, .{});
     defer reader.deinit(allocator);
     reader.max_depth -= outer;
     return canonicalizeFrom(allocator, &reader);

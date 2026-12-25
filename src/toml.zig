@@ -79,10 +79,10 @@ pub const TomlSerializer = struct {
     /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables. A union is
     /// written inline too, since whether it is a table depends on its value; at the root it is the document itself, which the
     /// walk writes as a table of one member.
-    pub fn serializeWhole(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
-        if (comptime @typeInfo(Sequence) == .@"union") {
+    pub fn serializeWhole(self: *Self, comptime T: type, value: T, comptime cfg: anytype) !bool {
+        if (comptime @typeInfo(T) == .@"union") {
             if (self.current_field == null) return false;
-        } else if (comptime std.meta.Elem(Sequence) == u8 or isArrayOfStructs(Sequence)) return false;
+        } else if (comptime std.meta.Elem(T) == u8 or isArrayOfStructs(T)) return false;
 
         try self.ensureValueContext();
         var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };

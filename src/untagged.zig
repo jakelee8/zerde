@@ -18,7 +18,9 @@
 //! What a format supplies: `has_byte_strings` when it has a byte-string kind (JSON has none, so bytes are strings there); a
 //! deserializer's `peekIntegerFits(T)`, used only when the union has both number variants; optionally a serializer's
 //! `emitFloatAsFloat`, for a format whose float text can read back as an integer token (JSON, ZON); and, on both, the
-//! `empty_list_is_empty_object` of a format that writes the two as one text (ZON), with a deserializer's `peekEmptyContainer`.
+//! `empty_list_is_empty_object` of a format that writes the two as one text (ZON), with a deserializer's `peekEmptyContainer`;
+//! and, on both, the `writes_enums_as_numbers` of a format that writes an enum as its number whatever its `enum_repr`
+//! (MessagePack).
 //! A format without names states `unions_by_number` and has no untagged union: its input states no kind.
 
 const meta = @import("meta.zig");
@@ -41,11 +43,17 @@ pub const Form = struct {
     byte_strings: bool,
     /// An empty list and an empty object are one text.
     empty_list_is_empty_object: bool,
+    /// An enum in name form is written as its number all the same.
+    enums_are_numbers: bool,
 };
 
 /// The `Form` of a serializer or deserializer type.
 pub fn formOf(comptime F: type) Form {
-    return .{ .byte_strings = hasByteStrings(F), .empty_list_is_empty_object = @hasDecl(F, "empty_list_is_empty_object") };
+    return .{
+        .byte_strings = hasByteStrings(F),
+        .empty_list_is_empty_object = @hasDecl(F, "empty_list_is_empty_object"),
+        .enums_are_numbers = @hasDecl(F, "writes_enums_as_numbers"),
+    };
 }
 
 /// How many levels of nesting a union adds to a walk that counts them: a tagged union is a container on the wire (a map of
@@ -161,10 +169,11 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         .bool => KindSet.initOne(.bool),
         .int => KindSet.initOne(.integer),
         .float => KindSet.initOne(.float),
-        // A non-exhaustive enum in name form is written as its number for a value without a name.
+        // An enum in name form takes its number too. A non-exhaustive one is written as its number for a value without a name,
+        // and some formats write every value as its number.
         .@"enum" => |e| if (meta.effectiveEnumRepr(Payload, cfg) == .integer)
             KindSet.initOne(.integer)
-        else if (e.mode == .nonexhaustive)
+        else if (e.mode == .nonexhaustive or form.enums_are_numbers)
             KindSet.initMany(&.{ .string, .integer })
         else
             KindSet.initOne(.string),
