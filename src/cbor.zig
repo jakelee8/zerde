@@ -309,7 +309,6 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         const Self = @This();
 
         /// A tagged union is a one-entry map, and a struct field may have an integer key.
-        pub const supports_unions = true;
         /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
         pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
@@ -617,7 +616,6 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
-        pub const supports_unions = true;
         pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         /// The encoded form of a key, which a type that declares its fields in order is checked against (`typed.assertDeclaredOrder`).

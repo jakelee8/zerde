@@ -184,9 +184,6 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             self.allocator.free(order);
         }
 
-        /// A tagged union is a string or a one-entry object (see `typed.zig`).
-        pub const supports_unions = true;
-
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
                 .writer = writer,
@@ -514,9 +511,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
         repeats: repeat.Record(RecordedKey, recordedOrder) = .{},
 
         const Self = @This();
-
-        /// A tagged union is a string or a one-entry object (see `typed.zig`).
-        pub const supports_unions = true;
 
         fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
             return init(allocator, input, cfg, false);

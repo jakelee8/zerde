@@ -310,6 +310,14 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.currentNode().kind();
         }
 
+        /// After `peekKind` said `.number`: whether the node is an integer that fits `T`.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            return switch (self.currentNode().*) {
+                .integer => |value| std.math.cast(T, value) != null,
+                else => false,
+            };
+        }
+
         pub fn readNull(self: *Self) !void {
             if (self.currentNode().* != .null) return error.UnexpectedType;
         }

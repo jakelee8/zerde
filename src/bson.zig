@@ -99,6 +99,9 @@ pub fn BsonSerializer(comptime Config: type) type {
         const Self = @This();
         const allocator = std.heap.page_allocator;
 
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
+        pub const has_byte_strings = true;
+
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
                 .writer = writer,
@@ -357,6 +360,20 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .document => .object,
                 .array => .array,
                 _ => error.UnsupportedBsonType,
+            };
+        }
+
+        /// After `peekKind` said `.number`: whether the element is an integer that fits `T`, which is not taken.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            const at = self.index;
+            const tag = self.pending_type;
+            defer {
+                self.index = at;
+                self.pending_type = tag;
+            }
+            return switch (try self.readNumber()) {
+                .integer => |value| std.math.cast(T, value) != null,
+                .float => false,
             };
         }
 

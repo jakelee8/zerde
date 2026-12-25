@@ -48,6 +48,9 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
 
 pub fn BinSerializer(comptime Config: type) type {
     return struct {
+        /// A union is the number of its tag and its payload, since the format has no names.
+        pub const unions_by_number = true;
+
         writer: *std.Io.Writer,
         cfg: Config,
 
@@ -161,6 +164,9 @@ pub fn BinSerializer(comptime Config: type) type {
 
 pub fn BinDeserializer(comptime Config: type) type {
     return struct {
+        /// A union is the number of its tag and its payload, since the format has no names.
+        pub const unions_by_number = true;
+
         input: []const u8,
         cfg: Config,
         index: usize = 0,

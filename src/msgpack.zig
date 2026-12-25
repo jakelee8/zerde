@@ -91,6 +91,9 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         const Self = @This();
 
+        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
+        pub const has_byte_strings = true;
+
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
                 .writer = writer,
@@ -128,9 +131,9 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             try self.emitInteger(@backingInt(value));
         }
 
-        pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        pub fn serializeWhole(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
             _ = cfg;
-            if (!isInlineSequenceType(Sequence)) return false;
+            if (comptime !isInlineSequenceType(Sequence)) return false;
 
             try writeInlineSequence(self, Sequence, value);
             return true;
@@ -344,6 +347,14 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 .extension => error.UnsupportedExtensionType,
                 .invalid => error.UnexpectedToken,
             };
+        }
+
+        /// After `peekKind` said `.number`: whether the head is an integer that fits `T`, which is not taken.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            const at = self.index;
+            defer self.index = at;
+            const tag = try self.readByte();
+            return classify(tag) == .integer and std.math.cast(T, try self.decodeInteger(tag)) != null;
         }
 
         pub fn readNull(self: *Self) !void {

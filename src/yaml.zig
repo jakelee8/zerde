@@ -106,7 +106,9 @@ pub fn YamlSerializer(comptime Config: type) type {
             try writeScalarString(self.writer, @tagName(value));
         }
 
-        pub fn serializeSequence(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+        pub fn serializeWhole(self: *Self, comptime Sequence: type, value: Sequence, comptime cfg: anytype) !bool {
+            // A union is a mapping or its payload, as the walk writes it.
+            if (comptime @typeInfo(Sequence) == .@"union") return false;
             // An empty sequence has no items to put on separate lines, so it is always written inline.
             if (!isInlineSequenceType(Sequence) and !isEmptySequence(Sequence, value)) return false;
 
@@ -180,9 +182,9 @@ pub fn YamlSerializer(comptime Config: type) type {
             _ = T;
             const frame = self.popObject();
             if (frame.first_field_written) return;
-            // A mapping without entries is `{}`, and at the root it is the empty document.
+            // A mapping without entries is `{}`, at the root too: an empty document reads as null.
             switch (frame.opening) {
-                .root => return,
+                .root => {},
                 .field => try self.writer.writeByte(' '),
                 .item => |indent| try self.writeItemMarker(indent),
             }

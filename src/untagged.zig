@@ -15,9 +15,11 @@
 //! take. A union with one of the number variants sends every number token to it, which then reads it as a plain field of its
 //! type would (a float takes an integer token; an integer takes a whole JSON number, and refuses a float in CBOR).
 //!
-//! What a format supplies: `supports_unions`; `has_byte_strings` when it has a byte-string kind (JSON has none, so bytes are
-//! strings there); a deserializer's `peekIntegerFits(T)`, used only when the union has both number variants; and optionally a
-//! serializer's `emitFloatAsFloat`, for a format whose float text can read back as an integer token (JSON).
+//! What a format supplies: `has_byte_strings` when it has a byte-string kind (JSON has none, so bytes are strings there); a
+//! deserializer's `peekIntegerFits(T)`, used only when the union has both number variants; optionally a serializer's
+//! `emitFloatAsFloat`, for a format whose float text can read back as an integer token (JSON, ZON); and, on both, the
+//! `empty_list_is_empty_object` of a format that writes the two as one text (ZON), with a deserializer's `peekEmptyContainer`.
+//! A format without names states `unions_by_number` and has no untagged union: its input states no kind.
 
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
@@ -31,6 +33,19 @@ const value_kind_count = @typeInfo(typed.ValueKind).@"enum".field_names.len;
 /// Whether the format (a serializer or deserializer type) has a byte-string kind of its own.
 pub fn hasByteStrings(comptime F: type) bool {
     return @hasDecl(F, "has_byte_strings");
+}
+
+/// What a plan depends on in a format.
+pub const Form = struct {
+    /// Bytes are a kind of their own, apart from text.
+    byte_strings: bool,
+    /// An empty list and an empty object are one text.
+    empty_list_is_empty_object: bool,
+};
+
+/// The `Form` of a serializer or deserializer type.
+pub fn formOf(comptime F: type) Form {
+    return .{ .byte_strings = hasByteStrings(F), .empty_list_is_empty_object = @hasDecl(F, "empty_list_is_empty_object") };
 }
 
 /// How many levels of nesting a union adds to a walk that counts them: a tagged union is a container on the wire (a map of
@@ -61,9 +76,9 @@ pub const Plan = struct {
     }
 };
 
-/// The plan of union `T`, or a compile error: a variant whose payload has no kind, or two variants that take one kind.
-/// `bytes` is whether the format has a byte-string kind (`hasByteStrings`).
-pub fn plan(comptime T: type, comptime cfg: anytype, comptime bytes: bool) Plan {
+/// The plan of union `T` in a format of the form `form`, or a compile error: a variant whose payload has no kind, two variants
+/// that take one kind, or a list variant and an object variant where the format cannot tell their empty values apart.
+pub fn plan(comptime T: type, comptime cfg: anytype, comptime form: Form) Plan {
     comptime {
         @setEvalBranchQuota(100_000);
         const info = @typeInfo(T).@"union";
@@ -71,7 +86,7 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime bytes: bool) Plan 
         var owner: [@typeInfo(Kind).@"enum".field_names.len]?usize = @splat(null);
         var taken = KindSet.empty;
         for (info.field_names, info.field_types, 0..) |name, Payload, index| {
-            kinds[index] = payloadKinds(T, name, Payload, cfg, bytes);
+            kinds[index] = payloadKinds(T, name, Payload, cfg, form);
             var it = kinds[index].iterator();
             while (it.next()) |kind| {
                 if (owner[@backingInt(kind)]) |first| {
@@ -80,6 +95,14 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime bytes: bool) Plan 
                 }
                 owner[@backingInt(kind)] = index;
                 taken.insert(kind);
+            }
+        }
+        if (form.empty_list_is_empty_object) {
+            if (owner[@backingInt(Kind.array)]) |list| {
+                if (owner[@backingInt(Kind.object)]) |object| {
+                    @compileError("variants `" ++ info.field_names[list] ++ "` and `" ++ info.field_names[object] ++ "` take a list and an object, " ++
+                        "and this format writes an empty one of either as the same text, so an untagged union cannot tell them apart: " ++ @typeName(T));
+                }
             }
         }
         var by_value: [value_kind_count]?usize = @splat(null);
@@ -91,7 +114,7 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime bytes: bool) Plan 
         by_value[@backingInt(typed.ValueKind.object)] = owner[@backingInt(Kind.object)];
         const integer = owner[@backingInt(Kind.integer)];
         const float = owner[@backingInt(Kind.float)];
-        const integer_type: ?type = if (integer) |index| integerCarrier(info.field_types[index], cfg, bytes) else null;
+        const integer_type: ?type = if (integer) |index| integerCarrier(info.field_types[index], cfg, form) else null;
         if (integer != null and float != null and integer.? != float.?) {
             if (meta.isTargetSized(integer_type.?)) {
                 @compileError("variant `" ++ info.field_names[integer.?] ++ "` is read through " ++ @typeName(integer_type.?) ++
@@ -114,12 +137,12 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime bytes: bool) Plan 
 /// The integer type that a variant of integer kind is read through, which decides whether an integer token fits it: the
 /// integer itself, a packed struct's backing integer, an enum's tag type, the carrier of a nested untagged union, and `i128`
 /// (the type of an integer key) for a tagged union.
-fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) type {
+fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime form: Form) type {
     if (meta.isPacked(Payload)) return meta.PackedInt(Payload);
     return switch (@typeInfo(Payload)) {
         .int => Payload,
         .@"enum" => |info| info.tag_type,
-        .@"union" => if (meta.unionRepr(Payload) == .untagged) plan(Payload, cfg, bytes).integer_type orelse i128 else i128,
+        .@"union" => if (meta.unionRepr(Payload) == .untagged) plan(Payload, cfg, form).integer_type orelse i128 else i128,
         else => i128,
     };
 }
@@ -129,10 +152,10 @@ fn refuse(comptime Union: type, comptime variant: []const u8, comptime why: []co
 }
 
 /// The kinds a variant of payload type `Payload` takes.
-fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime bytes: bool) KindSet {
+fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime form: Form) KindSet {
     if (typed.hasHook(Payload, "zerdeDecode") or typed.hasHook(Payload, "zerdeEncode")) refuse(Union, variant, "its wire form is a hook");
     if (meta.isPacked(Payload)) return KindSet.initOne(.integer);
-    const bytes_kind: Kind = if (bytes) .bytes else .string;
+    const bytes_kind: Kind = if (form.byte_strings) .bytes else .string;
     return switch (@typeInfo(Payload)) {
         .void => KindSet.initOne(.null),
         .bool => KindSet.initOne(.bool),
@@ -159,7 +182,7 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         },
         .@"union" => |u| blk: {
             if (u.tag_type == null) refuse(Union, variant, "a union without a tag type has no wire form");
-            if (meta.unionRepr(Payload) == .untagged) break :blk plan(Payload, cfg, bytes).taken;
+            if (meta.unionRepr(Payload) == .untagged) break :blk plan(Payload, cfg, form).taken;
             // A tagged union is its variant's key when the variant has no payload, and a map of one entry otherwise.
             var set = KindSet.empty;
             for (u.field_names, u.field_types) |name, P| {

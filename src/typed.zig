@@ -375,12 +375,18 @@ fn beginMembers(serializer: anytype, comptime T: type, count: usize) !void {
     }
 }
 
-/// The format's own write of a whole array or slice (`serializeSequence`), when it has one: whether it wrote the value.
-fn writeSequence(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype, comptime resumable: bool) !bool {
+/// Writes the start of a member named `name`, of a struct or of the one entry of a union: whether its value is to follow.
+fn beginMember(serializer: anytype, comptime T: type, comptime name: []const u8, comptime Field: type, value: Field) !bool {
+    if (@hasDecl(@TypeOf(serializer.*), "beginStructFieldValue")) return serializer.beginStructFieldValue(T, name, Field, value);
+    return serializer.beginStructField(T, name, Field);
+}
+
+/// The format's own write of a whole list, array or union (`serializeWhole`), when it has one: whether it wrote the value.
+fn writeWhole(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype, comptime resumable: bool) !bool {
     const SerializerType = @TypeOf(serializer.*);
-    if (comptime !@hasDecl(SerializerType, "serializeSequence")) return false;
-    if (comptime resumable) @compileError("a resumable write cannot use the sequence fast path of " ++ @typeName(SerializerType));
-    return serializer.serializeSequence(T, value, cfg);
+    if (comptime !@hasDecl(SerializerType, "serializeWhole")) return false;
+    if (comptime resumable) @compileError("a resumable write cannot use the fast path of " ++ @typeName(SerializerType));
+    return serializer.serializeWhole(T, value, cfg);
 }
 
 /// The room a struct field's or union variant's key can take on the wire: the escaped name, or a number.
@@ -500,10 +506,8 @@ fn serializeValue(
         },
         .@"union" => |info| {
             if (info.tag_type == null) @compileError("a union without a tag type cannot be serialized: " ++ @typeName(T));
-            if (!@hasDecl(SerializerType, "supports_unions")) {
-                @compileError("format " ++ @typeName(SerializerType) ++ " does not support unions: " ++ @typeName(T));
-            }
             comptime meta.checkUnionRepr(T, cfg);
+            if (try writeWhole(serializer, T, value, cfg, resumable)) return;
             if (comptime meta.unionRepr(T) == .untagged) return serializeUntagged(serializer, value, cfg, Format, order_policy, rc);
             // Externally tagged: a variant without a payload is its key; any other is a map of one
             // entry, the key and the payload. A key is the variant's name, or an integer when the
@@ -515,10 +519,14 @@ fn serializeValue(
                     if (comptime key == .integer and !@hasDecl(SerializerType, "supports_integer_keys")) {
                         @compileError("format " ++ @typeName(SerializerType) ++ " does not support integer keys: " ++ @typeName(T));
                     }
-                    if (Payload == void) {
+                    if (comptime @hasDecl(SerializerType, "unions_by_number")) {
+                        // A format without names writes the number of the tag, as of an enum, and then the payload.
+                        try serializer.emitEnum(std.meta.Tag(T), tag);
+                        if (Payload != void) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                    } else if (Payload == void) {
                         try reserveRoom(rc, keyRoom(key));
                         switch (comptime key) {
-                            .text => |name| try serializer.emitString(name),
+                            .text => |name| if (@hasDecl(SerializerType, "emitName")) try serializer.emitName(name) else try serializer.emitString(name),
                             .integer => |number| try serializer.emitInteger(number),
                         }
                     } else {
@@ -528,14 +536,14 @@ fn serializeValue(
                         if (level.phase == 0) {
                             try reserveRoom(rc, keyRoom(key));
                             try beginMembers(serializer, T, 1);
-                            switch (comptime key) {
-                                .text => |name| _ = try serializer.beginStructField(T, name, Payload),
-                                .integer => |number| _ = try serializer.beginStructFieldInteger(T, number, Payload),
-                            }
+                            level.flag = switch (comptime key) {
+                                .text => |name| try beginMember(serializer, T, name, Payload, payload),
+                                .integer => |number| try serializer.beginStructFieldInteger(T, number, Payload),
+                            };
                             level.phase = 1;
                         }
                         if (level.phase == 1) {
-                            try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                            if (level.flag) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
                             level.phase = 2;
                         }
                         try reserveRoom(rc, atomic_room);
@@ -552,7 +560,7 @@ fn serializeValue(
                 return;
             }
 
-            if (try writeSequence(serializer, T, value, cfg, resumable)) return;
+            if (try writeWhole(serializer, T, value, cfg, resumable)) return;
 
             try serializeItems(serializer, info.child, value[0..], cfg, Format, order_policy, rc);
         },
@@ -563,7 +571,7 @@ fn serializeValue(
                     return;
                 }
 
-                if (try writeSequence(serializer, T, value, cfg, resumable)) return;
+                if (try writeWhole(serializer, T, value, cfg, resumable)) return;
 
                 try serializeItems(serializer, info.child, value, cfg, Format, order_policy, rc);
             },
@@ -717,10 +725,7 @@ fn serializeValue(
                                 if (level.phase == 0) {
                                     try reserveRoom(rc, keyRoom(comptime meta.effectiveFieldKey(T, field_name, cfg)));
                                     level.flag = switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
-                                        .text => |emitted_name| if (@hasDecl(SerializerType, "beginStructFieldValue"))
-                                            try serializer.beginStructFieldValue(T, emitted_name, field_type, field_value)
-                                        else
-                                            try serializer.beginStructField(T, emitted_name, field_type),
+                                        .text => |emitted_name| try beginMember(serializer, T, emitted_name, field_type, field_value),
                                         .integer => |emitted_key| if (@hasDecl(SerializerType, "supports_integer_keys"))
                                             try serializer.beginStructFieldInteger(T, emitted_key, field_type)
                                         else
@@ -781,7 +786,8 @@ fn serializeUntagged(
     const T = @TypeOf(value);
     const SerializerType = @TypeOf(serializer.*);
     comptime {
-        _ = untagged.plan(T, cfg, untagged.hasByteStrings(SerializerType));
+        assertUntaggedReadable(SerializerType, T);
+        _ = untagged.plan(T, cfg, untagged.formOf(SerializerType));
     }
     switch (value) {
         inline else => |payload| {
@@ -797,6 +803,11 @@ fn serializeUntagged(
             }
         },
     }
+}
+
+/// A compile error for an untagged union in a format whose input states no kind of value.
+fn assertUntaggedReadable(comptime F: type, comptime T: type) void {
+    if (@hasDecl(F, "unions_by_number")) @compileError("an untagged union goes by the kind of a value, which this format does not state: " ++ @typeName(T));
 }
 
 /// The items of an array or slice, as an array of `Child`, going on from the item a resumable write stopped in.
@@ -1282,15 +1293,13 @@ fn deserializeUnion(
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
     if (info.tag_type == null) @compileError("a union without a tag type cannot be deserialized: " ++ @typeName(T));
-    if (!@hasDecl(DeserializerType, "supports_unions")) {
-        @compileError("format " ++ @typeName(DeserializerType) ++ " does not support unions: " ++ @typeName(T));
-    }
     comptime meta.checkUnionRepr(T, cfg);
     if (comptime meta.unionRepr(T) == .untagged) return deserializeUntagged(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
     const borrowed_strings = borrowsStrings(deserializer);
     const integer_keys = comptime unionHasIntegerKeys(T, info, cfg);
     assertIntegerKeys(T, DeserializerType, integer_keys);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.unionValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    if (comptime @hasDecl(DeserializerType, "unions_by_number")) return deserializeNumberedUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
 
     switch (try deserializer.peekKind()) {
         .string => {
@@ -1342,6 +1351,31 @@ fn deserializeUnion(
     }
 }
 
+/// A union of a format without names: the number of the tag, as of an enum, and then the payload.
+fn deserializeNumberedUnion(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Union,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    rc: anytype,
+) anyerror!void {
+    const Tag = info.tag_type.?;
+    const tag = try deserializer.readEnumTag(Tag);
+    inline for (info.field_names, info.field_types) |name, FieldType| {
+        if (tag == @field(Tag, name)) {
+            if (FieldType == void) return s.unionVoid(T, name, dest);
+            return deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+        }
+    }
+    // A value without a name of a non-exhaustive tag type is no variant.
+    return error.InvalidEnumTag;
+}
+
 /// An untagged union (`untagged.zig`): the variant is the one that takes the kind of the next value, which is only peeked.
 /// A resumable read decides once (`phase` 0), at the head of the value, and goes on into the same variant (`pick`) from then
 /// on, as `deserializeOptional` does. A read of the whole input takes the same path with a local level.
@@ -1358,7 +1392,8 @@ fn deserializeUntagged(
     rc: anytype,
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
-    const plan = comptime untagged.plan(T, cfg, untagged.hasByteStrings(DeserializerType));
+    comptime assertUntaggedReadable(DeserializerType, T);
+    const plan = comptime untagged.plan(T, cfg, untagged.formOf(DeserializerType));
     var local: ReadLevel = .{};
     const level = enterRead(rc, &local);
     defer leaveRead(rc);
@@ -1389,6 +1424,11 @@ fn deserializeUntagged(
 /// goes to it, any other number to the float variant. With one of them, to it.
 fn pickVariant(comptime plan: untagged.Plan, deserializer: anytype) anyerror!?usize {
     const kind = try deserializer.peekKind();
+    // Where the two empty containers are one text, which reads as an object, it is the empty list of a union that takes no object.
+    const array = plan.by_value[@backingInt(ValueKind.array)];
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "empty_list_is_empty_object") and array != null and plan.by_value[@backingInt(ValueKind.object)] == null) {
+        if (kind == .object and try deserializer.peekEmptyContainer()) return array;
+    }
     if (kind != .number) return plan.by_value[@backingInt(kind)];
     if (comptime plan.integer != null and plan.float != null and plan.integer.? != plan.float.?) {
         if (comptime !@hasDecl(@TypeOf(deserializer.*), "peekIntegerFits")) {
@@ -2577,7 +2617,7 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diag
         .optional => |info| expectedKinds(info.child, cfg, D).unionWith(Set.initOne(.null)),
         .@"enum" => if (meta.effectiveEnumRepr(T, cfg) == .integer) Set.initOne(.integer) else Set.initMany(&.{ .string, .integer }),
         .@"union" => |info| if (meta.unionRepr(T) == .untagged)
-            untagged.plan(T, cfg, untagged.hasByteStrings(D)).expected()
+            untagged.plan(T, cfg, untagged.formOf(D)).expected()
         else if (unionHasIntegerKeys(T, info, cfg)) Set.initMany(&.{ .string, .object, .integer }) else Set.initMany(&.{ .string, .object }),
         .array => |info| if (info.child == u8) bytesKinds(D) else Set.initOne(.array),
         .pointer => |info| switch (info.size) {

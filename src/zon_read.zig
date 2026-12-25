@@ -147,6 +147,9 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
+        /// `.{}` is both, and `peekKind` calls it an object (`peekEmptyContainer`).
+        pub const empty_list_is_empty_object = true;
+
         fn init(allocator: Allocator, input: [:0]const u8, cfg: Config) Self {
             return .{
                 .allocator = allocator,
@@ -191,6 +194,23 @@ pub fn ZonDeserializer(comptime Config: type) type {
                 .string, .name => .string,
                 .array => .array,
                 .object, .empty => .object,
+            };
+        }
+
+        /// Whether the next value is `.{}`, which is not taken.
+        pub fn peekEmptyContainer(self: *Self) !bool {
+            try self.ensureParsed();
+            return self.currentItem() == .empty;
+        }
+
+        /// After `peekKind` said `.number`: whether the literal is an integer that fits `T`. A float literal is not one, whatever
+        /// its value: an untagged union goes by the literal.
+        pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
+            try self.ensureParsed();
+            return switch (self.currentItem()) {
+                .int => |literal| if (integerOf(T, literal)) |_| true else |_| false,
+                .char => |value| std.math.cast(T, value) != null,
+                else => false,
             };
         }
 

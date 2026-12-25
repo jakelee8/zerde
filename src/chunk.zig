@@ -108,7 +108,6 @@ pub fn Reader(comptime Config: type) type {
         const restricts_keys = meta.hasField(Config, "allowed_key_kinds");
         const restricts_simple = meta.hasField(Config, "allowed_simple_values");
 
-        pub const supports_unions = true;
         pub const has_byte_strings = true;
         pub const supports_integer_keys = true;
         pub const keyEncoder = cbor.encodeKey;
