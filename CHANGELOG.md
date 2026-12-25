@@ -4,6 +4,8 @@
 
 ### Breaking
 
+- A struct skips a MessagePack member whose key is no text; it was `error.UnexpectedType`. A JSON read skips one byte order mark before the text; it was `error.UnexpectedToken`.
+
 - Requires Zig 0.17.0 (`minimum_zig_version`). The `toml`, `zbor` and `zbench` dependencies and the vendored benchmark baselines are updated to match.
 - An integer field rejects a float (`1.0`, CBOR `0xf93c00`) in CBOR, MessagePack, BSON, YAML and TOML with `error.UnexpectedType`: those formats have a float type of their own. A JSON integer field takes a whole number in any spelling (`1.0`, `1e2`, `12300e-2`), decided on the digits of the text and never on a binary64 value; ZON does the same for a float literal. `2.5` is `error.UnexpectedType`.
 - A float field rejects a finite number too large for its type (JSON `1e999`, a CBOR or MessagePack double read into `f32`) with `error.FloatOutOfRange`. It no longer rounds to infinity.

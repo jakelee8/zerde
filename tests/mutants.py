@@ -740,7 +740,7 @@ MUTANTS = [
     ("msgpack.zig", "            try self.repeats.add(self.allocator, .{ .text = token.bytes });\n", ""),
     ("msgpack.zig", "                try self.repeats.close(frame.keys);\n                _ = self.pop();\n                return false;", "                _ = self.pop();\n                return false;"),
     ("msgpack.zig", "            frame.remaining -= 1;\n            return true;", "            return true;"),
-    ("msgpack.zig", "                try self.repeats.add(self.allocator, .{ .text = key });\n", ""),
+    ("msgpack.zig", "if (comptime !refused) try self.repeats.add(self.allocator, .{ .text = key });", ""),
     ("msgpack.zig", "try self.repeats.add(self.allocator, key);", "_ = key;"),
     ("msgpack.zig", "try self.skipOne(depth);\n                    return .{ .other = self.input[start..self.index] };", "try self.skipOne(depth);\n                    _ = start;\n                    return .{ .other = &.{} };"),
     ("msgpack.zig", "                    try self.repeats.close(first);\n", "                    _ = first;\n"),
@@ -1441,6 +1441,10 @@ MUTANTS = [
     ("yaml.zig", "'0'...'9', '+', '-', '.' => false,", "'0'...'9', '-', '.' => false,"),
     ("yaml.zig", "'0'...'9', '+', '-', '.' => false,", "'0'...'9', '+', '.' => false,"),
     ("yaml.zig", "'0'...'9', '+', '-', '.' => false,", "'0'...'9', '+', '-' => false,"),
+    ('msgpack.zig', 'if (classify(tag) != .string) {', 'if (classify(tag) != .string and false) {'),
+    ('msgpack.zig', 'if (comptime !refused) try self.repeats.add(self.allocator, other);', '_ = other;'),
+    ('json.zig', '.index = if (std.mem.startsWith(u8, input, byte_order_mark)) byte_order_mark.len else 0, ', '.index = 0, '),
+    ('json.zig', 'if (std.mem.startsWith(u8, bytes, byte_order_mark)) return error.NonCanonicalJson;', ''),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

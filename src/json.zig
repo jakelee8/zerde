@@ -532,7 +532,8 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
-                .parser = .{ .input = input, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
+                // One byte order mark before the text is not part of it (RFC 8259 section 8.1). Offsets count its bytes.
+                .parser = .{ .input = input, .index = if (std.mem.startsWith(u8, input, byte_order_mark)) byte_order_mark.len else 0, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
                 .max_depth = readLimit(cfg, "max_depth", 128),
                 .max_items = readLimit(cfg, "max_items", std.math.maxInt(usize)),
                 .owns_input = owns_input,
@@ -2027,8 +2028,12 @@ fn writeCanonicalInteger(writer: *std.Io.Writer, value: anytype) !void {
 /// `error.JsonNestingTooDeep` and the others). JSON that is not canonical is `error.NonCanonicalJson`, a repeated key is
 /// `error.DuplicateField`, and a number that is infinite as an `f64` is `error.InexactNumber`.
 pub fn verifyCanonical(bytes: []const u8) !void {
+    // A read takes a byte order mark, and the canonical form has none.
+    if (std.mem.startsWith(u8, bytes, byte_order_mark)) return error.NonCanonicalJson;
     return verifyCanonicalAt(bytes, 0);
 }
+
+const byte_order_mark = "\xef\xbb\xbf";
 
 /// `verifyCanonical` for a text that a write puts inside `outer` containers, which its own nesting adds to.
 fn verifyCanonicalAt(bytes: []const u8, outer: usize) !void {

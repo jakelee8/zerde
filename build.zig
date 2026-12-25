@@ -266,6 +266,7 @@ pub fn build(b: *std.Build) void {
         "events_tests",
         "fields_tests",
         "fuzz_tests",
+        "interop_tests",
         "invalid_tests",
         "jcs_tests",
         "keys_tests",

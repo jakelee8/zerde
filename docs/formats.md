@@ -28,7 +28,8 @@ Both readers accept the well-formed forms of their format that a typed value can
 - a CBOR tag other than 55799 (self-described CBOR) around a value that a typed field reads (`error.UnexpectedTag`). A skipped value may carry any tag, unless `allowed_tags` restricts tags.
 - an object or map that names a key twice, in every format and every read (typed or `zerde.value`), at any depth, including skipped values. The error is `error.DuplicateField`, except for ZON, which reports `error.ParseZon`. A JSON name is compared as decoded text (`a` and `\u0061` are one name). A MessagePack string or number key is compared by its value, so `1` and `cc 01` are one key, and the integer `1` and the float `1.0` are two. An array, map or extension key is compared by its encoded bytes, so two spellings of one are two keys. RFC 8259 §4 leaves repeated names to the reader; zerde refuses them, as `std.json` does by default. A struct that denies unknown members without extras refuses the object at its first undeclared key (`error.UnknownField`), so a repeat of that key is never reached.
 - in a dynamic `Value`: a JSON integer outside the range of `i128` (`error.InvalidNumber`); a float literal too large for a double (`error.FloatOutOfRange`); a CBOR map key that is not text (`error.UnexpectedType`); a tag (`error.UnexpectedTag`); and a simple value other than false, true and null (`error.UnexpectedToken`). A struct reads text and integer keys and skips a key of another type with its value.
-- a JSON text that starts with a byte order mark
+
+A JSON read skips one byte order mark before the text, as RFC 8259 section 8.1 allows, and offsets in diagnostics count its three bytes. `json.canonicalize` takes such a text and `json.verifyCanonical` refuses it (`error.NonCanonicalJson`).
 
 ### Numbers in TOML and YAML
 
@@ -46,6 +47,8 @@ A binary format item that takes no input (`struct {}`, or a pointer to one) cost
 The binary format writes an integer as a varint of at most 64 bits. A varint with a bit above 64 is `error.IntegerOverflow`. A longer spelling of a value (`80 80 00` for 0) is read, so these bytes are not a canonical form: do not compare or sign them as one.
 
 The three refuse text that is not UTF-8 (`error.InvalidUtf8`), on read and on write. A read checks every string and key, those of skipped members too; an extension value and a byte string are not text. `trusted_text = true` in the `ReadConfig` or the `WriteConfig` of the format skips the check, for bytes that have been checked already: bytes that are not UTF-8 then pass as text.
+
+A struct skips a MessagePack member whose key is no text, such as an integer or a byte string, as it skips a name that no field declares; with `deny_unknown_fields` it is `error.UnknownField`. A `zerde.value` read, a sorted map and a union take text keys only.
 
 MessagePack writes an enum as its number, whatever its `enum_repr`, so that stored data stays readable. A read takes a number or a name, and only a number for an enum with `enum_repr = .integer`.
 

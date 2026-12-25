@@ -485,17 +485,25 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return try self.readString(allocator);
         }
 
+        /// The next key of a struct's map, matched to one of `T`'s fields. A key that is no text names none, so it is
+        /// `.unknown` as a text that no field has is.
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !ObjectFieldLookup {
             if (!try self.startKey()) return .end;
-            const key = try self.readBorrowedString();
+            // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
+            const refused = comptime meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null;
+            const tag = try self.peekByte();
+            if (classify(tag) != .string) {
+                const other = try self.skipKey(self.stack_len);
+                if (comptime !refused) try self.repeats.add(self.allocator, other);
+                return .unknown;
+            }
+            self.index += 1;
+            const key = try self.readBorrowedStringTagged(tag);
             // A key that names a field is UTF-8, as the name is.
             typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             try self.checkText(key);
-            // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.
-            if (comptime !(meta.effectiveDenyUnknownFields(T, cfg) and meta.extrasField(T) == null)) {
-                try self.repeats.add(self.allocator, .{ .text = key });
-            }
+            if (comptime !refused) try self.repeats.add(self.allocator, .{ .text = key });
             return .unknown;
         }
 
@@ -628,7 +636,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             }
         }
 
-        /// Steps over a key of a skipped map, and gives what the repeat check compares.
+        /// Steps over a key that no field or entry takes, and gives what the repeat check compares.
         fn skipKey(self: *Self, depth: usize) !RecordedKey {
             const start = self.index;
             const tag = try self.peekByte();
