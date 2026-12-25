@@ -1567,6 +1567,7 @@ MUTANTS = [
     ('toml.zig', 'typed.comptimeF64(value) else value;', 'value else value;'),
     ('yaml.zig', 'typed.comptimeF64(value) else value;', 'value else value;'),
     ('bson.zig', '.comptime_float => typed.comptimeF64(value),', '.comptime_float => @as(f64, value),'),
+    ('meta.zig', 'if (Level == Bounds) @compileError', 'if (false) @compileError'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

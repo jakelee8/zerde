@@ -369,6 +369,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/option_hook_read.zig", "`max_length` is not an option of a field: option_hook_read.Child" },
         .{ "tests/compile_fail/option_hook_write.zig", "`max_length` is not an option of a field: option_hook_write.Child" },
         .{ "tests/compile_fail/option_field_elem.zig", "`rename` is not an option of a field: option_field_elem.Bad" },
+        .{ "tests/compile_fail/option_elem_bounds.zig", "the options of a field are a struct literal, not a `Bounds` value: option_elem_bounds.Bad" },
         .{ "tests/compile_fail/option_optional.zig", "`optional` applies to an optional field: option_optional.Bad" },
         .{ "tests/compile_fail/option_optional_call.zig", "`optional` applies to an optional field: option_optional_call.Bad" },
         .{ "tests/compile_fail/bound_range_text.zig", "`min` and `max` bound an integer, and `elem` the elements of a list: []const u8" },

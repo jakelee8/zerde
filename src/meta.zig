@@ -407,7 +407,7 @@ fn checkBytesOption(comptime T: type, comptime name: []const u8, comptime Member
             @compileError("`bytes` applies to `[N]u8`, `ByteString` and an optional of one, and goes in `.elem` for the items of " ++
                 "a list and the values of a sorted map: " ++ @typeName(T) ++ "." ++ name);
         }
-        if (Level == Bounds or !hasField(Level, "elem")) return;
+        if (!hasField(Level, "elem")) return;
         Level = @FieldType(Level, "elem");
         depth += 1;
     }
@@ -418,11 +418,12 @@ fn checkFieldOptions(comptime T: type, comptime Options: type) void {
     var Level = Options;
     var allowed: []const []const u8 = &field_options;
     while (true) {
+        // It states every option, and holds its `elem` by pointer: `mergedBounds` reads what a struct literal states.
+        if (Level == Bounds) @compileError("the options of a field are a struct literal, not a `Bounds` value: " ++ @typeName(T));
         for (fieldNames(Level)) |option| {
             if (!contains(allowed, option)) @compileError("`" ++ option ++ "` is not an option of a field: " ++ @typeName(T));
         }
-        // A `Bounds` value holds its own `elem`, whose names the compiler has checked.
-        if (Level == Bounds or !hasField(Level, "elem")) return;
+        if (!hasField(Level, "elem")) return;
         Level = @FieldType(Level, "elem");
         allowed = &elem_options;
     }

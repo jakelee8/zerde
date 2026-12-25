@@ -195,6 +195,7 @@
   "1f034bac509c8978": ["test-compile-fail-untagged_call_site", null],
   "1f7b97cded679dd6": ["test-cbor_deterministic_tests", "a JSON encode hook meets its lengths, and checks text and raw values"],
   "1f82436457fd542d": ["test-slow_text", "a long string, byte string and Raw are written in pieces that never split an escape or a code point apart from the window"],
+  "2008ced50e6123f6": ["test-compile-fail-option_elem_bounds", null],
   "209db35104a08ec4": ["test-ownership_tests", "a chunked string is refused at its bound before it is joined"],
   "20aa8d67b61cf2f1": ["test-fields_tests", null],
   "20c7a808f948fbf1": ["test-events_tests", "max_container_bytes is an error before an allocation, in the JSON and the CBOR value writer"],
