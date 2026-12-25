@@ -96,7 +96,6 @@ fn twoAt(text: []const u8, at: usize, max: u8) error{InvalidTimestamp}!u8 {
 
 /// Whether the whole of `text` is one local date-time, date or time.
 pub fn isLocal(text: []const u8) bool {
-    if (text.len < 5) return false;
     const found = scanDateTime(text) catch return false;
     return found.len == text.len and !found.offset;
 }

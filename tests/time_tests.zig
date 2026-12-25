@@ -429,6 +429,8 @@ test "TOML has rules of its own for a date-time" {
     try expectRefused(zerde.toml, struct { at: Local }, error.UnexpectedType, "at = \"19:26:20\"");
     try expectRefused(zerde.toml, struct { at: []const u8 }, error.UnexpectedType, "at = 19:26:20");
     try expectRefused(zerde.toml, struct { at: u32 }, error.UnexpectedType, "at = 2026-12-24");
+    // A space that no time stands behind ends a date.
+    try expectRead(zerde.toml, struct { a: Local }, .{ .a = .{ .text = "2026-12-24" } }, "a = 2026-12-24 # 07:32");
     // A member that no field declares may be any date, in an array and an inline table too.
     try expectRead(zerde.toml, struct { a: u8 }, .{ .a = 1 }, "d = [1979-05-27, 07:32, {t = 2016-12-31 23:59:60Z}]\na = 1\n");
     var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -440,11 +442,11 @@ test "TOML has rules of its own for a date-time" {
 
 test "a TOML date-time that is not one is refused" {
     for ([_][]const u8{
-        "2026-13-24",                "2026-00-24",          "2026-02-29",           "2026-12-00",             "2026-12-32",
-        "2026-1-24",                 "2026-12-24T",         "2026-12-24T19",        "2026-12-24T19:2",        "2026-12-24T24:00:00",
-        "2026-12-24T19:60",          "2026-12-24T19:26:61", "2026-12-24T19:26:20.", "2026-12-24T19:26:20+01", "2026-12-24T19:26:20+24:00",
-        "2026-12-24T19:26:20+01:60", "19:26:",              "1:26:20",              "19:2",                   "20a6-12-24",
-        "2026/12/24",                "2026-12/24",
+        "2026-13-24",                "2026-00-24",          "2026-02-29",                "2026-12-00",             "2026-12-32",
+        "2026-1-24",                 "2026-12-24T",         "2026-12-24T19",             "2026-12-24T19:2",        "2026-12-24T24:00:00",
+        "2026-12-24T19:60",          "2026-12-24T19:26:61", "2026-12-24T19:26:20.",      "2026-12-24T19:26:20+01", "2026-12-24T19:26:20+24:00",
+        "2026-12-24T19:26:20+01:60", "19:26:",              "1:26:20",                   "19:2",                   "20a6-12-24",
+        "2026/12/24",                "2026-12/24",          "2026-12-24T19:26:20+01-30",
     }) |time| {
         var buffer: [64]u8 = undefined;
         const input = try std.fmt.bufPrint(&buffer, "a = {s}\n", .{time});
@@ -466,6 +468,9 @@ test "a dynamic value keeps the date-times of TOML" {
     try std.testing.expectEqual(half.nanoseconds, value.object[0].value.timestamp.nanoseconds);
     try std.testing.expectEqualStrings("2026-12-24", value.object[1].value.native.toml.bytes);
     try std.testing.expect(value.eql(value));
+    var other = try zerde.value.parseSlice(zerde.toml, allocator, "at = 2026-12-24T19:26:20.5Z\nday = 2026-12-25\n");
+    defer other.deinit(allocator);
+    try std.testing.expect(!value.eql(other));
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try zerde.value.serialize(zerde.toml, &out.writer, value);

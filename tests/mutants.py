@@ -1852,7 +1852,6 @@ MUTANTS = [
     ('toml_read.zig', '_ = try twoAt(text, at + 1, 23);', '_ = try twoAt(text, at + 1, 99);'),
     ('toml_read.zig', "if (text.len <= at + 3 or text[at + 3] != ':') return error.InvalidTimestamp;", ''),
     ('toml_read.zig', '_ = try twoAt(text, at + 4, 59);', '_ = try twoAt(text, at + 4, 99);'),
-    ('toml_read.zig', 'if (text.len < 5) return false;', ''),
     ('toml_read.zig', 'return found.len == text.len and !found.offset;', 'return !found.offset;'),
     ('toml_read.zig', 'return found.len == text.len and !found.offset;', 'return found.len == text.len;'),
     ('document.zig', 'return self.currentNode().* == .datetime;', 'return self.currentNode().* == .table;'),
