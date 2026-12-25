@@ -485,7 +485,6 @@ test "a literal's type has the layout of a text, and every wire read and write t
     defer plain.deinit();
     try std.testing.expectError(error.LengthMismatch, wire.fromWire(Tagged, null, plain.allocator(), region.memory(), wrong));
 
-
     inline for (.{ false, true }) |stream| {
         const Decoder = if (stream) wire.StreamResumable(Tagged, .{}, cfg) else wire.Resumable(Tagged, .{}, cfg);
         const sizes = comptime if (stream) wire.streamRegionSizes(Tagged, .{}, cfg) else wire.resumableRegionSizes(Tagged, .{}, cfg);
