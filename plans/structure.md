@@ -24,7 +24,10 @@ by format.
 
 Document `zig build test --fuzz` in `CONTRIBUTING.md`.
 
-**Open questions.** How long a CI fuzz run may take. Whether findings are kept as corpus files.
+A CI fuzz run takes 10 minutes, the default of CIFuzz. Each finding is kept as a corpus file, so that it stays a regression test, as Go
+keeps its own in `testdata/fuzz`.
+
+**Open questions.** None.
 
 **Acceptance.** Each oracle has a mutant it kills. A short `--fuzz` run in CI finds nothing on the tip.
 
@@ -33,9 +36,9 @@ Document `zig build test --fuzz` in `CONTRIBUTING.md`.
 **Problem.** `.github/workflows/ci.yml` runs no mutant. It runs only `tests/mutants.py --check`, which checks that the
 patterns are still in the source.
 
-**Proposed design.** A scheduled full `python3 tests/mutants.py` run on a clean checkout, which fails on a survivor.
+**Proposed design.** A weekly full `python3 tests/mutants.py` run on a clean checkout, which fails on a survivor. The job has a limit of 2 hours.
 
-**Open questions.** The time budget of the scheduled mutant run on a CI runner. On a host with 24 threads and other work, a run takes some 30 minutes
+**Open questions.** How long the run takes on a CI runner. On a host with 24 threads and other work, a run takes some 30 minutes
 with three workers.
 
 **Acceptance.** The jobs run green on the tip. A deliberately surviving mutant fails the scheduled run.
@@ -65,6 +68,6 @@ different killing tests, so two of three of these compiles repeat one.
 **Proposed design.** A worker takes the mutants with the same hint as one group: each fails one time, then the control passes, then each fails again.
 The second failures come from the compile cache.
 
-**Open questions.** Whether the time that it saves, about a third of the compiles, is worth the second order of runs.
+It is worth its second order of runs: it saves about a third of the compiles, which is an estimate.
 
 **Acceptance.** The same verdicts as without groups, in less processor time.

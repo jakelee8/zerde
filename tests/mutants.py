@@ -960,7 +960,7 @@ MUTANTS = [
     ("yaml_read.zig", "return if (negative) -std.math.inf(f64) else std.math.inf(f64);", "return std.math.inf(f64);", "    const negative = text.len > 0 and text[0] == '-';", "    const negative = text.len > 0 and text[0] == '-'; _ = &negative;"),
     ("yaml_read.zig", "for (not_a_number) |name| if (std.mem.eql(u8, text, name)) return std.math.nan(f64);", "for (not_a_number) |name| if (std.mem.eql(u8, withoutSign(text), name)) return std.math.nan(f64);"),
     ("document.zig", "return std.math.isInf(self.value) and self.text.len != 0;", "return false;", "    pub fn outOfRange(self: Float) bool {", "    pub fn outOfRange(self: Float) bool {\n        _ = self;"),
-    ("yaml.zig", "if (read_impl.classifyScalar(value) != .string) return false;", "_ = read_impl;"),
+    ("yaml.zig", "if (read_impl.classifyScalar(text) != .string) return false;", "_ = read_impl;"),
     ("yaml.zig", "try writer.writeAll(\".nan\");", "try writer.writeAll(\"nan\");"),
     ("yaml.zig", "try writer.writeAll(if (value < 0) \"-.inf\" else \".inf\");", "try writer.writeAll(if (value < 0) \"-inf\" else \"inf\");"),
     ("yaml.zig", "try writer.writeAll(json_format.floatTextPointed(&buffer, value));", "try writer.writeAll(json_format.floatText(buffer[0..json_format.float_text_max], value));"),
@@ -1304,7 +1304,7 @@ MUTANTS = [
     ("yaml.zig", "0xe2 => if (std.mem.startsWith(u8, rest, \"\\u{2028}\"))", "0xe2 => if (false)"),
     ("yaml.zig", "else if (std.mem.startsWith(u8, rest, \"\\u{2029}\"))", "else if (false)"),
     ("yaml.zig", "0xef => if (std.mem.startsWith(u8, rest, \"\\u{feff}\"))", "0xef => if (false)"),
-    ("yaml.zig", "return read_impl.classifyScalar(key) == .string;", "return true;"),
+    ("yaml.zig", "return readsAsString(key);", "return true;"),
     ("toml.zig", "0x00...0x1f, '\"', '\\\\', 0x7f => {", "0x00...0x1f, '\"', '\\\\' => {"),
     ("toml.zig", "T != typed.ByteString and ", ""),
     ("toml.zig", ".optional => |info| isArrayOfStructs(info.child),", ""),
@@ -1438,6 +1438,10 @@ MUTANTS = [
     ("yaml.zig", "try self.writer.writeAll(if (len == 0) \"[\" else \"[ \");", "try self.writer.writeAll(\"[ \");", "\n    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {", "\n    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {\n        _ = len;"),
     ("yaml.zig", "self.depth = try document.deeper(self.depth, error.YamlNestingTooDeep);\n        try self.writer.writeAll(if", "self.depth += 1;\n        try self.writer.writeAll(if"),
     ("yaml.zig", "if (index != 0) try self.writer.writeAll(\", \");", "if (index != 0) try self.writer.writeAll(\" \");"),
+    ("yaml.zig", "!isYaml11Number(text) and !isYaml11Date(text)", "!isYaml11Date(text)", "fn isYaml11Number(", "pub fn isYaml11Number("),
+    ("yaml.zig", "!isYaml11Number(text) and !isYaml11Date(text)", "!isYaml11Number(text)", "fn isYaml11Date(", "pub fn isYaml11Date("),
+    ("yaml.zig", "if (parts.first().len != 4) return false;", "_ = parts.first();"),
+    ("yaml.zig", "return digits and isDigits(exponent[@intFromBool(signed)..], 10);", "return digits and isDigits(exponent, 10);", "const signed = exponent.len > 0 and (exponent[0] == '+' or exponent[0] == '-');", ""),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

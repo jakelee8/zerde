@@ -467,7 +467,7 @@ fn isPlainKey(key: []const u8) bool {
     for (key) |char| {
         if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) return false;
     }
-    return read_impl.classifyScalar(key) == .string;
+    return readsAsString(key);
 }
 
 /// `isPlainKey` of a name that the type states.
@@ -476,13 +476,71 @@ fn isPlainName(comptime name: []const u8) bool {
     return isPlainKey(name);
 }
 
+/// Whether every parser takes the plain scalar `text`, which is not empty, for a string.
+fn readsAsString(text: []const u8) bool {
+    // The reader's own rule: null, a bool, an integer and a float, `.inf` and `.nan` included, are no strings. Neither is a bool
+    // word, which a YAML 1.1 parser takes for a bool.
+    if (read_impl.classifyScalar(text) != .string) return false;
+    return switch (text[0]) {
+        '0'...'9', '+', '-', '.' => !isYaml11Number(text) and !isYaml11Date(text),
+        else => true,
+    };
+}
+
+/// Whether a YAML 1.1 parser may take `text`, which starts with a digit, a sign or a point, for a number. Such a parser drops each
+/// `_`, also one that is not between two digits: `1_`, `1_.5`, `0x_`. A number in base 60 holds a `:`, which no plain scalar does.
+fn isYaml11Number(text: []const u8) bool {
+    const number = if (text[0] == '+' or text[0] == '-') text[1..] else text;
+    if (number.len > 2 and number[0] == '0') switch (number[1]) {
+        'x' => return isDigits(number[2..], 16),
+        'o' => return isDigits(number[2..], 8),
+        'b' => return isDigits(number[2..], 2),
+        else => {},
+    };
+    var digits = false;
+    var point = false;
+    for (number, 0..) |char, index| switch (char) {
+        '0'...'9' => digits = true,
+        '_' => {},
+        '.' => if (point) return false else {
+            point = true;
+        },
+        'e', 'E' => {
+            const exponent = number[index + 1 ..];
+            const signed = exponent.len > 0 and (exponent[0] == '+' or exponent[0] == '-');
+            return digits and isDigits(exponent[@intFromBool(signed)..], 10);
+        },
+        else => return false,
+    };
+    return digits;
+}
+
+/// Whether `text` holds digits of `base` and `_` only, and at least one of them.
+fn isDigits(text: []const u8, base: u8) bool {
+    if (text.len == 0) return false;
+    for (text) |char| {
+        if (char != '_') _ = std.fmt.charToDigit(char, base) catch return false;
+    }
+    return true;
+}
+
+/// Whether `text` is a date of YAML 1.1: `2001-01-01`, or `2001-1-1`. One with a time holds a `:`, which no plain scalar does.
+fn isYaml11Date(text: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, text, '-');
+    if (parts.first().len != 4) return false;
+    var count: usize = 1;
+    while (parts.next()) |part| : (count += 1) {
+        if (part.len != 1 and part.len != 2) return false;
+    }
+    if (count != 3) return false;
+    for (text) |char| if (char != '-' and !std.ascii.isDigit(char)) return false;
+    return true;
+}
+
 fn isPlainScalarString(value: []const u8) bool {
     // Bytes that are not UTF-8 go to `writeQuotedString`, which refuses them.
     if (value.len == 0 or !bulk.validUtf8(value)) return false;
-    // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`: null, a
-    // bool, an integer and a float, `.inf` and `.nan` included. A bool word is a string to it, but a YAML 1.1 parser takes it
-    // for a bool.
-    if (read_impl.classifyScalar(value) != .string) return false;
+    if (!readsAsString(value)) return false;
 
     // Zig's numbers start with a digit, a sign or a point, and its float words, `inf`, `infinity` and `nan`, with one of two letters.
     switch (value[0]) {
