@@ -344,7 +344,7 @@ test "a time of a Value is written as each format writes a time" {
         .{ .key = .{ .bytes = "at", .allocated = false }, .value = .{ .timestamp = .{ .nanoseconds = 1_500_000_000 } } },
     }) };
     const stamp = "1970-01-01T00:00:01.5Z";
-    try expectWrite(zerde.toml, "at = \"" ++ stamp ++ "\"\n", value);
+    try expectWrite(zerde.toml, "at = " ++ stamp ++ "\n", value);
     try expectWrite(zerde.yaml, "\"at\": \"" ++ stamp ++ "\"", value);
     try expectWrite(zerde.zon, ".{.at=\"" ++ stamp ++ "\"}", value);
     try expectWrite(zerde.cbor, "\xa1\x62at\xc0\x76" ++ stamp, value);

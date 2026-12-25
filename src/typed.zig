@@ -80,7 +80,7 @@ pub const isSortedMap = sorted.isSortedMap;
 pub const SortedMaps = enum { stored, refused, indexed };
 
 /// The formats that have items of their own kind, which a field type names (`bson.ObjectId`) and a dynamic `Value` keeps.
-pub const NativeFormat = enum { msgpack, bson };
+pub const NativeFormat = enum { msgpack, bson, toml };
 
 /// Whether `T` is a type of one format's own items: `msgpack.Ext`, `bson.ObjectId` and their like.
 pub fn isNativeItem(comptime T: type) bool {

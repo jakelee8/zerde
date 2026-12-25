@@ -65,7 +65,7 @@ pub fn main() !void {
 | MessagePack | yes | yes | yes | yes | Typed MessagePack path |
 | JSON | yes | yes | yes | yes | Fully typed fast path, benchmarked against `std.json`; canonical form of RFC 8785 (JCS) |
 | ZON | yes | yes | yes | no | Typed ZON path, benchmarked against `std.zon`; slice parse currently owns decoded strings |
-| TOML | yes | yes | yes | yes | Reads TOML 1.1 without dates and times, writes TOML 1.0: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
+| TOML | yes | yes | yes | yes | Reads TOML 1.1, writes TOML 1.0: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
 | CBOR | yes | yes | yes | yes | Default write, or the deterministic encoding of RFC 8949 §4.2.1 (`WriteConfig.deterministic`); lenient or strict read |
 | YAML | yes | yes | yes | yes | A subset of YAML 1.2: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
 

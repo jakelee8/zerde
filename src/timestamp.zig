@@ -154,7 +154,7 @@ fn putTwo(out: *[2]u8, value: u32) void {
 }
 
 /// Two digits that are at most `max`.
-fn two(text: *const [2]u8, max: u8) error{InvalidTimestamp}!u8 {
+pub fn two(text: *const [2]u8, max: u8) error{InvalidTimestamp}!u8 {
     if (!std.ascii.isDigit(text[0]) or !std.ascii.isDigit(text[1])) return error.InvalidTimestamp;
     const value = (text[0] - '0') * 10 + (text[1] - '0');
     if (value > max) return error.InvalidTimestamp;

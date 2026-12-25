@@ -67,10 +67,12 @@ pub const Native = union(enum) {
     msgpack: struct { type: i8, data: Bytes },
     /// An element, as `bson.Element`.
     bson: struct { type: u8, data: Bytes },
+    /// A local date-time, date or time, as `toml.Local`.
+    toml: Bytes,
 
     fn deinit(self: Native, allocator: Allocator) void {
         switch (self) {
-            .cbor => |bytes| bytes.deinit(allocator),
+            .cbor, .toml => |bytes| bytes.deinit(allocator),
             .msgpack => |ext| ext.data.deinit(allocator),
             .bson => |element| element.data.deinit(allocator),
         }
@@ -79,6 +81,7 @@ pub const Native = union(enum) {
     fn eql(self: Native, other: Native) bool {
         return switch (self) {
             .cbor => |lhs| other == .cbor and lhs.eql(other.cbor),
+            .toml => |lhs| other == .toml and lhs.eql(other.toml),
             .msgpack => |lhs| other == .msgpack and lhs.type == other.msgpack.type and lhs.data.eql(other.msgpack.data),
             .bson => |lhs| other == .bson and lhs.type == other.bson.type and lhs.data.eql(other.bson.data),
         };
@@ -565,11 +568,11 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
-        .timestamp => |time| {
-            var buffer: [Timestamp.max_text]u8 = undefined;
-            try toml_format.writeBasicString(writer, try time.format(&buffer));
+        .timestamp => |time| try toml_format.writeTimestamp(writer, time),
+        .native => |native| switch (native) {
+            .toml => |local| try toml_format.writeLocal(writer, local.bytes),
+            else => return error.NativeValue,
         },
-        .native => return error.NativeValue,
         .bytes => |bytes| {
             _ = try document.deeper(depth, error.TomlNestingTooDeep);
             try json_format.writeByteArray(writer, bytes.bytes, ", ");

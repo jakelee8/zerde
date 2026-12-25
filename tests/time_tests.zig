@@ -113,6 +113,8 @@ test "the texts of times that Go, JavaScript and PyYAML write" {
     try expectRead(zerde.json, At, .{ .at = half }, "{\"at\":\"2026-12-24T19:26:20.500Z\"}");
     // PyYAML 6.0.5: yaml.safe_dump({"at": datetime(2026, 12, 24, 19, 26, 20, 500000, tzinfo=utc)})
     try expectRead(zerde.yaml, At, .{ .at = half }, "at: 2026-12-24 19:26:20.500000+00:00\n");
+    // std.zon of Zig 0.17.1, which has no time: std.zon.stringify.serialize(.{ .at = @as([]const u8, "2026-12-24T19:26:20.5Z") }, .{}, writer)
+    try expectRead(zerde.zon, At, .{ .at = half }, ".{ .at = \"2026-12-24T19:26:20.5Z\" }");
 }
 
 // ---- what zerde writes ----------------------------------------------------------------------------------------------
@@ -379,4 +381,103 @@ test "a BSON text is a time too" {
     defer out.deinit();
     try zerde.serialize(zerde.bson, &out.writer, struct { at: []const u8 }{ .at = "2026-12-24T19:26:20Z" });
     try expectRead(zerde.bson, At, .{ .at = whole }, out.written());
+}
+
+// ---- TOML date-times --------------------------------------------------------------------------------------------------
+
+const Local = zerde.toml.Local;
+
+test "the date-times that toml-rs writes" {
+    // toml 1.2.3+spec-1.1.0 (Rust): toml::to_string of a table with the Datetime values parsed from "2026-12-24T19:26:20.5Z",
+    // "2026-12-24T20:26:20+01:00", "2026-12-24T19:26:20", "2026-12-24" and "19:26:20.000000001".
+    const input = "date = 2026-12-24\nlocal = 2026-12-24T19:26:20\noffset = 2026-12-24T19:26:20.5Z\ntime = 19:26:20.000000001\nzoned = 2026-12-24T20:26:20+01:00\n";
+    const T = struct { offset: Timestamp, zoned: Timestamp, local: Local, date: Local, time: Local };
+    try expectRead(zerde.toml, T, .{
+        .offset = half,
+        .zoned = whole,
+        .local = .{ .text = "2026-12-24T19:26:20" },
+        .date = .{ .text = "2026-12-24" },
+        .time = .{ .text = "19:26:20.000000001" },
+    }, input);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.toml, &out.writer, T{ .offset = half, .zoned = whole, .local = .{ .text = "2026-12-24T19:26:20" }, .date = .{ .text = "2026-12-24" }, .time = .{ .text = "19:26:20.000000001" } });
+    try std.testing.expectEqualStrings("offset = 2026-12-24T19:26:20.5Z\nzoned = 2026-12-24T19:26:20Z\nlocal = 2026-12-24T19:26:20\ndate = 2026-12-24\ntime = 19:26:20.000000001\n", out.written());
+}
+
+test "TOML has rules of its own for a date-time" {
+    // TOML 1.1: a space for the T, lower case, no seconds, and more digits than nine, which are cut off at any length.
+    for ([_][]const u8{
+        "at = 2026-12-24 19:26:20.5Z",
+        "at = 2026-12-24t19:26:20.500z",
+        "at = 2026-12-24T19:26:20.5000000009Z",
+        "at = 2026-12-24T19:26:20.500000000" ++ &@as([80]u8, @splat('1')) ++ "+00:00",
+        "at = 2026-12-24T21:56:20.5+02:30",
+        "at=2026-12-24T19:26:20.5Z # a comment",
+        "at = 2026-12-24T19:26:20.5Z\n",
+    }) |input| try expectRead(zerde.toml, At, .{ .at = half }, input);
+    try expectRead(zerde.toml, At, .{ .at = .{ .nanoseconds = 1_798_140_360 * std.time.ns_per_s } }, "at = 2026-12-24T19:26Z");
+    try expectRead(zerde.toml, At, .{ .at = .{ .nanoseconds = 1_798_140_360 * std.time.ns_per_s } }, "at = 2026-12-24 20:26+01:00");
+    // A text is a time too, by the rules of the text.
+    try expectRead(zerde.toml, At, .{ .at = half }, "at = \"2026-12-24T19:26:20.5Z\"");
+    try expectRefused(zerde.toml, At, error.InexactTimestamp, "at = \"2026-12-24T19:26:20.5000000001Z\"");
+    try expectRead(zerde.toml, Maybe, .{ .at = half }, "at = 2026-12-24T19:26:20.5Z");
+    // A local time names no instant.
+    for ([_][]const u8{ "at = 2026-12-24T19:26:20", "at = 2026-12-24", "at = 19:26:20" }) |input| try expectRefused(zerde.toml, At, error.UnexpectedType, input);
+    try expectRefused(zerde.toml, At, error.InvalidTimestamp, "at = 2016-12-31T23:59:60Z");
+    try expectRefused(zerde.toml, struct { at: Local }, error.UnexpectedType, "at = 2026-12-24T19:26:20Z");
+    try expectRefused(zerde.toml, struct { at: Local }, error.UnexpectedType, "at = \"19:26:20\"");
+    try expectRefused(zerde.toml, struct { at: []const u8 }, error.UnexpectedType, "at = 19:26:20");
+    try expectRefused(zerde.toml, struct { at: u32 }, error.UnexpectedType, "at = 2026-12-24");
+    // A member that no field declares may be any date, in an array and an inline table too.
+    try expectRead(zerde.toml, struct { a: u8 }, .{ .a = 1 }, "d = [1979-05-27, 07:32, {t = 2016-12-31 23:59:60Z}]\na = 1\n");
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const input = "at = 19:26:20";
+    const aliased = try zerde.toml.parseSliceAliased(struct { at: Local }, arena.allocator(), input);
+    try std.testing.expectEqual(@intFromPtr(input) + 5, @intFromPtr(aliased.at.text.ptr));
+}
+
+test "a TOML date-time that is not one is refused" {
+    for ([_][]const u8{
+        "2026-13-24",                "2026-00-24",          "2026-02-29",           "2026-12-00",             "2026-12-32",
+        "2026-1-24",                 "2026-12-24T",         "2026-12-24T19",        "2026-12-24T19:2",        "2026-12-24T24:00:00",
+        "2026-12-24T19:60",          "2026-12-24T19:26:61", "2026-12-24T19:26:20.", "2026-12-24T19:26:20+01", "2026-12-24T19:26:20+24:00",
+        "2026-12-24T19:26:20+01:60", "19:26:",              "1:26:20",              "19:2",                   "20a6-12-24",
+        "2026/12/24",                "2026-12/24",
+    }) |time| {
+        var buffer: [64]u8 = undefined;
+        const input = try std.fmt.bufPrint(&buffer, "a = {s}\n", .{time});
+        if (zerde.toml.parseSlice(struct {}, allocator, input)) |_| {
+            std.debug.print("taken: {s}\n", .{time});
+            return error.TestUnexpectedSuccess;
+        } else |_| {}
+    }
+    for ([_][]const u8{ "a = 2026-12-24Z", "a = 19:26:20Z", "a = 2026-12-24T19:26:20 Z" }) |input| {
+        try expectRefused(zerde.toml, struct {}, error.TrailingCharacters, input);
+    }
+    try expectRefused(zerde.toml, struct {}, error.InvalidTimestamp, "a = 2026-02-30");
+}
+
+test "a dynamic value keeps the date-times of TOML" {
+    const input = "at = 2026-12-24T19:26:20.5Z\nday = 2026-12-24\n";
+    var value = try zerde.value.parseSlice(zerde.toml, allocator, input);
+    defer value.deinit(allocator);
+    try std.testing.expectEqual(half.nanoseconds, value.object[0].value.timestamp.nanoseconds);
+    try std.testing.expectEqualStrings("2026-12-24", value.object[1].value.native.toml.bytes);
+    try std.testing.expect(value.eql(value));
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.value.serialize(zerde.toml, &out.writer, value);
+    try std.testing.expectEqualStrings(input, out.written());
+    try std.testing.expectError(error.NativeValue, zerde.value.serialize(zerde.yaml, &out.writer, value));
+    for ([_][]const u8{ "", "2026-12-24Z", "2026-12-24T19:26:20Z", "2026-12-24 x", "a = 1", "\"19:26:20\"", "12345" }) |text_value| {
+        var entries = [_]zerde.value.Entry{.{ .key = .{ .bytes = "a", .allocated = false }, .value = .{ .native = .{ .toml = .{ .bytes = text_value, .allocated = false } } } }};
+        try std.testing.expectError(error.InvalidNative, zerde.value.serialize(zerde.toml, &out.writer, .{ .object = &entries }));
+        try std.testing.expectError(error.InvalidNative, zerde.serialize(zerde.toml, &out.writer, struct { a: Local }{ .a = .{ .text = text_value } }));
+    }
+    // In a list too.
+    out.clearRetainingCapacity();
+    try zerde.serialize(zerde.toml, &out.writer, struct { a: []const Local, b: []const Timestamp }{ .a = &.{.{ .text = "07:32" }}, .b = &.{whole} });
+    try std.testing.expectEqualStrings("a = [07:32]\nb = [2026-12-24T19:26:20Z]\n", out.written());
 }

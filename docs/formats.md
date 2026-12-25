@@ -64,7 +64,7 @@ Both readers build a tree of the whole document before the typed read, whatever 
 
 TOML:
 
-- the whole of TOML 1.1 except dates and times, which are errors: tables, arrays of tables, inline tables, dotted keys, bare and quoted keys, the four forms of a string, booleans, numbers as above, and arrays. An inline table may span lines and end with a comma. One byte order mark at the start is skipped.
+- the whole of TOML 1.1: the four kinds of date and time (see [Times](schema.md#times)), tables, arrays of tables, inline tables, dotted keys, bare and quoted keys, the four forms of a string, booleans, numbers as above, and arrays. An inline table may span lines and end with a comma. One byte order mark at the start is skipped.
 - a control character other than a tab, DEL included, in a string or a comment is `error.InvalidStringCharacter`, and a CR that no LF follows is `error.UnexpectedToken`.
 - the table rules of TOML: a header names a table once, and never one that a dotted key made. A dotted key goes through no table that a header named. Nothing adds to an inline table after its brace. Each is `error.DuplicateField`.
 

@@ -103,8 +103,8 @@
 
 ### Added
 
-- `bson.ObjectId`, `bson.Decimal128`, `bson.Element` and `msgpack.Ext`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
-- `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
+- `bson.ObjectId`, `bson.Decimal128`, `bson.Element`, `msgpack.Ext` and `toml.Local`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
+- `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, the TOML offset date-time, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
 #### Canonical JSON (RFC 8785)
 
 - `json.WriteConfig.canonical`, `json.serializeCanonical`, `json.canonicalize` (`canonicalizeWith` takes the read limits), `json.verifyCanonical`, `json.isCanonical`, `value.serializeWith` with `.canonical` and the transcoder flag `--canonical` write, make and check JCS text: no whitespace, strings escaped as the RFC says, keys in UTF-16 order (`serde.field_order` `.utf16`, `meta.utf16Order`), numbers as ECMAScript writes them. A number keeps its exact value or is refused with `error.InexactNumber`: an integer is written only when an `f64` holds it exactly and its canonical text names it, and an `f80` or `f128` only when its text reads back as the same value. `verifyCanonical` allocates nothing and keeps a stack of 128 levels. Non-canonical JSON is `error.NonCanonicalJson`, and an encode-hook key longer than 1024 bytes in a canonical write is `error.KeyTooLong`. A streaming canonical write refuses a `SortedMap` (compile error), `resumable.Render` with `canonical` is a compile error, and a `Raw`, extras object or hook `writeRaw` text must be canonical already; `serializeCanonical` sorts and canonicalizes them. See `docs/`.
@@ -183,7 +183,7 @@
 - `zerde.gather` (`encode`, `assemble`, `Ref`) writes a CBOR frame as a skeleton plus references to the byte strings and `Raw` items of at least `min_len` bytes that it leaves out. It uses caller regions and no allocator. `typed.serializeInto` takes a serializer the caller made.
 - `zerde.bulk`: word- and vector-at-a-time scans for the end of a JSON string, escaping by runs, and UTF-8 validation. The JSON and CBOR backends use them. Run `zig build bench-bulk` to benchmark them.
 - Read limit `max_items` for TOML and YAML, counted as in CBOR and JSON (`error.TooManyItems`). It is unbounded by default.
-- TOML reads take the whole of TOML 1.1 except dates and times. New are inline tables, over several lines too, literal strings and keys (`'...'`), multi-line strings (`"""` and `'''`), the escapes `\e` and `\xHH`, a byte order mark, and a dotted key into a table that only a longer header made. `error.UnsupportedTomlFeature` is gone.
+- TOML reads take the whole of TOML 1.1. New are the dates and times, inline tables, over several lines too, literal strings and keys (`'...'`), multi-line strings (`"""` and `'''`), the escapes `\e` and `\xHH`, a byte order mark, and a dotted key into a table that only a longer header made. `error.UnsupportedTomlFeature` is gone.
 - TOML writes use inline tables where TOML has no other form: a typed list of lists of structs, and in a `zerde.Value` an object beside other values in an array or below another array.
 - `zerde-transcode --max-output BYTES` refuses a longer output (`error: OutputTooLarge`).
 
