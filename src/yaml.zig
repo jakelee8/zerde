@@ -467,7 +467,7 @@ fn isPlainKey(key: []const u8) bool {
     for (key) |char| {
         if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) return false;
     }
-    return read_impl.classifyScalar(key) == .string;
+    return readsAsString(key);
 }
 
 /// `isPlainKey` of a name that the type states.
@@ -476,26 +476,32 @@ fn isPlainName(comptime name: []const u8) bool {
     return isPlainKey(name);
 }
 
+/// Whether every parser takes the plain scalar `text`, which is not empty, for a string. A text that starts as a number or a date does
+/// counts as none: the parsers differ in what they take then (`1_`, `0b+1`, `2001-01-01`), and no number or date starts in another way.
+fn readsAsString(text: []const u8) bool {
+    return switch (text[0]) {
+        '0'...'9', '+', '-', '.' => false,
+        // The words: null and the bools by the reader's own rule, with the bool words, which a YAML 1.1 parser takes for a bool.
+        else => read_impl.classifyScalar(text) == .string,
+    };
+}
+
 fn isPlainScalarString(value: []const u8) bool {
     // Bytes that are not UTF-8 go to `writeQuotedString`, which refuses them.
     if (value.len == 0 or !bulk.validUtf8(value)) return false;
-    // What the reader would read as anything but a string must be quoted, and the reader's rule is `classifyScalar`: null, a
-    // bool, an integer and a float, `.inf` and `.nan` included. A bool word is a string to it, but a YAML 1.1 parser takes it
-    // for a bool.
-    if (read_impl.classifyScalar(value) != .string) return false;
+    if (!readsAsString(value)) return false;
 
-    // Zig's numbers start with a digit, a sign or a point, and its float words, `inf`, `infinity` and `nan`, with one of two letters.
+    // Zig's float words, `inf`, `infinity` and `nan`, start with one of two letters.
     switch (value[0]) {
-        '0'...'9', '+', '-', '.', 'i', 'I', 'n', 'N' => if (float_text.parse(f64, value)) |_| return false else |_| {},
+        'i', 'I', 'n', 'N' => if (float_text.parse(f64, value)) |_| return false else |_| {},
         else => {},
     }
 
-    // An indicator, a space, or `...`, which ends a document.
+    // An indicator or a space.
     switch (value[0]) {
-        ' ', '-', '?', ':', '#', '[', ']', '\'', '"', '!', '&', '*', '|', '>', '%', '@', '=', '`' => return false,
+        ' ', '?', ':', '#', '[', ']', '\'', '"', '!', '&', '*', '|', '>', '%', '@', '=', '`' => return false,
         else => {},
     }
-    if (std.mem.startsWith(u8, value, "...") and (value.len == 3 or value[3] == ' ')) return false;
     if (value[value.len - 1] == ' ') return false;
     // The merge key of YAML 1.1.
     if (std.mem.eql(u8, value, "<<")) return false;

@@ -10,19 +10,21 @@ to send as a JSON number. Hosts that pass 64-bit identifiers or amounts through 
 cannot read or write an integer field as a string.
 
 **Proposed design.** A per-field option, `serde.fields.<f> = .{ .int_text = true }`. The field is written as a JSON string
-of JSON-integer digits (an optional `-`, no `+`, no leading zero) and is read only from such a string. A strict reader
-accepts text only on fields that ask for it. The option is not global, because a global flag would change every integer
-of a frame.
+of JSON-integer digits (an optional `-`, no `+`, no leading zero). It is read from such a string or from a number, as ProtoJSON
+reads an `int64`, because the type leaves only one meaning for either. A reader accepts text only on fields that ask for it. The
+option is not global, because a global flag would change every integer of a frame.
+
+CBOR and the other formats with exact integers ignore the option: it sits on the type, and one type is read in more than one
+format. `zerde.value` needs nothing for it: a `Value` has no schema, so the string stays a string.
 
 **JCS.** A canonical write (RFC 8785, `json.WriteConfig.canonical`) refuses an integer that an `f64` does not hold exactly,
 or whose canonical text names another integer, with `error.InexactNumber`. This option is how such an integer is carried in
 canonical JSON: as a string, as RFC 8785 Appendix D recommends.
 
-**Open questions.** Whether CBOR ignores the option (CBOR integers are exact to 64 bits) or refuses it at compile time.
-Whether `zerde.value` needs a way to express the same.
+**Open questions.** None.
 
-**Acceptance.** Round-trip tests at the edges (`0`, `-1`, `maxInt(u64)`, `minInt(i64)`). Refusals of `"+1"`, `"01"`,
-`"1.0"`, `"1e2"` and a number where a string is due. A mutant for each refusal.
+**Acceptance.** Round-trip tests at the edges (`0`, `-1`, `maxInt(u64)`, `minInt(i64)`). A number is read too. Refusals of `"+1"`,
+`"01"`, `"1.0"` and `"1e2"`. A mutant for each refusal.
 
 ## (b) `json.WriteConfig.sort_keys`
 
@@ -30,11 +32,15 @@ Whether `zerde.value` needs a way to express the same.
 then bytewise. That is neither insertion order nor the order of RFC 8785 (UTF-16 code units). `value.serialize` writes a
 map in its stored order. A caller who reads "sort keys" expects a lexicographic order.
 
-**Proposed design.** Either default to `false` (insertion order) or rename the option to say what it does, for example
-`cbor_key_order`. `resumable.Render` claims to write what `valueWriter` writes, byte for byte. Stored deterministic input
-is already in length-first order, so check that the claim holds under the new default.
+**Proposed design.** The default keeps the order in which the keys are written, as `value.serialize` does. The option gets a name
+that says its order, for example `cbor_key_order`. `resumable.Render` writes what `valueWriter` writes, byte for byte. That holds
+under the new default, because stored deterministic input is already in length-first order.
 
-**Open questions.** Which callers depend on the current default. The RFC 8785 order is not a third choice of this option: a
+**What depends on it.** `tests/events_tests.zig` expects sorted keys from a writer without options. `tests/jcs_tests.zig`,
+`tests/values_tests.zig` and three patterns of `tests/mutants.py` name the option. `docs/streaming.md` states the sorted default and
+names `.sort_keys = false`.
+
+The RFC 8785 order is not a third choice of this option: a
 `valueWriter` with `canonical` sorts by UTF-16 order whatever `sort_keys` says.
 
 **Acceptance.** The render-equivalence tests pass under the new default. The change is a `### Breaking` entry.
@@ -51,9 +57,11 @@ is already in length-first order, so check that the claim holds under the new de
   though only the resumable read uses them.
 
 **Proposed design.** One `Sizes` per read mode, with a mode argument and a `total()`. Named types for the two `Reading`
-layouts in place of the flag. One home for the gather reference. A decision on whether `chunk` is public.
+layouts in place of the flag. One home for the gather reference. `chunk` is not public: no example, benchmark, test or tool uses it. `docs/streaming.md`
+presents `zerde.chunk.Reader` to users, and that text goes.
+The old names go in the same change, as the project's convention is a clean cutover.
 
-**Open questions.** Whether to keep the old names for one release. The project's convention is a clean cutover.
+**Open questions.** None.
 
 **Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The wire
 section names only the new entry points.

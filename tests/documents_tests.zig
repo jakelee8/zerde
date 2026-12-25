@@ -495,9 +495,23 @@ test "a YAML string that reads as something else is written quoted" {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         try zerde.serialize(zerde.yaml, &out.writer, text);
-        // `...abc` is plain text to every parser; the others only mean themselves quoted.
-        if (!std.mem.eql(u8, text, "...abc")) try std.testing.expectEqual('"', out.written()[0]);
+        try std.testing.expectEqual('"', out.written()[0]);
     }
+}
+
+test "a YAML string or key that starts as a number or a date does is written quoted" {
+    // go-yaml, js-yaml or PyYAML reads each of these, written plain, as another type or as a marker, but for the last two.
+    for ([_][]const u8{ "1_", "+1_0_", "-1_", "._e1", "0X1_", "0b+1", "0o-7", "2001-01-01", "---g", "1.2.3", "9 lives" }) |text| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(zerde.yaml, &out.writer, text);
+        try std.testing.expectEqual('"', out.written()[0]);
+        try expectWritesBack(zerde.yaml, []const u8, text, .{});
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.yaml, &out.writer, struct { @"1_": u8 = 1, @"---g": u8 = 2, _1: u8 = 3, v1_2: []const u8 = "v1.2_3" }{});
+    try std.testing.expectEqualStrings("\"1_\": 1\n\"---g\": 2\n_1: 3\nv1_2: v1.2_3", out.written());
 }
 
 test "TOML and YAML refuse text that is not UTF-8, read and written" {
