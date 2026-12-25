@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
+## 2026-12-25 - 75ae4ff
+
+Changes since previous run: one pass over a scalar finds what makes it a number, only a string whose first byte can start a number is tested as one, and `max_items` bounds the tree. The large parse takes 11% less, for a cause that was not looked for, and the small and medium parse take up to 3% longer. Writes take 4% to 6% less.
+
+Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench yaml`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 logs in place of 450,000. So its large rows do not compare with those of other entries. The `zig-yaml` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 10,150 | 10,440 | 1.03 |
+| small | parse zig-yaml | 18,590 | 18,501 | 1.00 |
+| small | write zerde | 3,690 | 3,540 | 0.96 |
+| small | write zig-yaml | 28,710 | 28,821 | 1.00 |
+| small | roundtrip zerde | 14,511 | 14,671 | 1.01 |
+| small | roundtrip zig-yaml | 48,391 | 48,581 | 1.00 |
+| medium | parse zerde | 3,314,991 | 3,318,932 | 1.00 |
+| medium | parse zig-yaml | 7,546,690 | 7,545,540 | 1.00 |
+| medium | write zerde | 975,448 | 922,468 | 0.95 |
+| medium | write zig-yaml | 4,604,555 | 4,736,838 | 1.03 |
+| medium | roundtrip zerde | 4,482,792 | 4,353,001 | 0.97 |
+| medium | roundtrip zig-yaml | 12,983,360 | 13,095,383 | 1.01 |
+| large | parse zerde | 97,308,050 | 86,398,229 | 0.89 |
+| large | parse zig-yaml | 201,319,575 | 204,082,195 | 1.01 |
+| large | write zerde | 21,998,877 | 20,787,215 | 0.94 |
+| large | write zig-yaml | 117,339,120 | 123,267,940 | 1.05 |
+| large | roundtrip zerde | 120,188,764 | 106,971,030 | 0.89 |
+| large | roundtrip zig-yaml | 318,692,417 | 318,759,246 | 1.00 |
+
 ## 2026-12-22 - 3e20163
 
 Changes since previous run: a new reader for a stated subset, which checks UTF-8 and control characters and refuses what it does not take, and a writer whose sequence items line up with their siblings. A parse takes up to 12% longer. A write takes 5% to 13% less, because a field's key is settled at compile time.
