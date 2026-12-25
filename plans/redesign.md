@@ -9,7 +9,8 @@ This plan covers two goals. zerde reads what the common encoders of each format 
 - The bounds on memory, depth and repeated keys stay.
 - The kind of the next token selects the spelling. There is no second try. The new branch sits where the read fails today, so the usual spelling pays nothing.
 - What a format cannot do is a compile error at the call and not a run-time error.
-- What a value means is a serde option, which the type or the call states once for every format, for the read and for the write. The config of a format holds its syntax and its limits.
+- What a value means is a serde option, for every format. One that the type states holds for its reads and its writes alike. The config of a format holds its syntax and its limits.
+- A serde option about lists, maps or bytes that a type states (`deny_null_lists`, `bytes`) reaches the type's own fields or payloads, through optionals, arrays, lists and sorted maps, up to the next struct or union. That one has its own `serde`. So the rule of a type is read in one place, and nothing around the type changes it.
 - Breaking changes are entries under `### Breaking` in `CHANGELOG.md`. Old names go in the same change.
 
 ## Decisions
@@ -55,7 +56,7 @@ A strict CBOR read refuses null there as today, because empty would have two enc
 
 **A schema or a call can refuse it.** In a JSON merge patch (RFC 7396) null means "remove this value", so an empty list would be wrong data without an error. The serde option `deny_null_lists` stands next to `deny_unknown_fields`, and the call goes before the type, as there. With it, null for these types is `error.UnexpectedType`.
 
-- The type states it for its own fields, at every depth of lists and maps below them up to the next struct. The call states it for every type that it reads, a list at the root included.
+- A type states it for what the rule at the top gives, a tagged union for its payloads too. The call states it for every type that it reads, a list at the root included.
 - The formats do not know the option. They say `none`, and the one place in the typed layer that makes the empty value refuses instead. So the usual spelling pays nothing.
 - A strict CBOR read refuses null with or without it.
 
@@ -217,13 +218,13 @@ A string is built once, and its bytes come from the input once, so the bound on 
 
 ## 11. Bytes in JSON
 
-**Design.** The choice is the serde option `bytes`. `json.ReadConfig.bytes` and `json.WriteConfig.bytes` go, so a read and a write of one type cannot state two choices. `BytesEncoding` gets a fourth value, `list` (an array of integers), moves to `meta.zig` and has no default.
+**Design.** The choice is the serde option `bytes`. `json.ReadConfig.bytes` and `json.WriteConfig.bytes` go. When the type states the choice, its reads and writes cannot differ. When the calls state it, neither can leave it out. `BytesEncoding` gets a fourth value, `list` (an array of integers), moves to `meta.zig` and has no default.
 
-- **Where it is stated.** For one field in `serde.fields.<f>`, for a type in its `serde`, or for a call in the serde config. The call goes before the type, and a field before the rest, as with the other options. A field option applies to `[N]u8`, `ByteString` and an optional of one. For the items of a list and the values of a sorted map it goes in `.elem`, as bounds do. It is a compile error on another type.
+- **Where it is stated, first one first:** for a field by the call, for a field by the type, by the type, by the call. So the choice of the call fills in for the types that state none. It never replaces the choice of a type, because the type's format would then be wrong without an error: a JOSE key states `base64url`, and a message that holds it states `base64`. `rename_all` has the same order today. A field option applies to `[N]u8`, `ByteString` and an optional of one. For the items of a list and the values of a sorted map it goes in `.elem`, as bounds do. It is a compile error on another type.
 - **No choice is a compile error,** which names the field and the option, when the format needs one. JSON says so by a declaration of its reader and its writer. Other formats have one form for bytes, so they do not look at the option.
 - **The typed layer hands the choice to the format** as a compile-time argument of `readByteItem` and `emitBytes`. The JSON reader and writer keep no encoding in their state, and the run-time switch goes.
 - **A read** with `list` takes only a list. With another choice it takes that encoding, and a list too (item 3).
-- **`list` is an array to every rule.** A variant of bytes in an untagged union has the kind array under `list`, and the kind string under another choice in a format without byte strings. `untagged.plan` has the serde config already, so the check for two variants of one kind sees it. `reflect.variantKinds` takes as a new argument whether the format has byte strings. Under another choice a list does not go to the variant of bytes, although a field of that type would read it. The writers count the array for the nesting limit, as the dynamic write does.
+- **`list` is an array to every rule.** A variant of bytes in an untagged union has the kind array under `list`, and the kind string under another choice in a format without byte strings. `untagged.plan` sees the choice, because it comes from the union or from the call and never from the struct around the union. `reflect.variantKinds` takes as a new argument whether the format has byte strings. Under another choice a list does not go to the variant of bytes, although a field of that type would read it. The writers count the array for the nesting limit, as the dynamic write does.
 - **A base64 read takes both alphabets, with or without padding.** The texts differ only in `+/` against `-_` and in `=`, so each has one meaning. The decoder is that of `std.base64` without padding, with both alphabets in its tables. The `=` are cut off after a check of their count. The write uses the stated form.
 - **Writers without a schema** have no serde config, so the choice is an option of their own: `json.valueWriter`, `resumable.Render` and `value.serializeWith` (item 14). It is a compile-time parameter of `ValueWriter`. Zig analyses a method only when it is called, so `writeBytes` and `writeEvent` are the compile error, and a writer that has no bytes states nothing. `Render` needs the choice always.
 - **The encoder of a hook** gets the choice from the serde config that reaches the hook's type. It is a compile error only in a hook that writes bytes.
@@ -265,7 +266,7 @@ ZON has 128 MiB as its default today, for slices too. Its reader gets the common
   - Text, byte strings, `Raw` items and lists of scalars that lie in a region are named where they are. Any other is copied into the allocator. The spans of what is allocated go through `Memory.spanOf` too, so each span of the result resolves in `memory`, whatever the caller passes.
   - The write refuses what the other writes refuse: text that is not UTF-8, a `Raw` that is not one item, a `SortedMap` that is out of order, a `Timestamp` out of range, and more than 128 open containers (`error.WireNestingTooDeep`). So a program that reads the layout can rely on the same facts whether `decode` or `toWire` made it. Bounds and a `check` are not applied, as in the other writes.
   - Memory is what the allocator gives (`error.OutOfMemory`). The size depends on the texts of the value, so no function states it. After an error `dest` is not to be used.
-  - `WireSink` holds only the `Memory` and the arena, because the base is in the `Memory`. `Hooked` takes the address of a `Memory` from `userData()` in place of a base, and without one it is `error.OffsetOutOfRange`.
+  - `WireSink` holds only the `Memory` and the arena, because the base is in the `Memory`. The CBOR and JSON deserializers get a typed field for `Hooked`, `wire_memory: ?*const wire.Memory = null`, which the pull reader hands on. Without one, `Hooked` is `error.OffsetOutOfRange`. `user_data` stays as a word for a program's own hooks, and no code of the library reads it. A caller that still sets the base there gets that error, and no wild address.
 - **One decode.** `wire.decode(Format, T, output, scratch, base, input, serde_cfg, format_cfg) !Decoded(T)` is what `decodeInto` is today, and the form with one arena goes. The size of each buffer is a field of `wire.sizes`. A caller with one buffer cuts it at `output`.
 - **Moving a decoder.** Three parts of the state hold an address inside it: the region list and the arena of `ResumableIn`, the sink and the allocator of `Reading`, and the allocator of `chunk.RawScan`. None of them is stored any more. `ResumableIn` stores the output slice, the base and the number of bytes used, and makes the rest at the start of each `feed` and `finish`. The functions of `RawScan` take the allocator as an argument. `init` returns the value. The bytes used are written back after each call, also after an error. `resumable.Decoder` is a small wrapper around `Reading` that stores the caller's allocator, which lies outside the state. So it keeps `init`, `feed` and `finish` as they are, and can move as today. The output stays where it is, so slices of it may be stored. A compile-time check refuses an `Allocator` or a pointer to an arena in the state type. A test moves the state between every pair of chunks, cuts inside a `Raw` included.
 - **Names.** `zerde.chunk` is no longer public. `gather.Ref` is the one name of the gather reference. `resumable.Reading` takes an enum in place of `positions: bool`.
@@ -285,7 +286,7 @@ Each step is a branch with its own review. The list names the main files. A step
 | C | 4, 5, 8 | `timestamp.zig`, `value.zig`, `typed.zig`, `typed_resume.zig`, `untagged.zig`, `reflect.zig`, `document.zig`, `wire.zig`, and the readers and writers of the formats |
 | D | 6 | `yaml_read.zig`, `document.zig` |
 | E | 7 | `typed.zig`, `typed_resume.zig`, `untagged.zig`, `meta.zig`, `reflect.zig` |
-| F | 12, 13, 14, 15, and the option `deny_null_lists` of 2 | the configs, `value.zig`, `wire.zig`, `resumable.zig`, `chunk.zig` |
+| F | 12, 13, 14, 15, and the option `deny_null_lists` of 2 | the configs, `meta.zig`, `typed.zig`, `value.zig`, `wire.zig`, `resumable.zig`, `chunk.zig`, `cbor.zig`, `json.zig` |
 | G | part 3 | `README.md`, `CHANGELOG.md` |
 
 D can run beside B or E once A has merged. C and F change `document.zig` or the config of YAML too. The others follow one another, because they share `typed.zig`.
@@ -309,7 +310,7 @@ For single items:
 - **4.** Every form at the edges: year 0000 and 9999, one nanosecond, a negative time, each of the MessagePack forms. The resumable read gives the result of the whole read at every cut.
 - **5.** A document with every BSON element type comes back with the same types and values. The width of an integer and the old binary subtype 2 are not kept, as now. Each check of a native item has a wrong item that a write refuses.
 - **6.** The source is the YAML test suite (`yaml/yaml-test-suite`, release `data-2022-01-17`, MIT). A case counts when its event list holds no anchor, alias, tag but `!!binary`, second document or collection as a key, and its text no directive. Each such valid case with a JSON file gives that JSON, and each invalid one is refused. The cases that count are committed under `tests/corpus/yaml_suite/` with the licence. Those where zerde differs on purpose are listed with the reason.
-- **11.** A type with a byte field and no choice does not compile (`tests/compile_fail/`). A hook and a value writer without bytes compile without a choice.
+- **11.** A type that states `base64url`, inside a message whose call states `base64`, keeps its form in the read and in the write. A type with a byte field and no choice does not compile (`tests/compile_fail/`). A hook and a value writer without bytes compile without a choice.
 - **15.** The size of each mode equals that of the function it replaces. What `toWire` writes gives the same value back through `wire.fromWire` with the same `Memory`, for a value inside the region, one outside and one that is half in each. An allocator outside the regions is `error.OffsetOutOfRange`. `bench-wire` measures `toWire` against the way through CBOR and against `toWire` of today.
 
 # Rejected
