@@ -319,3 +319,11 @@ test "a tab does not indent a YAML block collection behind `-`, `?` or `:`" {
         .{ "?\ta\n:\tb\n", "{\"a\":\"b\"}" },
     });
 }
+
+test "a fault of a YAML block scalar is reported at its line" {
+    for ([_]struct { []const u8, usize }{ .{ "a: |\n     \n  one\n", 13 }, .{ "a: |\n  x\n \t\n", 10 } }) |case| {
+        var diagnostic: zerde.Diagnostic = .{};
+        try std.testing.expectError(error.InvalidYamlIndentation, zerde.parseSliceWithDiagnostics(zerde.yaml, struct {}, allocator, case[0], &diagnostic, .{}, .{}));
+        try std.testing.expectEqual(@as(?usize, case[1]), diagnostic.location.offset);
+    }
+}

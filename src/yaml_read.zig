@@ -1,9 +1,12 @@
 //! YAML read-side parser and typed deserializer bridge.
 //!
 //! This parser takes a subset of YAML 1.2 and refuses everything outside it, so that no input is read with data dropped or
-//! changed. The subset is block mappings and block sequences, single-line flow sequences, the empty map `{}`, and plain and
-//! quoted scalars, in one document. Anchors, aliases, tags, block scalars, flow mappings, complex keys, directives, more than
-//! one document and scalars over more than one line are errors.
+//! changed. The subset is one document of block and flow collections, scalars in all five styles, scalar keys behind `? `, and
+//! `!!binary` before a scalar. Anchors, aliases, other tags, directives, a second document, a collection as a key and a pair
+//! inside a flow sequence are errors.
+//!
+//! The parser takes the input line by line, with one line of lookahead (`Parser.current`): what is a comment or indentation
+//! depends on whether a line is part of a scalar, which only the node that reads it knows.
 
 const std = @import("std");
 const diagnostic_mod = @import("diagnostic.zig");
@@ -406,19 +409,19 @@ const Parser = struct {
         return scanned.node;
     }
 
-    /// The value at the start of `text`, which is not empty. A scalar may go on over further lines that are indented by at
-    /// least `min_indent`, and stays on its line when that is null.
-    fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: ?usize) Error!Scanned {
-        if (context == .block and isBlockHeader(text)) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent.?) }, .rest = "" };
-        if (isBinaryTag(text, context)) return self.parseBinary(text, context, min_indent.?);
+    /// The value at the start of `text`, which is not empty. It may go on over further lines that are indented by at least
+    /// `min_indent`.
+    fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: usize) Error!Scanned {
+        if (context == .block and isBlockHeader(text)) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent) }, .rest = "" };
+        if (isBinaryTag(text, context)) return self.parseBinary(text, context, min_indent);
         try checkStart(text, context);
         switch (text[0]) {
             '"', '\'' => {
                 const quoted = try self.parseQuoted(text, min_indent);
                 return .{ .node = .{ .string = quoted.token }, .rest = quoted.rest };
             },
-            '[' => return self.parseFlowSequence(text, min_indent orelse unreachable),
-            '{' => return self.parseFlowMapping(text, min_indent orelse unreachable),
+            '[' => return self.parseFlowSequence(text, min_indent),
+            '{' => return self.parseFlowMapping(text, min_indent),
             // Not a comment, since no white space stands before it: only an item of a flow sequence or a value of a flow
             // mapping can start with one here.
             '#' => return error.InvalidYamlFlowSequence,
@@ -480,25 +483,23 @@ const Parser = struct {
 
     /// The plain scalar at the start of `first`, borrowed from the input unless it goes over more than one line. It goes on
     /// while a further line is indented by at least `min_indent` and no comment ended it; the line breaks are folded.
-    fn parsePlain(self: *Parser, first: []const u8, comptime context: Context, min_indent: ?usize) Error!ScannedText {
+    fn parsePlain(self: *Parser, first: []const u8, comptime context: Context, min_indent: usize) Error!ScannedText {
         const head = std.mem.trimEnd(u8, first[0..try plainEnd(first, context)], " \t");
         var rest = first[head.len..];
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.storage.allocator);
-        if (min_indent) |min| {
-            while (rest.len == 0) {
-                const next = try self.peekLine(min) orelse break;
-                const content = next.line.content;
-                if (content[0] == '#') break;
-                const piece = std.mem.trimEnd(u8, content[0..try plainEnd(content, context)], " \t");
-                // In a flow collection, a line may start with what ends the scalar.
-                if (piece.len == 0) break;
-                if (out.items.len == 0) try out.appendSlice(self.storage.allocator, head);
-                self.take(next);
-                try self.fold(&out, next.blank);
-                try out.appendSlice(self.storage.allocator, piece);
-                rest = content[piece.len..];
-            }
+        while (rest.len == 0) {
+            const next = try self.peekLine(min_indent) orelse break;
+            const content = next.line.content;
+            if (content[0] == '#') break;
+            const piece = std.mem.trimEnd(u8, content[0..try plainEnd(content, context)], " \t");
+            // In a flow collection, a line may start with what ends the scalar.
+            if (piece.len == 0) break;
+            if (out.items.len == 0) try out.appendSlice(self.storage.allocator, head);
+            self.take(next);
+            try self.fold(&out, next.blank);
+            try out.appendSlice(self.storage.allocator, piece);
+            rest = content[piece.len..];
         }
         const token: StringToken = if (out.items.len == 0) .{ .bytes = head, .allocated = false } else .{ .bytes = try self.storage.keep(&out), .allocated = true };
         return .{ .token = token, .rest = rest };
@@ -590,12 +591,18 @@ const Parser = struct {
             } else {
                 if (spaces < indent orelse min_indent) {
                     // A line of white space that holds a tab is no line of the scalar, and nothing else may end it (8.1.1.2).
-                    if (std.mem.trimStart(u8, line[spaces..], " \t").len == 0 and spaces < line.len) return error.InvalidYamlIndentation;
+                    if (spaces < line.len and std.mem.trimStart(u8, line[spaces..], " \t").len == 0) {
+                        self.failure_offset = start + spaces;
+                        return error.InvalidYamlIndentation;
+                    }
                     break;
                 }
                 if (spaces == 0 and (isMarker(line, "---") or isMarker(line, "..."))) break;
                 if (indent == null) {
-                    if (widest_blank > spaces) return error.InvalidYamlIndentation;
+                    if (widest_blank > spaces) {
+                        self.failure_offset = start + spaces;
+                        return error.InvalidYamlIndentation;
+                    }
                     indent = spaces;
                 }
                 const content = line[indent.?..];
