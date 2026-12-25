@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces a canonical parse input of about `102.85 MiB` for `zerde`, with write outputs of about `102.85 MiB` for `zerde` and `114.44 MiB` for `std.zon`.
 
+## 2026-12-25 - 75ae4ff
+
+Changes since previous run: the reader checks and walks Zig's syntax tree itself, in place of `std.zig.ZonGen`, whose cost an input could choose. A parse takes 5% to 11% longer. A count of instructions put the cost of the check at 8% for a document of some 4 KB. Writes are level.
+
+Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench zon`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `std.zon` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 31,321 | 32,781 | 1.05 |
+| small | parse std.zon | 29,781 | 30,170 | 1.01 |
+| small | write zerde | 4,970 | 4,960 | 1.00 |
+| small | write std.zon | 4,970 | 4,940 | 0.99 |
+| small | roundtrip zerde | 36,620 | 38,121 | 1.04 |
+| small | roundtrip std.zon | 35,211 | 35,511 | 1.01 |
+| medium | parse zerde | 9,345,893 | 10,385,293 | 1.11 |
+| medium | parse std.zon | 9,841,933 | 9,956,675 | 1.01 |
+| medium | write zerde | 1,413,446 | 1,397,366 | 0.99 |
+| medium | write std.zon | 1,405,056 | 1,400,165 | 1.00 |
+| medium | roundtrip zerde | 10,822,530 | 11,858,528 | 1.10 |
+| medium | roundtrip std.zon | 11,341,639 | 11,393,490 | 1.00 |
+| large | parse zerde | 213,962,699 | 233,430,771 | 1.09 |
+| large | parse std.zon | 234,435,308 | 235,889,179 | 1.01 |
+| large | write zerde | 31,646,626 | 30,857,962 | 0.98 |
+| large | write std.zon | 31,534,483 | 31,718,058 | 1.01 |
+| large | roundtrip zerde | 243,945,244 | 263,998,548 | 1.08 |
+| large | roundtrip std.zon | 264,065,837 | 264,951,594 | 1.00 |
+
 ## 2026-12-22 - 3e20163
 
 Changes since previous run: the reader checks the input as UTF-8 and runs Zig's tokenizer over it before the parser, which has no limit on its recursion. A parse takes 19% longer; a build without that pass was as fast as the base. Writes are unchanged.
