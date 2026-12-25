@@ -302,7 +302,7 @@ const Parser = struct {
 
         const content = self.current.?.content;
         // A collection as a key.
-        if (isSequenceLine(content) or isExplicitKeyLine(content) or content[0] == '[' or content[0] == '{') return error.UnsupportedYamlFeature;
+        if (isSequenceLine(content) or content[0] == '[' or content[0] == '{') return error.UnsupportedYamlFeature;
         const key = if (isBlockHeader(content)) try self.parseBlockScalar(content, indent + 1) else blk: {
             try checkStart(content, .block);
             const scalar = switch (content[0]) {
@@ -451,7 +451,7 @@ const Parser = struct {
         const scalar: ScannedText = if (context == .block and isBlockHeader(rest))
             .{ .token = try self.parseBlockScalar(rest, min_indent), .rest = "" }
         else blk: {
-            if (context == .block and (isSequenceLine(rest) or isExplicitKeyLine(rest))) return error.UnsupportedYamlFeature;
+            if (context == .block and isSequenceLine(rest)) return error.UnsupportedYamlFeature;
             try checkStart(rest, context);
             if (rest[0] == '"' or rest[0] == '\'') {
                 const quoted = try self.parseQuoted(rest, min_indent);
@@ -474,10 +474,6 @@ const Parser = struct {
         try out.resize(allocator, decoder.calcSizeUpperBound(token.bytes.len));
         out.items.len = decoder.decode(out.items, token.bytes) catch return error.InvalidBytes;
         if (token.allocated) self.storage.dropLatest();
-        if (out.items.len == 0) {
-            out.clearAndFree(allocator);
-            return .{ .bytes = "", .allocated = false };
-        }
         return .{ .bytes = try self.storage.keep(&out), .allocated = true };
     }
 
@@ -628,7 +624,6 @@ const Parser = struct {
         // Clip keeps the break of the last line, and keep the blank lines behind it too.
         if (broken and chomping != .strip) try out.append(allocator, '\n');
         if (chomping == .keep) try out.appendNTimes(allocator, '\n', blank);
-        if (out.items.len == 0) return .{ .bytes = "", .allocated = false };
         return .{ .bytes = try self.storage.keep(&out), .allocated = true };
     }
 
