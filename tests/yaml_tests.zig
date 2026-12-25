@@ -357,8 +357,8 @@ test "a YAML block scalar takes one indentation indicator, ends at a marker, and
 
 test "a repeated key of a YAML flow mapping is reported at its place" {
     var diagnostic: zerde.Diagnostic = .{};
-    try std.testing.expectError(error.DuplicateField, zerde.parseSliceWithDiagnostics(zerde.yaml, struct {}, allocator, "a: {b: 1,\n  b: 2}\n", &diagnostic, .{}, .{}));
-    try std.testing.expectEqual(@as(?usize, 12), diagnostic.location.offset);
+    try std.testing.expectError(error.DuplicateField, zerde.parseSliceWithDiagnostics(zerde.yaml, struct {}, allocator, "a: {b: 1,\n  c: 1, b: 2}\n", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?usize, 18), diagnostic.location.offset);
 }
 
 test "a YAML !!binary node goes to a variant that is a byte array" {

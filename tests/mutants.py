@@ -1541,7 +1541,7 @@ MUTANTS = [
     ('yaml_read.zig', "if (content[0] == '#') break;", ''),
     ('yaml_read.zig', 'if (piece.len == 0) break;', ''),
     ('yaml_read.zig', "if (blank == 0) return out.append(self.storage.allocator, ' ');", ''),
-    ('yaml_read.zig', 'while (at < least and at < input.len and input[at] == \' \') : (at += 1) {}', 'while (at < least and at + 1 < input.len and input[at] == \' \') : (at += 2) {}'),
+    ('yaml_read.zig', 'const least = at + min_indent;', 'const least = at + min_indent + 1;'),
     ('yaml_read.zig', "'\\t', '\\r', '\\n' => true,", "'\\r', '\\n' => true,"),
     ('yaml_read.zig', 'if (indent < min_indent) return null;\n                if (indent == 0', '_ = min_indent;\n                if (indent == 0'),
     ('yaml_read.zig', '(isMarker(input[start..end], "---") or isMarker(input[start..end], "..."))) return null;', 'isMarker(input[start..end], "...")) return null;'),
