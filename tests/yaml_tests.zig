@@ -125,6 +125,7 @@ test "a YAML literal block scalar keeps its lines" {
         "a: |\n    one\n  two\n",
         "a: |\n one\n\t\n two\n",
     });
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "a: |\n\t\nb: 1\n", "a: |\n  x\n \t\nb: 1\n" });
     try expectRefusedAll(error.UnexpectedToken, &.{ "a: |0\n  one\n", "a: |10\n  one\n", "a: |--\n  one\n", "a: |x\n  one\n", "a: |#c\n  one\n", "a: | one\n" });
     try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "a: [|]\n", "a: [>b]\n", "a: |\n  one\n---\n" });
     try expectRefusedAll(error.InvalidYamlCharacter, &.{"a: |\n  one\x00\n"});
@@ -152,7 +153,7 @@ test "a YAML flow mapping is read" {
         .{ "- {a: 1}\n- {b: \"}\"} # c\n", "[{\"a\":1},{\"b\":\"}\"}]" },
     });
     try expectRefusedAll(error.InvalidYamlFlowMapping, &.{ "a: {,}\n", "a: {b,,c}\n", "a: {b: 1\n", "a: {b: 1]\n", "a: {\"b\" c}\n", "a: {#b}\n", "a: {? \n" });
-    try expectRefusedAll(error.ExpectedMappingKey, &.{ "a: {: 1}\n", "a: {? : 1}\n" });
+    try expectRefusedAll(error.ExpectedMappingKey, &.{ "a: {: 1}\n", "a: {? : 1}\n", "a: {? }\n", "a: {?\n , b}\n" });
     try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "a: {[b]: 1}\n", "a: {{}: 1}\n", "a: {? [b]: 1}\n", "a: {!!str b: 1}\n", "a: {&x b: 1}\n", "a: {b: *x}\n", "a: {!!binary aGk=: 1}\n" });
     try expectRefusedAll(error.DuplicateField, &.{"a: {b: 1, \"b\": 2}\n"});
     try expectRefusedAll(error.UnexpectedToken, &.{ "{a: 1}: 2\n", "a: {b: 1} c\n" });

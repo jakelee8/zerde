@@ -588,7 +588,11 @@ const Parser = struct {
                 widest_blank = @max(widest_blank, spaces);
                 blank += @intFromBool(end < input.len);
             } else {
-                if (spaces < indent orelse min_indent) break;
+                if (spaces < indent orelse min_indent) {
+                    // A line of white space that holds a tab is no line of the scalar, and nothing else may end it (8.1.1.2).
+                    if (std.mem.trimStart(u8, line[spaces..], " \t").len == 0 and spaces < line.len) return error.InvalidYamlIndentation;
+                    break;
+                }
                 if (spaces == 0 and (isMarker(line, "---") or isMarker(line, "..."))) break;
                 if (indent == null) {
                     if (widest_blank > spaces) return error.InvalidYamlIndentation;
@@ -698,6 +702,8 @@ const Parser = struct {
             // A collection as a key.
             '[', '{' => return error.UnsupportedYamlFeature,
             '#' => return error.InvalidYamlFlowMapping,
+            // Behind `? `: the loop has taken these everywhere else.
+            ',', '}' => return error.ExpectedMappingKey,
             ':' => if (endsIndicator(text, 1, .flow)) return error.ExpectedMappingKey,
             else => {},
         }
