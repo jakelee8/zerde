@@ -419,7 +419,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         /// The head of a byte field (`typed.ByteItem`): a binary, an array of integers or null.
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = allocator;
             _ = max;
             const tag = self.takePendingType() orelse return error.UnexpectedType;

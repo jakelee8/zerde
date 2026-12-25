@@ -309,7 +309,7 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         /// A byte field is a byte string, and nothing else (`typed.ByteItem`).
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = max;
             return .{ .bytes = try self.readLengthPrefixedBytes(allocator) };
         }

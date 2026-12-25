@@ -145,7 +145,7 @@ MUTANTS = [
     ("cbor.zig", "if (depth >= self.max_depth) return error.CborNestingTooDeep;", "if (depth >= max_nesting) return error.CborNestingTooDeep;"),
     ("json.zig", "pub fn readInt(self: *Self, comptime T: type) !T {\n            try self.count();", "pub fn readInt(self: *Self, comptime T: type) !T {"),
     ("json.zig", "pub fn readString(self: *Self, allocator: Allocator) !StringToken {\n            try self.count();", "pub fn readString(self: *Self, allocator: Allocator) !StringToken {"),
-    ('json.zig', 'pub fn beginList(self: *Self) !typed.ListStart {\n            try self.count();', 'pub fn beginList(self: *Self) !typed.ListStart {'),
+    ('json.zig', 'pub inline fn beginList(self: *Self) !typed.ListStart {\n            try self.count();', 'pub inline fn beginList(self: *Self) !typed.ListStart {'),
     ("json.zig", "            if (self.parser.peek() != '\"') return error.UnexpectedToken;\n            try self.count();\n            return true;", "            if (self.parser.peek() != '\"') return error.UnexpectedToken;\n            return true;"),
     ("json.zig", ".number => {\n                    try self.count();", ".number => {"),
     ("json.zig", "if (self.items > self.max_items) return error.TooManyItems;", "if (self.items > self.max_items and false) return error.TooManyItems;"),

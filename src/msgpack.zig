@@ -425,7 +425,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// The head of a byte field (`typed.ByteItem`): a byte string, an array of integers or nil.
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = max;
             const tag = try self.readByte();
             return switch (classify(tag)) {
@@ -466,7 +466,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// The head of an array, or a nil in its place (`typed.ListStart`).
-        pub fn beginList(self: *Self) !typed.ListStart {
+        pub inline fn beginList(self: *Self) !typed.ListStart {
             const tag = try self.readByte();
             if (classify(tag) != .array) {
                 if (tag != 0xc0) return error.UnexpectedType;
@@ -507,7 +507,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// The head of a map: false for a nil in its place (`typed.ListStart`).
-        pub fn beginMap(self: *Self) !bool {
+        pub inline fn beginMap(self: *Self) !bool {
             const tag = try self.readByte();
             if (classify(tag) != .map) {
                 if (tag != 0xc0) return error.UnexpectedType;

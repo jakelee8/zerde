@@ -585,31 +585,30 @@ pub fn JsonDeserializer(comptime Config: type) type {
         /// The head of a byte field (`typed.ByteItem`): a string in the configured `ReadConfig.bytes` encoding, a list of integers,
         /// whatever the encoding, or a null. `max` is the field's `max_len`, to which the string is held as it is read: the text
         /// that `max` bytes take in the encoding.
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             self.parser.skipWhitespace();
-            switch (self.parser.peek() orelse 0) {
-                '[' => return .{ .list = (try self.beginList()).items },
-                'n' => {
-                    try self.readNull();
-                    return .none;
-                },
-                else => {},
+            const next = self.parser.peek() orelse 0;
+            if (next == '[') return .{ .list = (try self.beginList()).items };
+            if (next == 'n') {
+                try self.readNull();
+                return .none;
             }
+            try self.count();
+            if (comptime max == std.math.maxInt(usize)) return .{ .bytes = try self.parseEncodedBytes(allocator) };
             const text_max = switch (bytesEncoding(Config, self.cfg)) {
                 .string => max,
                 .base64, .base64url => (max / 3) *| 4 +| 8,
             };
-            return .{ .bytes = try self.readWithin(allocator, text_max, readEncodedBytes) };
+            return .{ .bytes = try self.readWithin(allocator, text_max, parseEncodedBytes) };
         }
 
-        fn readEncodedBytes(self: *Self, allocator: Allocator) !StringToken {
+        /// The string at the cursor, decoded as the configured `ReadConfig.bytes` encoding says.
+        fn parseEncodedBytes(self: *Self, allocator: Allocator) !StringToken {
             const codec = switch (bytesEncoding(Config, self.cfg)) {
-                .string => return self.readString(allocator),
+                .string => return self.parser.parseStringToken(allocator),
                 .base64 => &std.base64.standard.Decoder,
                 .base64url => &std.base64.url_safe_no_pad.Decoder,
             };
-            try self.count();
-            self.parser.skipWhitespace();
             return self.parser.parseBytesToken(allocator, codec);
         }
 
@@ -708,7 +707,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         /// The start of an array, or a null in its place (`typed.ListStart`).
-        pub fn beginList(self: *Self) !typed.ListStart {
+        pub inline fn beginList(self: *Self) !typed.ListStart {
             try self.count();
             self.parser.skipWhitespace();
             const first = self.parser.consume();
@@ -766,7 +765,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         /// The start of an object: false for a null in its place (`typed.ListStart`).
-        pub fn beginMap(self: *Self) !bool {
+        pub inline fn beginMap(self: *Self) !bool {
             try self.count();
             self.parser.skipWhitespace();
             const first = self.parser.consume();

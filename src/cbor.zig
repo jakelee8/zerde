@@ -765,15 +765,23 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The head of a byte field (`typed.ByteItem`): a byte string, also under tag 64 (RFC 8746), or a list of integers or a
         /// null. `max` is the field's `max_len`, to which a byte string is held as it is read, as by `readStringMax`. A strict
         /// read takes a byte string alone.
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+            if (comptime max == std.math.maxInt(usize)) return self.byteItem(allocator);
             const saved = self.max_string_len;
             defer self.max_string_len = saved;
             if (max < saved) self.max_string_len = max;
             return self.byteItem(allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
         }
 
-        fn byteItem(self: *Self, allocator: Allocator) !typed.ByteItem {
-            var header = try self.nextHead();
+        inline fn byteItem(self: *Self, allocator: Allocator) !typed.ByteItem {
+            const header = try self.nextHead();
+            if (header.major == 2) return .{ .bytes = try self.finishString(allocator, header) };
+            return self.otherByteItem(allocator, header);
+        }
+
+        /// A byte field whose head is no byte string.
+        fn otherByteItem(self: *Self, allocator: Allocator, first: Header) !typed.ByteItem {
+            var header = first;
             while (header.major == 6) {
                 if (header.value == uint8_array_tag) {
                     header = try self.readHeader();
@@ -835,7 +843,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         /// The head of a list, or a null in its place (`typed.ListStart`).
-        pub fn beginList(self: *Self) !typed.ListStart {
+        pub inline fn beginList(self: *Self) !typed.ListStart {
             const header = try self.readHeader();
             if (header.major != 4) {
                 try self.checkEmptyNull(header);
@@ -892,7 +900,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         /// The head of a map: false for a null in its place (`typed.ListStart`).
-        pub fn beginMap(self: *Self) !bool {
+        pub inline fn beginMap(self: *Self) !bool {
             const header = try self.readHeader();
             if (header.major != 5) {
                 try self.checkEmptyNull(header);

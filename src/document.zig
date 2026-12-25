@@ -357,7 +357,7 @@ pub fn Deserializer(comptime Dialect: type) type {
         }
 
         /// The head of a byte field (`typed.ByteItem`): a string, an array of integers or a null.
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = max;
             return switch (self.currentNode().*) {
                 .array, .null => switch (try self.beginList()) {

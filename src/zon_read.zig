@@ -304,16 +304,18 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         /// The head of a byte field (`typed.ByteItem`): a string literal, whose bytes the field takes as they are (`"\xff"` is
         /// one byte), a tuple of integers or `null`.
-        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = allocator;
             _ = max;
             try self.ensureParsed();
             return switch (self.currentItem()) {
+                .string => .{ .bytes = try self.parseStringToken(self.currentNode()) },
+                .name => .{ .bytes = .{ .bytes = self.currentName(), .allocated = false } },
                 .array, .empty, .null => switch (try self.beginList()) {
                     .items => |len| .{ .list = len },
                     .none => .none,
                 },
-                else => .{ .bytes = try self.readLiteralBytes() },
+                else => self.failCurrent(error.UnexpectedType),
             };
         }
 
