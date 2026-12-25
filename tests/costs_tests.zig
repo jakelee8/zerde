@@ -523,3 +523,38 @@ test "YAML reads deep flow collections, blank lines in a scalar and long folded 
         try std.testing.expectEqual(@as(usize, 0), counting.used);
     }
 }
+
+test "a YAML read of 128 open containers runs on a small stack" {
+    const Read = struct {
+        fn run(input: []const u8, result: *anyerror!void) void {
+            var value = zerde.value.parseSlice(zerde.yaml, allocator, input) catch |err| {
+                result.* = err;
+                return;
+            };
+            value.deinit(allocator);
+        }
+    };
+    const depth = 128;
+    var inputs: [3]std.ArrayList(u8) = @splat(.empty);
+    defer for (&inputs) |*input| input.deinit(allocator);
+    // Block mappings by their keys and by `? `, and flow sequences: each nests through functions of its own.
+    for (0..depth) |level| {
+        try inputs[0].appendNTimes(allocator, ' ', level);
+        try inputs[0].appendSlice(allocator, if (level + 1 == depth) "a: 1\n" else "a:\n");
+        try inputs[1].appendNTimes(allocator, ' ', level * 2);
+        try inputs[1].appendSlice(allocator, "? a\n");
+        if (level + 1 == depth) continue;
+        try inputs[1].appendNTimes(allocator, ' ', level * 2);
+        try inputs[1].appendSlice(allocator, ":\n");
+    }
+    try inputs[2].appendNTimes(allocator, '[', depth);
+    try inputs[2].appendNTimes(allocator, ']', depth);
+
+    const stack_size = if (@import("builtin").mode == .debug) 8 << 20 else 1 << 20;
+    for (inputs) |input| {
+        var result: anyerror!void = {};
+        const thread = try std.Thread.spawn(.{ .stack_size = stack_size }, Read.run, .{ input.items, &result });
+        thread.join();
+        try result;
+    }
+}

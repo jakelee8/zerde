@@ -58,7 +58,7 @@ A BSON typed or `zerde.value` read takes the types double, string, document, arr
 
 ## What the TOML and YAML readers accept
 
-Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). The TOML parser holds only arrays and inline tables to that bound: the tables of a dotted key or a header count where a read opens them, so a deeper path that no field takes is read past. A repeated key is `error.DuplicateField`.
+Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). A YAML read of 128 open containers runs on a stack of 1 MiB in a release build and of 8 MiB in a debug build. The TOML parser holds only arrays and inline tables to that bound: the tables of a dotted key or a header count where a read opens them, so a deeper path that no field takes is read past. A repeated key is `error.DuplicateField`.
 
 Both readers build a tree of the whole document before the typed read, whatever the type declares. The tree can take some 80 times the bytes of the text (`[a.a.a]`, where each key is a table). An arena also keeps the lists that the tree outgrew, some 150 times in all. `max_input_bytes` bounds a read from a reader, 16 MiB by default. `max_items` bounds the tree itself, counted as in [CBOR and JSON](#reader-modes-and-limits): every value, and every key, one that makes a table included (`error.TooManyItems`). It is unbounded by default.
 

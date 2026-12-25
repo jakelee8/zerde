@@ -205,7 +205,7 @@ const Parser = struct {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
         const root = try self.parseNode(0);
-        // A line that no node took is misplaced, or continues a scalar of more than one line.
+        // A line that no node took is misplaced, or continues a scalar that a comment ended.
         if (self.current != null) return error.InvalidYamlIndentation;
         return .{ .root = root };
     }
@@ -477,7 +477,7 @@ const Parser = struct {
     /// The bytes that the base64 of `token` stands for, without its white space. The text, when the storage keeps it, is its
     /// latest string, and goes.
     fn decodeBase64(self: *Parser, token: StringToken) Error!StringToken {
-        const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
+        const decoder = comptime std.base64.standard.decoderWithIgnore(" \t\r\n");
         const allocator = self.storage.allocator;
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
