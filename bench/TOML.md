@@ -37,6 +37,33 @@ The current large case produces a canonical parse input of about `68.89 MiB`, wi
 
 Runs before `8ba2955` used the older write-only harness, so the new parse numbers are not comparable to those entries.
 
+## 2026-12-25 - 75ae4ff
+
+Changes since previous run: the reader takes TOML 1.1 except dates and times, which adds inline tables and the literal and multi-line strings, and its walk along a dotted path is new. `max_items` bounds its tree. A parse takes 9% to 10% longer, and the cause is not known. For a document of some 4 KB, the processor counted 263,356 user-mode instructions for a parse by the base and 263,928 by the tip, 0.2% more. Writes are level.
+
+Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench toml`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `zig-toml` rows are the control. The `zig-toml` write moved by up to 7% although its code did not change, so the place of code in the binary can account for a difference of that size.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 6,710 | 7,360 | 1.10 |
+| small | parse zig-toml | 24,000 | 24,481 | 1.02 |
+| small | write zerde | 2,550 | 2,510 | 0.98 |
+| small | write zig-toml | 6,900 | 7,091 | 1.03 |
+| small | roundtrip zerde | 9,410 | 10,010 | 1.06 |
+| small | roundtrip zig-toml | 31,551 | 32,021 | 1.01 |
+| medium | parse zerde | 1,439,776 | 1,574,939 | 1.09 |
+| medium | parse zig-toml | 2,968,644 | 2,971,085 | 1.00 |
+| medium | write zerde | 510,369 | 508,700 | 1.00 |
+| medium | write zig-toml | 438,648 | 469,509 | 1.07 |
+| medium | roundtrip zerde | 1,973,847 | 2,110,760 | 1.07 |
+| medium | roundtrip zig-toml | 3,530,666 | 3,523,216 | 1.00 |
+| large | parse zerde | 33,956,659 | 37,397,873 | 1.10 |
+| large | parse zig-toml | 77,757,889 | 77,379,733 | 1.00 |
+| large | write zerde | 11,696,676 | 11,696,286 | 1.00 |
+| large | write zig-toml | 10,113,330 | 10,533,805 | 1.04 |
+| large | roundtrip zerde | 45,653,776 | 49,025,198 | 1.07 |
+| large | roundtrip zig-toml | 88,294,984 | 87,628,432 | 0.99 |
+
 ## 2026-12-22 - 3e20163
 
 Changes since previous run: the reader builds a document tree that is freed without recursion, checks the whole input as UTF-8, and refuses control characters and repeated or reopened tables; the writer checks text as UTF-8. A parse takes 3% to 8% longer and a write about 18%. An index threshold of 64 entries in place of 16 gave the same times.
