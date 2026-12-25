@@ -20,7 +20,7 @@
 //! only when the union has both number variants; optionally a serializer's `emitFloatAsFloat`, for a format whose float text
 //! can read back as an integer token (JSON, ZON); and for a format whose two empty containers are one text (ZON), a
 //! deserializer's `peekEmptyContainer`.
-//! A format without names (`Form.by_number`) has no untagged union: its input states no kind.
+//! A format without names (it declares `has_no_names`) has no untagged union: its input states no kind.
 
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
@@ -41,8 +41,6 @@ pub const Form = struct {
     empty_list_is_empty_object: bool = false,
     /// An enum in name form is written as its number all the same.
     enums_are_numbers: bool = false,
-    /// The format has no names and states no kind of value: a union is the number of its tag.
-    by_number: bool = false,
 };
 
 /// The `Form` of a format, or of its serializer or deserializer type.

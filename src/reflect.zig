@@ -172,10 +172,9 @@ pub fn unionRepr(comptime T: type) meta.UnionRepr {
 /// integer, since a value without a name is written as its number.
 pub fn variantKinds(comptime Format: type, comptime T: type, comptime cfg: anytype) []const diagnostic.KindSet {
     if (@typeInfo(Format) != .@"struct" or !@hasDecl(Format, "sliceDeserializer")) @compileError("variantKinds needs a format, such as zerde.json: " ++ @typeName(Format));
-    const form = untagged.formOf(Format);
-    if (form.by_number) @compileError("an untagged union goes by the kind of a value, which this format does not state: " ++ @typeName(Format));
+    if (@hasDecl(Format, "has_no_names")) @compileError("an untagged union goes by the kind of a value, which this format does not state: " ++ @typeName(Format));
     if (comptime meta.unionRepr(T) != .untagged) @compileError("variantKinds needs an untagged union (`serde.union_repr = .untagged`): " ++ @typeName(T));
-    return untagged.plan(T, cfg, form).kinds;
+    return untagged.plan(T, cfg, untagged.formOf(Format)).kinds;
 }
 
 /// One variant of a tagged union.

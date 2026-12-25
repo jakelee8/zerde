@@ -78,12 +78,15 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
+            // std renders into a buffer that holds the digits of any `f64`, and writes `(float)` for a longer text.
+            const Held = if (@TypeOf(value) == comptime_float) f128 else @TypeOf(value);
+            if (comptime @bitSizeOf(Held) > 64) return writeWideFloat(&self.low, @as(Held, value));
             try self.low.float(value);
         }
 
         /// A float that reads back as a float: ZON's own form of a whole number is an integer literal.
         pub fn emitFloatAsFloat(self: *Self, value: anytype) !void {
-            try self.low.float(value);
+            try self.emitFloat(value);
             // -0 is written `-0.0` already.
             if (std.math.isFinite(value) and @trunc(value) == value and !(value == 0 and std.math.signbit(value))) try self.low.writer.writeAll(".0");
         }
@@ -206,6 +209,14 @@ pub fn ZonSerializer(comptime Config: type) type {
             return self.stack[self.stack_len];
         }
     };
+}
+
+/// An `f80` or an `f128`, in decimal as `std.zon` writes a float, into a buffer that holds every one of its type.
+fn writeWideFloat(low: *LowSerializer, value: anytype) !void {
+    // Zero, infinity and NaN are short texts of their own.
+    if (!std.math.isFinite(value) or value == 0) return low.float(value);
+    var buffer: [std.fmt.float.bufferSize(.decimal, @TypeOf(value))]u8 = undefined;
+    try low.writer.writeAll(std.fmt.float.render(&buffer, value, .{ .mode = .decimal }) catch unreachable);
 }
 
 /// A text as a string literal: `error.InvalidUtf8` when it is not UTF-8.

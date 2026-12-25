@@ -9,7 +9,7 @@
 //!
 //! The same typed walk writes the value as `zerde.serializeWith` does, so every rule of the schema (keys, field
 //! order, optional policy, determinism, text checks) holds and the bytes are the same. Not supported, each a
-//! compile error: extras, encode hooks and a format's sequence fast path (`bin`). The value must be the same in
+//! compile error: extras, encode hooks and every format but JSON and CBOR. The value must be the same in
 //! every call, and the window is the only place output goes.
 //!
 //! `Decoder(T, serde_cfg, cbor_cfg)` is the same for a read: strict CBOR fed in chunks, as a request body arrives,
@@ -46,6 +46,9 @@ pub const Filled = struct {
 
 pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype) type {
     const Serializer = @TypeOf(Format.serializer(@as(*std.Io.Writer, undefined), format_cfg));
+    // Only the JSON and CBOR serializers write a text in parts. The others also keep no level for what they write ahead of a
+    // value (a presence byte, a tag), or write their whole document at the end.
+    if (!@hasDecl(Serializer, "emitStringPart")) @compileError("a resumable write writes JSON or CBOR, not " ++ @typeName(Format));
     return struct {
         state: typed.ResumeState = .{},
         serializer: Serializer,

@@ -397,3 +397,77 @@ test "msgpack and bson read a struct of many long field names" {
     _ = try zerde.msgpack.parseSlice(ManyLongNames, allocator, "\x80");
     _ = try zerde.bson.parseSlice(ManyLongNames, allocator, "\x05\x00\x00\x00\x00");
 }
+
+/// Writes `value` with `bin` under `cfg`, expects exactly `bytes`, and reads it back.
+fn expectBin(value: anytype, comptime cfg: anytype, bytes: []const u8) !void {
+    const T = @TypeOf(value);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.bin.serializeWith(&out.writer, value, cfg, .{});
+    try std.testing.expectEqualSlices(u8, bytes, out.written());
+    const back = try zerde.bin.parseSliceWith(T, allocator, out.written(), cfg, .{});
+    defer zerde.free(allocator, back);
+    try std.testing.expectEqualDeep(value, back);
+}
+
+test "bin writes every member, whatever leaves a null out in a format with names" {
+    const Omit = struct {
+        x: ?u8 = null,
+        y: u8 = 7,
+        pub const serde = .{ .omit_null_fields = true };
+    };
+    try expectBin(Omit{}, .{}, "\x00\x07");
+    try expectBin(Omit{ .x = 1 }, .{}, "\x01\x01\x07");
+    const Plain = struct { x: ?u8, y: u8 };
+    try expectBin(Plain{ .x = null, .y = 7 }, .{ .omit_null_fields = true }, "\x00\x07");
+    const Absent = struct {
+        x: ?u8 = null,
+        y: u8,
+        pub const serde = .{ .fields = .{ .x = .{ .optional = .absent } } };
+    };
+    try expectBin(Absent{ .y = 7 }, .{}, "\x00\x07");
+}
+
+test "bin tells an absent nested optional from a null one" {
+    const T = struct { x: ??[]const u8, y: u8 };
+    try expectBin(T{ .x = null, .y = 7 }, .{}, "\x00\x07");
+    try expectBin(T{ .x = @as(?[]const u8, null), .y = 7 }, .{}, "\x01\x00\x07");
+    try expectBin(T{ .x = "a", .y = 7 }, .{ .omit_null_fields = true }, "\x01\x01\x01a\x07");
+    try std.testing.expectError(error.InvalidOptionalTag, zerde.bin.parseSlice(T, allocator, "\x02\x07"));
+    // A bad presence byte of either level is named with its field, as is the end of the input.
+    for ([_][]const u8{ "\x02\x07", "\x01\x02\x07", "" }) |input| {
+        var diagnostic: zerde.Diagnostic = .{};
+        try std.testing.expect(std.meta.isError(zerde.parseSliceWithDiagnostics(zerde.bin, T, allocator, input, &diagnostic, .{}, .{})));
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        try diagnostic.format(&text.writer, error.InvalidOptionalTag);
+        try std.testing.expect(std.mem.indexOf(u8, text.written(), "root.x") != null);
+    }
+    // What the read holds is released when a later member fails.
+    try std.testing.expectError(error.UnexpectedEndOfInput, zerde.bin.parseSlice(T, allocator, "\x01\x01\x01a"));
+}
+
+test "bin takes no order and no key from the names" {
+    const Ordered = struct {
+        bb: u8,
+        a: u8,
+        pub const serde = .{ .field_order = .bytewise };
+    };
+    try expectBin(Ordered{ .bb = 1, .a = 2 }, .{}, "\x01\x02");
+    const Plain = struct { bb: u8, a: u8 };
+    try expectBin(Plain{ .bb = 1, .a = 2 }, .{ .field_order = .length_first }, "\x01\x02");
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, comptime zerde.reflect.writeOrder(Ordered, zerde.bin, .{}, .{}));
+
+    const Keyed = struct {
+        x: u8,
+        pub const serde = .{ .fields = .{ .x = .{ .key = 9 } } };
+    };
+    try expectBin(Keyed{ .x = 1 }, .{}, "\x01");
+    const Choice = union(enum) {
+        get: Keyed,
+        put: void,
+        pub const serde = .{ .fields = .{ .get = .{ .key = 2 }, .put = .{ .key = 3 } } };
+    };
+    try expectBin(Choice{ .get = .{ .x = 5 } }, .{}, "\x00\x05");
+    try expectBin(@as(Choice, .put), .{}, "\x01");
+}

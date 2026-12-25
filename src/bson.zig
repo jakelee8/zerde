@@ -135,7 +135,7 @@ pub fn BsonSerializer(comptime Config: type) type {
         pub fn emitFloat(self: *Self, value: anytype) !void {
             var payload: [8]u8 = undefined;
             appendLittleEndian(&payload, @as(u64, @bitCast(@as(f64, switch (@typeInfo(@TypeOf(value))) {
-                .comptime_float => value,
+                .comptime_float => typed.comptimeF64(value),
                 // A wider float would lose digits, or become infinity.
                 .float => |info| if (info.bits > 64) return error.UnsupportedType else @as(f64, @floatCast(value)),
                 else => return error.UnsupportedType,

@@ -945,7 +945,7 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
         .comptime_float => {
             try writer.writeByte(0xcb);
-            try writeBigEndian(writer, @as(u64, @bitCast(@as(f64, value))));
+            try writeBigEndian(writer, @as(u64, @bitCast(typed.comptimeF64(value))));
         },
         .float => |info| switch (info.bits) {
             16, 32 => {

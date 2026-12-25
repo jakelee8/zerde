@@ -210,8 +210,9 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         pub fn emitFloat(self: *Self, value: anytype) !void {
             var buffer: [float_text_max]u8 = undefined;
             if (comptime canonical) return self.writer.writeAll(try canonicalFloatText(&buffer, value));
-            if (!std.math.isFinite(value)) return error.NonFiniteFloat;
-            try self.writer.writeAll(floatText(&buffer, value));
+            const held = if (@TypeOf(value) == comptime_float) typed.comptimeF64(value) else value;
+            if (!std.math.isFinite(held)) return error.NonFiniteFloat;
+            try self.writer.writeAll(floatText(&buffer, held));
         }
 
         /// `emitFloat` for the float payload of an untagged union (`untagged.zig`): the text of a whole number gets `.0`
