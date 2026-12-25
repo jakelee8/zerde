@@ -320,5 +320,5 @@ For single items:
 | YAML tags other than `!!binary` | serde_yaml, for a variant. PyYAML's `yaml.dump`, for Python types | The tag names a type of one program or language |
 | A JSON integer beyond `i128` in a `Value` | Python | `Value` has no wider integer. A typed field can be wider |
 | The old raw family of MessagePack for bytes | msgpack-python with `use_bin_type=False` | Its bytes are text or not, and only the program knows |
-| What the resumable read refuses: unsorted keys, long heads, wide floats, undeclared members | CBOR encoders without a deterministic mode | Its memory is bounded because it keeps no record of keys |
+| What the resumable read refuses: unsorted keys, long heads, wide floats, undeclared members | CBOR encoders without a deterministic mode | It reads strict CBOR only, which has one encoding for each value. Its memory is bounded because it keeps no record of keys |
 | Several documents in one input | PyYAML `safe_dump_all`, `mongodump` | A caller splits the documents |

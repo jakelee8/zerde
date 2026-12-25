@@ -32,9 +32,8 @@ canonical JSON: as a string, as RFC 8785 Appendix D recommends.
 then bytewise. That is neither insertion order nor the order of RFC 8785 (UTF-16 code units). `value.serialize` writes a
 map in its stored order. A caller who reads "sort keys" expects a lexicographic order.
 
-**Proposed design.** The default keeps the order in which the keys are written, as `value.serialize` does. The option gets a name
-that says its order, for example `cbor_key_order`. `resumable.Render` writes what `valueWriter` writes, byte for byte. That holds
-under the new default, because stored deterministic input is already in length-first order.
+**Design.** Item 12 of `plans/redesign.md`. `resumable.Render` writes what `valueWriter` writes, byte for byte. That holds with the written
+order as the default, because stored deterministic input is already in length-first order.
 
 **What depends on it.** `tests/events_tests.zig` expects sorted keys from a writer without options. `tests/jcs_tests.zig`,
 `tests/values_tests.zig` and three patterns of `tests/mutants.py` name the option. `docs/streaming.md` states the sorted default and
@@ -56,12 +55,8 @@ The RFC 8785 order is not a third choice of this option: a
 - `chunk.Reader` and `chunk.RawScan` (`src/chunk.zig`) are public through `zerde.chunk` (`src/root.zig`),
   though only the resumable read uses them.
 
-**Proposed design.** One `Sizes` per read mode, with a mode argument and a `total()`. Named types for the two `Reading`
-layouts in place of the flag. One home for the gather reference. `chunk` is not public: no example, benchmark, test or tool uses it. `docs/streaming.md`
-presents `zerde.chunk.Reader` to users, and that text goes.
-The old names go in the same change, as the project's convention is a clean cutover.
-
-**Open questions.** None.
+**Design.** Item 15 of `plans/redesign.md`. No example, benchmark, test or tool uses `chunk`. `docs/streaming.md` presents
+`zerde.chunk.Reader` to users, and that text goes.
 
 **Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The wire
 section names only the new entry points.
