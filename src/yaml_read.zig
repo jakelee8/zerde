@@ -20,7 +20,6 @@ const StringToken = typed.StringToken;
 const Node = document.Node;
 const Array = document.Array;
 const Table = document.Table;
-const Float = document.Float;
 
 pub const ParseError = anyerror;
 
@@ -444,7 +443,8 @@ const Parser = struct {
             .bool => |value| .{ .bool = value },
             .bool_word => |value| .{ .bool_word = .{ .text = plain.token.bytes, .value = value } },
             .integer => |value| .{ .integer = value },
-            .float => |float| .{ .float = float },
+            .float => .{ .float = plain.token.bytes },
+            .float_word => |value| .{ .float_word = value },
             .integer_overflow => return error.InvalidNumber,
             .string => .{ .string = plain.token },
         };
@@ -1072,16 +1072,18 @@ fn isSequenceLine(content: []const u8) bool {
 /// string that reads back as anything else is quoted. `null` (`null`, `Null`, `NULL`, `~` or nothing), a bool (`true` and
 /// `false`, also capitalized and in capitals), a bool word (`y`, `yes`, `on`, `n`, `no`, `off` in any case: a string that a
 /// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
-/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `float_text.parseDecimal`
-/// takes, or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An integer
-/// that does not fit `i128` is no string: the reader refuses it.
+/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `float_text.isDecimal`
+/// takes), a float word (the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An
+/// integer that does not fit `i128` is no string: the reader refuses it.
 pub const Scalar = union(enum) {
     null,
     bool: bool,
     bool_word: bool,
     integer: i128,
     integer_overflow,
-    float: Float,
+    /// A decimal float, which the text itself is.
+    float,
+    float_word: f64,
     string,
 };
 
@@ -1099,18 +1101,11 @@ pub fn classifyScalar(text: []const u8) Scalar {
     // A hex text is an integer or nothing: `parseFloat` would take `0x1.8`, which YAML does not have.
     const hex = hasHexPrefix(text);
     if (!hex) {
-        if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
-        var fraction = false;
-        var separator = false;
+        if (specialFloat(text)) |value| return .{ .float_word = value };
         for (text) |char| switch (char) {
-            '.', 'e', 'E' => fraction = true,
-            '_' => separator = true,
+            '.', 'e', 'E' => return if (float_text.isDecimal(text)) .float else .string,
             else => {},
         };
-        if (fraction) {
-            const value = (if (separator) float_text.parseDecimal(f64, text) else float_text.parsePlain(f64, text)) catch return .string;
-            return .{ .float = .{ .value = value, .text = text } };
-        }
     }
     const value = std.fmt.parseInt(i128, text, 0) catch |err| {
         // The overflow may come before the character that makes the text no number.

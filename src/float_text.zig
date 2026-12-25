@@ -69,6 +69,12 @@ pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!
     return if (std.mem.indexOfScalar(u8, text, '_') == null) parsePlain(T, text) else nearest(T, text);
 }
 
+/// Whether `parseDecimal` takes `text` as a number, a word aside: the check of a parser that converts no number.
+pub fn isDecimal(text: []const u8) bool {
+    _, const unsigned = splitSign(text);
+    return Decimal.of(unsigned) != null;
+}
+
 /// `parseDecimal` for a text whose grammar has no `_`, which std then reads right as an `f32` or an `f64`.
 pub fn parsePlain(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
     const F = Fixed(T);
