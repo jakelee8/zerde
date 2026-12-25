@@ -14,21 +14,17 @@ const sizing = @import("sizing.zig");
 const number_text = @import("number_text.zig");
 const float_text = @import("float_text.zig");
 const repeat = @import("repeat.zig");
+const untagged = @import("untagged.zig");
 const Number = typed.Number;
 const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
+const BytesEncoding = meta.BytesEncoding;
+
+/// JSON has no byte type, so the serde option `bytes` says how bytes are written and read.
+const format_form: untagged.Form = .{ .bytes_choice = true };
+pub const form = format_form;
 
 pub const FieldCase = meta.FieldCase;
-
-/// How a `[N]u8` field is carried in JSON, which has no byte type.
-pub const BytesEncoding = enum {
-    /// A JSON string holding the raw bytes. Exact only for valid UTF-8.
-    string,
-    /// Padded standard base64 (RFC 4648 §4), as JSON Schema's `contentEncoding: base64`.
-    base64,
-    /// Unpadded URL-safe base64 (RFC 4648 §5), as JOSE (RFC 7515) and URL path segments use.
-    base64url,
-};
 
 /// One JSON value kept as its text; see `typed.RawOf`.
 pub const Raw = typed.RawOf(.json);
@@ -37,8 +33,6 @@ pub const Raw = typed.RawOf(.json);
 pub const ReadConfig = struct {
     max_input_bytes: usize = 16 * 1024 * 1024,
     borrow_strings: bool = false,
-    /// Must match the writer's `bytes`; a base64 field that does not decode is `error.InvalidBytes`.
-    bytes: BytesEncoding = .string,
     /// Most containers open at once, at most 128 (`error.JsonNestingTooDeep`).
     max_depth: usize = 128,
     /// Most values in the whole input, object keys and values each counted (`error.TooManyItems`).
@@ -51,7 +45,6 @@ pub const ReadConfig = struct {
     trusted_text: bool = false,
 };
 pub const WriteConfig = struct {
-    bytes: BytesEncoding = .string,
     /// Do not check that text is UTF-8 on the way out (`error.InvalidUtf8`): for text known to be
     /// valid already, such as a string just read from a source that was checked.
     trusted_text: bool = false,
@@ -64,11 +57,6 @@ pub const WriteConfig = struct {
     /// and canonicalizes a `writeRaw` text.
     canonical: bool = false,
 };
-
-pub fn bytesEncoding(comptime Config: type, cfg: Config) BytesEncoding {
-    if (comptime meta.hasField(Config, "bytes")) return cfg.bytes;
-    return .string;
-}
 pub const ParseError = anyerror;
 
 const ContainerKind = enum {
@@ -144,12 +132,16 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         /// cursor may still read one), and the writer an encode hook writes through.
         allocator: if (buffered) Allocator else void = undefined,
         scratch: if (buffered) std.ArrayList([]u8) else void = if (buffered) .empty else {},
-        values: if (buffered) ValueWriter else void = undefined,
+        values: if (buffered) ValueWriter(null) else void = undefined,
         values_open: if (buffered) bool else void = if (buffered) false else {},
 
         const Self = @This();
         const canonical = mode != .plain;
         const buffered = mode == .canonical_buffered;
+
+        pub const form = format_form;
+        /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
+        pub const writes_literals_as_text = true;
 
         /// How the typed layer writes a `SortedMap`: as it is stored, not at all (it needs memory to sort), or sorted through an index.
         pub const sorted_maps: typed.SortedMaps = switch (mode) {
@@ -337,11 +329,11 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
 
         /// A streaming writer for a wire type's encode hook; see `Encoder`. In a `.canonical_buffered` write it writes through a
         /// canonical `ValueWriter`, so its keys may come in any order.
-        pub fn encoder(self: *Self) Encoder {
-            var result: Encoder = .{ .writer = self.writer, .encoding = bytesEncoding(Config, self.cfg), .trusted_text = readLimitFlag(self.cfg, "trusted_text", false), .canonical = canonical, .outer = self.stack_len };
+        pub fn encoder(self: *Self, comptime choice: ?BytesEncoding) Encoder(choice) {
+            var result: Encoder(choice) = .{ .writer = self.writer, .trusted_text = readLimitFlag(self.cfg, "trusted_text", false), .canonical = canonical, .outer = self.stack_len };
             if (comptime buffered) {
                 if (self.values_open) self.values.deinit();
-                self.values = ValueWriter.init(self.allocator, self.writer, true, result.encoding);
+                self.values = ValueWriter(null).init(self.allocator, self.writer, true);
                 self.values.trusted_text = result.trusted_text;
                 self.values.canonical = true;
                 self.values.outer = self.stack_len;
@@ -367,8 +359,10 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             try self.writer.writeAll(value);
         }
 
-        pub fn emitBytes(self: *Self, value: []const u8) !void {
-            try writeBytesText(self.writer, bytesEncoding(Config, self.cfg), value);
+        pub fn emitBytes(self: *Self, value: []const u8, comptime choice: ?BytesEncoding) !void {
+            // A list is a container, which counts for the nesting limit.
+            if (comptime choice.? == .list) if (self.stack_len == self.stack.len) return error.JsonNestingTooDeep;
+            try writeBytesText(self.writer, choice.?, value);
         }
 
         /// `emitString` in pieces, for a resumable write (see `typed.serializeResumable`).
@@ -377,8 +371,9 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         }
 
         /// `emitBytes` in pieces.
-        pub fn emitBytesPart(self: *Self, value: []const u8, state: *typed.TextState) !void {
-            try writeBytesPart(self.writer, bytesEncoding(Config, self.cfg), value, state, false);
+        pub fn emitBytesPart(self: *Self, value: []const u8, state: *typed.TextState, comptime choice: ?BytesEncoding) !void {
+            if (comptime choice.? == .list) if (self.stack_len == self.stack.len) return error.JsonNestingTooDeep;
+            try writeBytesPart(self.writer, choice.?, value, state, false);
         }
 
         /// `emitRaw` in pieces: the text is checked once, before the first byte.
@@ -516,6 +511,8 @@ pub fn JsonDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
+        pub const form = format_form;
+
         fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
             return init(allocator, input, cfg, false);
         }
@@ -591,10 +588,10 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return .{ .offset = start, .kind = kind };
         }
 
-        /// The head of a byte field (`typed.ByteItem`): a string in the configured `ReadConfig.bytes` encoding, a list of integers,
-        /// whatever the encoding, or a null. `max` is the field's `max_len`, to which the string is held as it is read: the text
-        /// that `max` bytes take in the encoding.
-        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+        /// The head of a byte field (`typed.ByteItem`): a list of integers or a null, and unless `bytes` is `.list` a string in
+        /// that encoding. `max` is the field's `max_len`, to which the string is held as it is read: the text that `max` bytes
+        /// take in the encoding.
+        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize, comptime choice: ?BytesEncoding) !typed.ByteItem {
             self.parser.skipWhitespace();
             const next = self.parser.peek() orelse 0;
             if (next == '[') return .{ .list = (try self.beginList()).items };
@@ -602,22 +599,28 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 try self.readNull();
                 return .none;
             }
-            try self.count();
-            if (comptime max == std.math.maxInt(usize)) return .{ .bytes = try self.parseEncodedBytes(allocator) };
-            const text_max = switch (bytesEncoding(Config, self.cfg)) {
+            const text_max = switch (choice.?) {
                 .string => max,
-                .base64, .base64url => (max / 3) *| 4 +| 8,
+                .base64, .base64url => if (max == std.math.maxInt(usize)) max else (max / 3) *| 4 +| 8,
+                .list => {
+                    // The kind of what is there, for its own error at the end of the input or at a byte that starts no value.
+                    _ = try self.peekKind();
+                    return error.UnexpectedType;
+                },
             };
-            return .{ .bytes = try self.readWithin(allocator, text_max, parseEncodedBytes) };
+            try self.count();
+            const parse = if (choice.? == .string) parseText else parseBase64;
+            if (comptime max == std.math.maxInt(usize)) return .{ .bytes = try parse(self, allocator) };
+            return .{ .bytes = try self.readWithin(allocator, text_max, parse) };
         }
 
-        /// The string at the cursor, decoded as the configured `ReadConfig.bytes` encoding says.
-        fn parseEncodedBytes(self: *Self, allocator: Allocator) !StringToken {
-            const codec = switch (bytesEncoding(Config, self.cfg)) {
-                .string => return self.parser.parseStringToken(allocator),
-                .base64 => &std.base64.standard.Decoder,
-                .base64url => &std.base64.url_safe_no_pad.Decoder,
-            };
+        fn parseText(self: *Self, allocator: Allocator) !StringToken {
+            return self.parser.parseStringToken(allocator);
+        }
+
+        /// The string at the cursor, decoded as base64 of either alphabet, with or without padding.
+        fn parseBase64(self: *Self, allocator: Allocator) !StringToken {
+            const codec = &base64_decoder;
             return self.parser.parseBytesToken(allocator, codec);
         }
 
@@ -1200,7 +1203,8 @@ pub fn PullReader(comptime Config: type) type {
 /// lengths given to `beginArray` and `beginMap` are met exactly (`error.LengthMismatch`; JSON does not
 /// state them, but the same hook writes CBOR), nesting is at most 128 with the containers around the hook's
 /// item included (`error.JsonNestingTooDeep`), text is UTF-8, `writeRaw` takes one valid JSON value, and
-/// `finish` says the one item is complete. Bytes follow the config's `bytes` encoding, and a NaN or infinity is refused.
+/// `finish` says the one item is complete. Bytes are written as the `bytes` choice that reaches the hook's type says (without one
+/// `writeBytes` does not compile), and a NaN or infinity is refused.
 ///
 /// Outside a canonical write a map's keys are written as given, repeated ones too, and a read refuses a repeated key.
 ///
@@ -1209,186 +1213,192 @@ pub fn PullReader(comptime Config: type) type {
 /// a repeated key is `error.DuplicateField`). The encoder keeps the key before the one being written; the keys of the open maps share `key_capacity` bytes
 /// (`error.KeyTooLong`). In a `serializeCanonical` write the encoder writes through a canonical `ValueWriter` instead, so keys may come
 /// in any order and are sorted when the map closes.
-pub const Encoder = struct {
-    writer: *std.Io.Writer,
-    encoding: BytesEncoding,
-    trusted_text: bool = false,
-    canonical: bool = false,
-    /// Set by a `.canonical_buffered` write: where the values go, instead of `writer`.
-    buffered: ?*ValueWriter = null,
-    frames: [128]struct { kind: ContainerKind, first: bool, expect_key: bool, remaining: u64, keys: usize = 0, prev_len: usize = 0 } = undefined,
-    depth: usize = 0,
-    /// The containers the write has open around the hook's item, which count against the nesting bound.
-    outer: usize = 0,
-    root_done: bool = false,
-    /// The keys last written by the canonical maps that are open, one after another: a map keeps the key before the one being written
-    /// at `Frame.keys`, and the next map's start is after it.
-    key_buf: [key_capacity]u8 = undefined,
-    key_top: usize = 0,
+pub fn Encoder(comptime choice: ?BytesEncoding) type {
+    return struct {
+        const Self = @This();
+        writer: *std.Io.Writer,
+        trusted_text: bool = false,
+        canonical: bool = false,
+        /// Set by a `.canonical_buffered` write: where the values go, instead of `writer`.
+        buffered: ?*ValueWriter(null) = null,
+        frames: [128]struct { kind: ContainerKind, first: bool, expect_key: bool, remaining: u64, keys: usize = 0, prev_len: usize = 0 } = undefined,
+        depth: usize = 0,
+        /// The containers the write has open around the hook's item, which count against the nesting bound.
+        outer: usize = 0,
+        root_done: bool = false,
+        /// The keys last written by the canonical maps that are open, one after another: a map keeps the key before the one being written
+        /// at `Frame.keys`, and the next map's start is after it.
+        key_buf: [key_capacity]u8 = undefined,
+        key_top: usize = 0,
 
-    /// The most a map key can take in a canonical write, with the key before it.
-    pub const key_capacity = 1024;
+        /// The most a map key can take in a canonical write, with the key before it.
+        pub const key_capacity = 1024;
 
-    pub fn writeNull(self: *Encoder) !void {
-        try self.beforeValue();
-        if (self.buffered) |values| try values.writeNull() else try self.writer.writeAll("null");
-        self.afterValue();
-    }
-
-    pub fn writeBool(self: *Encoder, value: bool) !void {
-        try self.beforeValue();
-        if (self.buffered) |values| try values.writeBool(value) else try self.writer.writeAll(if (value) "true" else "false");
-        self.afterValue();
-    }
-
-    pub fn writeInt(self: *Encoder, value: i128) !void {
-        try self.beforeValue();
-        if (self.buffered) |values| {
-            try values.writeInt(value);
-        } else if (self.canonical) {
-            try writeCanonicalInteger(self.writer, value);
-        } else {
-            try self.writer.print("{}", .{value});
+        pub fn writeNull(self: *Self) !void {
+            try self.beforeValue();
+            if (self.buffered) |values| try values.writeNull() else try self.writer.writeAll("null");
+            self.afterValue();
         }
-        self.afterValue();
-    }
 
-    pub fn writeFloat(self: *Encoder, value: f64) !void {
-        if (!std.math.isFinite(value)) return error.NonFiniteFloat;
-        try self.beforeValue();
-        var buffer: [float_text_max]u8 = undefined;
-        if (self.buffered) |values| {
-            try values.writeFloat(value);
-        } else if (self.canonical) {
-            try self.writer.writeAll(canonicalNumberText(&buffer, value));
-        } else {
-            try self.writer.writeAll(floatText(&buffer, value));
+        pub fn writeBool(self: *Self, value: bool) !void {
+            try self.beforeValue();
+            if (self.buffered) |values| try values.writeBool(value) else try self.writer.writeAll(if (value) "true" else "false");
+            self.afterValue();
         }
-        self.afterValue();
-    }
 
-    /// In a map's key position, this is the key.
-    pub fn writeText(self: *Encoder, value: []const u8) !void {
-        if (self.depth != 0) {
-            const frame = &self.frames[self.depth - 1];
-            if (frame.kind == .object and frame.expect_key) {
-                if (frame.remaining == 0) return error.LengthMismatch;
-                if (self.buffered) |values| {
-                    try values.writeText(value);
-                } else {
-                    if (self.canonical) try self.acceptKey(frame, value);
-                    if (!frame.first) try self.writer.writeByte(',');
-                    try writeStringText(self.writer, value, self.trusted_text);
-                    try self.writer.writeByte(':');
+        pub fn writeInt(self: *Self, value: i128) !void {
+            try self.beforeValue();
+            if (self.buffered) |values| {
+                try values.writeInt(value);
+            } else if (self.canonical) {
+                try writeCanonicalInteger(self.writer, value);
+            } else {
+                try self.writer.print("{}", .{value});
+            }
+            self.afterValue();
+        }
+
+        pub fn writeFloat(self: *Self, value: f64) !void {
+            if (!std.math.isFinite(value)) return error.NonFiniteFloat;
+            try self.beforeValue();
+            var buffer: [float_text_max]u8 = undefined;
+            if (self.buffered) |values| {
+                try values.writeFloat(value);
+            } else if (self.canonical) {
+                try self.writer.writeAll(canonicalNumberText(&buffer, value));
+            } else {
+                try self.writer.writeAll(floatText(&buffer, value));
+            }
+            self.afterValue();
+        }
+
+        /// In a map's key position, this is the key.
+        pub fn writeText(self: *Self, value: []const u8) !void {
+            if (self.depth != 0) {
+                const frame = &self.frames[self.depth - 1];
+                if (frame.kind == .object and frame.expect_key) {
+                    if (frame.remaining == 0) return error.LengthMismatch;
+                    if (self.buffered) |values| {
+                        try values.writeText(value);
+                    } else {
+                        if (self.canonical) try self.acceptKey(frame, value);
+                        if (!frame.first) try self.writer.writeByte(',');
+                        try writeStringText(self.writer, value, self.trusted_text);
+                        try self.writer.writeByte(':');
+                    }
+                    frame.first = false;
+                    frame.expect_key = false;
+                    frame.remaining -= 1;
+                    return;
                 }
-                frame.first = false;
-                frame.expect_key = false;
-                frame.remaining -= 1;
+            }
+            try self.beforeValue();
+            if (self.buffered) |values| try values.writeText(value) else try writeStringText(self.writer, value, self.trusted_text);
+            self.afterValue();
+        }
+
+        pub fn writeBytes(self: *Self, value: []const u8) !void {
+            const encoding = choice orelse @compileError("this encode hook writes bytes, and no `bytes` choice reaches its type: " ++
+                "state the serde option `bytes` (.string, .base64, .base64url or .list) on the type or in the call");
+            // A list is a container, which counts for the nesting limit.
+            if (comptime encoding == .list) if (self.outer + self.depth >= self.frames.len) return error.JsonNestingTooDeep;
+            try self.beforeValue();
+            if (self.buffered) |values| try values.writeBytesAs(encoding, value) else try writeBytesText(self.writer, encoding, value);
+            self.afterValue();
+        }
+
+        /// One JSON value that is already text, checked first: canonical text in a canonical write.
+        pub fn writeRaw(self: *Self, text: []const u8) !void {
+            if (self.buffered == null) {
+                const depth = self.outer + self.depth;
+                if (self.canonical) try verifyCanonicalAt(text, depth) else try verifyText(text, depth);
+            }
+            try self.beforeValue();
+            if (self.buffered) |values| try values.writeRaw(text) else try self.writer.writeAll(text);
+            self.afterValue();
+        }
+
+        pub fn beginArray(self: *Self, len: usize) !void {
+            try self.beforeValue();
+            try self.push(.array, len);
+            if (self.buffered) |values| try values.beginArray() else try self.writer.writeByte('[');
+        }
+
+        pub fn endArray(self: *Self) !void {
+            if (self.depth == 0 or self.frames[self.depth - 1].kind != .array) return error.UnbalancedContainers;
+            if (self.frames[self.depth - 1].remaining != 0) return error.LengthMismatch;
+            if (self.buffered) |values| try values.endArray() else try self.writer.writeByte(']');
+            self.depth -= 1;
+            self.afterValue();
+        }
+
+        pub fn beginMap(self: *Self, len: usize) !void {
+            try self.beforeValue();
+            try self.push(.object, std.math.mul(u64, len, 2) catch return error.LengthMismatch);
+            if (self.buffered) |values| try values.beginMap() else try self.writer.writeByte('{');
+        }
+
+        pub fn endMap(self: *Self) !void {
+            if (self.depth == 0 or self.frames[self.depth - 1].kind != .object or !self.frames[self.depth - 1].expect_key) return error.UnbalancedContainers;
+            if (self.frames[self.depth - 1].remaining != 0) return error.LengthMismatch;
+            if (self.buffered) |values| try values.endMap() else try self.writer.writeByte('}');
+            self.key_top = self.frames[self.depth - 1].keys;
+            self.depth -= 1;
+            self.afterValue();
+        }
+
+        /// After the item: it is complete, and nothing is open.
+        pub fn finish(self: *Self) !void {
+            if (self.depth != 0 or !self.root_done) return error.LengthMismatch;
+        }
+
+        /// The key must sort after the one before it, which it then replaces in the key buffer.
+        fn acceptKey(self: *Self, frame: anytype, key: []const u8) !void {
+            const start = frame.keys + frame.prev_len;
+            if (key.len > key_capacity - start) return error.KeyTooLong;
+            if (!frame.first) switch (meta.utf16Order(self.key_buf[frame.keys..][0..frame.prev_len], key)) {
+                .lt => {},
+                .eq => return error.DuplicateField,
+                .gt => return error.NonCanonicalJson,
+            };
+            std.mem.copyForwards(u8, self.key_buf[frame.keys..][0..key.len], key);
+            frame.prev_len = key.len;
+            self.key_top = frame.keys + key.len;
+        }
+
+        fn beforeValue(self: *Self) !void {
+            if (self.depth == 0) {
+                if (self.root_done) return error.LengthMismatch;
                 return;
             }
+            const frame = &self.frames[self.depth - 1];
+            if (frame.remaining == 0) return error.LengthMismatch;
+            switch (frame.kind) {
+                .array => {
+                    if (!frame.first and self.buffered == null) try self.writer.writeByte(',');
+                    frame.first = false;
+                },
+                .object => if (frame.expect_key) return error.UnexpectedType,
+            }
         }
-        try self.beforeValue();
-        if (self.buffered) |values| try values.writeText(value) else try writeStringText(self.writer, value, self.trusted_text);
-        self.afterValue();
-    }
 
-    pub fn writeBytes(self: *Encoder, value: []const u8) !void {
-        try self.beforeValue();
-        if (self.buffered) |values| try values.writeBytes(value) else try writeBytesText(self.writer, self.encoding, value);
-        self.afterValue();
-    }
-
-    /// One JSON value that is already text, checked first: canonical text in a canonical write.
-    pub fn writeRaw(self: *Encoder, text: []const u8) !void {
-        if (self.buffered == null) {
-            const depth = self.outer + self.depth;
-            if (self.canonical) try verifyCanonicalAt(text, depth) else try verifyText(text, depth);
+        fn afterValue(self: *Self) void {
+            if (self.depth == 0) {
+                self.root_done = true;
+                return;
+            }
+            const frame = &self.frames[self.depth - 1];
+            frame.remaining -= 1;
+            if (frame.kind == .object) frame.expect_key = true;
         }
-        try self.beforeValue();
-        if (self.buffered) |values| try values.writeRaw(text) else try self.writer.writeAll(text);
-        self.afterValue();
-    }
 
-    pub fn beginArray(self: *Encoder, len: usize) !void {
-        try self.beforeValue();
-        try self.push(.array, len);
-        if (self.buffered) |values| try values.beginArray() else try self.writer.writeByte('[');
-    }
-
-    pub fn endArray(self: *Encoder) !void {
-        if (self.depth == 0 or self.frames[self.depth - 1].kind != .array) return error.UnbalancedContainers;
-        if (self.frames[self.depth - 1].remaining != 0) return error.LengthMismatch;
-        if (self.buffered) |values| try values.endArray() else try self.writer.writeByte(']');
-        self.depth -= 1;
-        self.afterValue();
-    }
-
-    pub fn beginMap(self: *Encoder, len: usize) !void {
-        try self.beforeValue();
-        try self.push(.object, std.math.mul(u64, len, 2) catch return error.LengthMismatch);
-        if (self.buffered) |values| try values.beginMap() else try self.writer.writeByte('{');
-    }
-
-    pub fn endMap(self: *Encoder) !void {
-        if (self.depth == 0 or self.frames[self.depth - 1].kind != .object or !self.frames[self.depth - 1].expect_key) return error.UnbalancedContainers;
-        if (self.frames[self.depth - 1].remaining != 0) return error.LengthMismatch;
-        if (self.buffered) |values| try values.endMap() else try self.writer.writeByte('}');
-        self.key_top = self.frames[self.depth - 1].keys;
-        self.depth -= 1;
-        self.afterValue();
-    }
-
-    /// After the item: it is complete, and nothing is open.
-    pub fn finish(self: *Encoder) !void {
-        if (self.depth != 0 or !self.root_done) return error.LengthMismatch;
-    }
-
-    /// The key must sort after the one before it, which it then replaces in the key buffer.
-    fn acceptKey(self: *Encoder, frame: anytype, key: []const u8) !void {
-        const start = frame.keys + frame.prev_len;
-        if (key.len > key_capacity - start) return error.KeyTooLong;
-        if (!frame.first) switch (meta.utf16Order(self.key_buf[frame.keys..][0..frame.prev_len], key)) {
-            .lt => {},
-            .eq => return error.DuplicateField,
-            .gt => return error.NonCanonicalJson,
-        };
-        std.mem.copyForwards(u8, self.key_buf[frame.keys..][0..key.len], key);
-        frame.prev_len = key.len;
-        self.key_top = frame.keys + key.len;
-    }
-
-    fn beforeValue(self: *Encoder) !void {
-        if (self.depth == 0) {
-            if (self.root_done) return error.LengthMismatch;
-            return;
+        fn push(self: *Self, kind: ContainerKind, len: u64) !void {
+            if (self.outer + self.depth >= self.frames.len) return error.JsonNestingTooDeep;
+            self.frames[self.depth] = .{ .kind = kind, .first = true, .expect_key = true, .remaining = len, .keys = self.key_top };
+            self.depth += 1;
         }
-        const frame = &self.frames[self.depth - 1];
-        if (frame.remaining == 0) return error.LengthMismatch;
-        switch (frame.kind) {
-            .array => {
-                if (!frame.first and self.buffered == null) try self.writer.writeByte(',');
-                frame.first = false;
-            },
-            .object => if (frame.expect_key) return error.UnexpectedType,
-        }
-    }
-
-    fn afterValue(self: *Encoder) void {
-        if (self.depth == 0) {
-            self.root_done = true;
-            return;
-        }
-        const frame = &self.frames[self.depth - 1];
-        frame.remaining -= 1;
-        if (frame.kind == .object) frame.expect_key = true;
-    }
-
-    fn push(self: *Encoder, kind: ContainerKind, len: u64) !void {
-        if (self.outer + self.depth >= self.frames.len) return error.JsonNestingTooDeep;
-        self.frames[self.depth] = .{ .kind = kind, .first = true, .expect_key = true, .remaining = len, .keys = self.key_top };
-        self.depth += 1;
-    }
-};
+    };
+}
 
 /// A writer for a value whose shape is only known while writing; see `cbor.ValueWriter`. A map's
 /// keys are text, and the map is buffered until it closes so its members can be sorted: with
@@ -1397,332 +1407,344 @@ pub const Encoder = struct {
 /// come. Bytes are written in the config's `bytes` encoding, and a NaN or infinity is refused.
 /// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `sort_keys` says, a
 /// number must be carried exactly by its canonical text (`error.InexactNumber`), and `writeRaw` canonicalizes its text (`canonicalize`).
+/// Bytes are written as `cfg.bytes` says, which a writer that writes none leaves out: `writeBytes`, and `writeEvent` with it, do
+/// not compile without it.
 /// `cfg` may set `sort_keys`, `canonical`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
 /// may hold (default unbounded). A map is held whole to be sorted, with the arrays inside it, so this bounds the one place the
 /// writer buffers: a write that would pass it is `error.ContainerTooLarge`, before anything is allocated for it. Output
 /// outside every map goes straight to `writer` and is not counted.
-pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter {
-    comptime meta.checkOptions(WriteConfig, cfg, &.{"max_container_bytes"});
-    var result = ValueWriter.init(allocator, writer, readLimitFlag(cfg, "sort_keys", true), bytesEncoding(@TypeOf(cfg), cfg));
+pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter(meta.callBytes(cfg)) {
+    comptime meta.checkOptions(WriteConfig, cfg, &.{ "bytes", "max_container_bytes" });
+    var result = ValueWriter(meta.callBytes(cfg)).init(allocator, writer, readLimitFlag(cfg, "sort_keys", true));
     result.trusted_text = readLimitFlag(cfg, "trusted_text", false);
     result.canonical = readLimitFlag(cfg, "canonical", false);
     if (comptime meta.hasField(@TypeOf(cfg), "max_container_bytes")) result.max_container_bytes = @field(cfg, "max_container_bytes");
     return result;
 }
 
-pub const ValueWriter = struct {
-    allocator: Allocator,
-    out: *std.Io.Writer,
-    sort_keys: bool,
-    encoding: BytesEncoding,
-    trusted_text: bool = false,
-    /// RFC 8785 text; see `valueWriter`.
-    canonical: bool = false,
-    max_container_bytes: usize = std.math.maxInt(usize),
-    frames: [128]Frame = undefined,
-    depth: usize = 0,
-    /// The containers a typed write has open around the value, for the writer of its encode hook: a `Raw` nests inside them.
-    outer: usize = 0,
+pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
+    return struct {
+        const Self = @This();
+        allocator: Allocator,
+        out: *std.Io.Writer,
+        sort_keys: bool,
+        trusted_text: bool = false,
+        /// RFC 8785 text; see `valueWriter`.
+        canonical: bool = false,
+        max_container_bytes: usize = std.math.maxInt(usize),
+        frames: [128]Frame = undefined,
+        depth: usize = 0,
+        /// The containers a typed write has open around the value, for the writer of its encode hook: a `Raw` nests inside them.
+        outer: usize = 0,
 
-    const Frame = struct {
-        kind: ContainerKind,
-        /// Only a map owns a buffer; an array writes to the map around it, or to the output.
-        buf: std.Io.Writer.Allocating,
-        first: bool = true,
-        entries: std.ArrayList(Entry) = .empty,
-        /// The key text of every entry, back to back.
-        keys: std.ArrayList(u8) = .empty,
-        expect_key: bool = true,
-        entry_start: usize = 0,
-        key_start: usize = 0,
-        key_len: usize = 0,
-    };
+        const Frame = struct {
+            kind: ContainerKind,
+            /// Only a map owns a buffer; an array writes to the map around it, or to the output.
+            buf: std.Io.Writer.Allocating,
+            first: bool = true,
+            entries: std.ArrayList(Entry) = .empty,
+            /// The key text of every entry, back to back.
+            keys: std.ArrayList(u8) = .empty,
+            expect_key: bool = true,
+            entry_start: usize = 0,
+            key_start: usize = 0,
+            key_len: usize = 0,
+        };
 
-    /// A map entry: its key text in `keys`, and its `"key":value` text in the buffer.
-    const Entry = struct { key_start: usize, key_len: usize, start: usize, end: usize };
+        /// A map entry: its key text in `keys`, and its `"key":value` text in the buffer.
+        const Entry = struct { key_start: usize, key_len: usize, start: usize, end: usize };
 
-    fn init(allocator: Allocator, writer: *std.Io.Writer, sort_keys: bool, encoding: BytesEncoding) ValueWriter {
-        return .{ .allocator = allocator, .out = writer, .sort_keys = sort_keys, .encoding = encoding };
-    }
-
-    /// Releases the buffers of containers still open.
-    pub fn deinit(self: *ValueWriter) void {
-        for (self.frames[0..self.depth]) |*frame| self.release(frame);
-        self.depth = 0;
-    }
-
-    /// After the last value: every container is closed.
-    pub fn finish(self: *ValueWriter) !void {
-        if (self.depth != 0) return error.UnbalancedContainers;
-    }
-
-    /// Refuses `add` bytes more in the buffer of the map that holds the output at `level` open containers when they would pass
-    /// `max_container_bytes`.
-    fn roomAt(self: *ValueWriter, level: usize, add: usize) !void {
-        var at = level;
-        while (at > 0) : (at -= 1) {
-            if (self.frames[at - 1].kind != .object) continue;
-            const used = self.frames[at - 1].buf.written().len;
-            if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;
-            return;
+        fn init(allocator: Allocator, writer: *std.Io.Writer, sort_keys: bool) Self {
+            return .{ .allocator = allocator, .out = writer, .sort_keys = sort_keys };
         }
-    }
 
-    fn room(self: *ValueWriter, add: usize) !void {
-        try self.roomAt(self.depth, add);
-    }
-
-    /// `room` for a string that takes `extra` bytes more than its escaped text. The text is measured only when there is a limit
-    /// to compare it with: an unbounded writer would scan every string a second time for nothing.
-    fn roomText(self: *ValueWriter, value: []const u8, extra: usize) !void {
-        if (self.max_container_bytes == std.math.maxInt(usize)) return;
-        try self.room(escapedLen(value) + extra);
-    }
-
-    pub fn writeNull(self: *ValueWriter) !void {
-        try self.beforeValue();
-        try self.room(5);
-        try self.put("null");
-        try self.afterValue();
-    }
-
-    pub fn writeBool(self: *ValueWriter, value: bool) !void {
-        try self.beforeValue();
-        try self.room(6);
-        try self.put(if (value) "true" else "false");
-        try self.afterValue();
-    }
-
-    pub fn writeInt(self: *ValueWriter, value: i128) !void {
-        var buffer: [float_text_max]u8 = undefined;
-        const text = if (self.canonical) try canonicalIntegerText(&buffer, value) else null;
-        try self.beforeValue();
-        if (text) |canonical_text| {
-            try self.room(canonical_text.len + 1);
-            try self.put(canonical_text);
-        } else {
-            try self.room(std.fmt.count("{}", .{value}) + 1);
-            const out = self.sink();
-            out.print("{}", .{value}) catch |err| return self.failed(out, err);
+        /// Releases the buffers of containers still open.
+        pub fn deinit(self: *Self) void {
+            for (self.frames[0..self.depth]) |*frame| self.release(frame);
+            self.depth = 0;
         }
-        try self.afterValue();
-    }
 
-    pub fn writeFloat(self: *ValueWriter, value: f64) !void {
-        if (!std.math.isFinite(value)) return error.NonFiniteFloat;
-        try self.beforeValue();
-        var buffer: [float_text_max]u8 = undefined;
-        const text = if (self.canonical) canonicalNumberText(&buffer, value) else floatText(&buffer, value);
-        try self.room(text.len + 1);
-        try self.put(text);
-        try self.afterValue();
-    }
+        /// After the last value: every container is closed.
+        pub fn finish(self: *Self) !void {
+            if (self.depth != 0) return error.UnbalancedContainers;
+        }
 
-    /// In a map's key position, this is the key.
-    pub fn writeText(self: *ValueWriter, value: []const u8) !void {
-        if (self.depth != 0) {
-            const frame = &self.frames[self.depth - 1];
-            if (frame.kind == .object and frame.expect_key) {
-                const out = &frame.buf.writer;
-                // The key and its colon, and the comma that will join the entry to the one before it.
-                try self.roomText(value, 3 + 1);
-                frame.entry_start = frame.buf.written().len;
-                writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
-                out.writeByte(':') catch |err| return self.failed(out, err);
-                frame.key_start = frame.keys.items.len;
-                frame.key_len = value.len;
-                try frame.keys.appendSlice(self.allocator, value);
-                frame.expect_key = false;
+        /// Refuses `add` bytes more in the buffer of the map that holds the output at `level` open containers when they would pass
+        /// `max_container_bytes`.
+        fn roomAt(self: *Self, level: usize, add: usize) !void {
+            var at = level;
+            while (at > 0) : (at -= 1) {
+                if (self.frames[at - 1].kind != .object) continue;
+                const used = self.frames[at - 1].buf.written().len;
+                if (add > self.max_container_bytes -| used) return error.ContainerTooLarge;
                 return;
             }
         }
-        try self.beforeValue();
-        try self.roomText(value, 1);
-        const out = self.sink();
-        writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
-        try self.afterValue();
-    }
 
-    pub fn writeBytes(self: *ValueWriter, value: []const u8) !void {
-        try self.beforeValue();
-        switch (self.encoding) {
-            .string => try self.roomText(value, 1),
-            inline .base64, .base64url => |encoding| try self.room(base64Encoder(encoding).calcSize(value.len) + 3),
+        fn room(self: *Self, add: usize) !void {
+            try self.roomAt(self.depth, add);
         }
-        const out = self.sink();
-        writeBytesText(out, self.encoding, value) catch |err| return self.failed(out, err);
-        try self.afterValue();
-    }
 
-    /// Writes JSON text that is already valid: a `Raw` that was read, say. It is checked first. A canonical writer puts it in
-    /// canonical form first (`canonicalize`), so a `Raw` read from any JSON comes out as RFC 8785 text.
-    pub fn writeRaw(self: *ValueWriter, text: []const u8) !void {
-        if (self.canonical) {
-            const canonical_text = try canonicalizeItem(self.allocator, text, self.outer + self.depth);
-            defer self.allocator.free(canonical_text);
+        /// `room` for a string that takes `extra` bytes more than its escaped text. The text is measured only when there is a limit
+        /// to compare it with: an unbounded writer would scan every string a second time for nothing.
+        fn roomText(self: *Self, value: []const u8, extra: usize) !void {
+            if (self.max_container_bytes == std.math.maxInt(usize)) return;
+            try self.room(escapedLen(value) + extra);
+        }
+
+        pub fn writeNull(self: *Self) !void {
             try self.beforeValue();
-            try self.room(canonical_text.len + 1);
-            try self.put(canonical_text);
-            return self.afterValue();
+            try self.room(5);
+            try self.put("null");
+            try self.afterValue();
         }
-        try verifyText(text, self.outer + self.depth);
-        try self.beforeValue();
-        try self.room(text.len + 1);
-        try self.put(text);
-        try self.afterValue();
-    }
 
-    /// Writes a number text that the caller has checked is canonical (`canonicalizeNumber`), with no second parse.
-    pub fn writeCanonicalNumber(self: *ValueWriter, text: []const u8) !void {
-        try self.beforeValue();
-        try self.room(text.len + 1);
-        try self.put(text);
-        try self.afterValue();
-    }
+        pub fn writeBool(self: *Self, value: bool) !void {
+            try self.beforeValue();
+            try self.room(6);
+            try self.put(if (value) "true" else "false");
+            try self.afterValue();
+        }
 
-    pub fn beginArray(self: *ValueWriter) !void {
-        try self.beforeValue();
-        try self.room(2);
-        try self.push(.array);
-        try self.put("[");
-    }
-
-    pub fn endArray(self: *ValueWriter) !void {
-        if (self.depth == 0 or self.frames[self.depth - 1].kind != .array) return error.UnbalancedContainers;
-        try self.room(1);
-        try self.put("]");
-        self.depth -= 1;
-        try self.afterValue();
-    }
-
-    pub fn beginMap(self: *ValueWriter) !void {
-        try self.beforeValue();
-        try self.push(.object);
-    }
-
-    pub fn endMap(self: *ValueWriter) !void {
-        if (self.depth == 0 or self.frames[self.depth - 1].kind != .object) return error.UnbalancedContainers;
-        const frame = &self.frames[self.depth - 1];
-        if (!frame.expect_key) return error.UnbalancedContainers;
-        const body = frame.buf.written();
-        const keys = frame.keys.items;
-        const entries = frame.entries.items;
-        const Order = struct {
-            keys: []const u8,
-            canonical: bool,
-            fn less(ctx: @This(), a: Entry, b: Entry) bool {
-                const x = ctx.keys[a.key_start..][0..a.key_len];
-                const y = ctx.keys[b.key_start..][0..b.key_len];
-                if (ctx.canonical) return meta.utf16Order(x, y) == .lt;
-                if (x.len != y.len) return x.len < y.len;
-                return std.mem.lessThan(u8, x, y);
+        pub fn writeInt(self: *Self, value: i128) !void {
+            var buffer: [float_text_max]u8 = undefined;
+            const text = if (self.canonical) try canonicalIntegerText(&buffer, value) else null;
+            try self.beforeValue();
+            if (text) |canonical_text| {
+                try self.room(canonical_text.len + 1);
+                try self.put(canonical_text);
+            } else {
+                try self.room(std.fmt.count("{}", .{value}) + 1);
+                const out = self.sink();
+                out.print("{}", .{value}) catch |err| return self.failed(out, err);
             }
-            fn written(_: void, a: Entry, b: Entry) bool {
-                return a.start < b.start;
+            try self.afterValue();
+        }
+
+        pub fn writeFloat(self: *Self, value: f64) !void {
+            if (!std.math.isFinite(value)) return error.NonFiniteFloat;
+            try self.beforeValue();
+            var buffer: [float_text_max]u8 = undefined;
+            const text = if (self.canonical) canonicalNumberText(&buffer, value) else floatText(&buffer, value);
+            try self.room(text.len + 1);
+            try self.put(text);
+            try self.afterValue();
+        }
+
+        /// In a map's key position, this is the key.
+        pub fn writeText(self: *Self, value: []const u8) !void {
+            if (self.depth != 0) {
+                const frame = &self.frames[self.depth - 1];
+                if (frame.kind == .object and frame.expect_key) {
+                    const out = &frame.buf.writer;
+                    // The key and its colon, and the comma that will join the entry to the one before it.
+                    try self.roomText(value, 3 + 1);
+                    frame.entry_start = frame.buf.written().len;
+                    writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
+                    out.writeByte(':') catch |err| return self.failed(out, err);
+                    frame.key_start = frame.keys.items.len;
+                    frame.key_len = value.len;
+                    try frame.keys.appendSlice(self.allocator, value);
+                    frame.expect_key = false;
+                    return;
+                }
             }
-        };
-        std.sort.pdq(Entry, entries, Order{ .keys = keys, .canonical = self.canonical }, Order.less);
-        for (entries[@min(1, entries.len)..], 0..) |entry, previous| {
-            const before = entries[previous];
-            if (std.mem.eql(u8, keys[before.key_start..][0..before.key_len], keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;
+            try self.beforeValue();
+            try self.roomText(value, 1);
+            const out = self.sink();
+            writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);
+            try self.afterValue();
         }
-        // An unsorted writer sorts only to find a repeated key, and writes the entries in the order they came.
-        if (!self.sort_keys and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);
-        // The map's text goes to the map around it: its entries, the commas between them and the braces.
-        try self.roomAt(self.depth - 1, body.len + entries.len + 2);
-        const out = self.sinkAt(self.depth - 1);
-        writeMap(out, body, entries) catch |err| return self.failed(out, err);
-        self.release(frame);
-        self.depth -= 1;
-        try self.afterValue();
-    }
 
-    /// The error of a write to `out` that failed with `err`. A buffer of the writer only allocates, so it fails to write only
-    /// when it cannot allocate.
-    fn failed(self: *const ValueWriter, out: *std.Io.Writer, err: anytype) (@TypeOf(err) || error{OutOfMemory}) {
-        return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;
-    }
-
-    fn writeMap(out: *std.Io.Writer, body: []const u8, entries: []const Entry) !void {
-        try out.writeByte('{');
-        for (entries, 0..) |entry, index| {
-            if (index != 0) try out.writeByte(',');
-            try out.writeAll(body[entry.start..entry.end]);
+        pub fn writeBytes(self: *Self, value: []const u8) !void {
+            try self.writeBytesAs(choice orelse @compileError("this writer writes bytes, so it states how: set `bytes` (.string, " ++
+                ".base64, .base64url or .list) in its config"), value);
         }
-        try out.writeByte('}');
-    }
 
-    /// Writes one event of a pull read, so a reader can be copied into a writer.
-    pub fn writeEvent(self: *ValueWriter, event: typed.Event) !void {
-        switch (event) {
-            .null => try self.writeNull(),
-            .bool => |value| try self.writeBool(value),
-            .integer => |value| try self.writeInt(value),
-            .float => |value| try self.writeFloat(value),
-            .text => |value| try self.writeText(value),
-            .bytes => |value| try self.writeBytes(value),
-            .array_begin => try self.beginArray(),
-            .array_end => try self.endArray(),
-            .map_begin => try self.beginMap(),
-            .map_end => try self.endMap(),
+        fn writeBytesAs(self: *Self, comptime encoding: BytesEncoding, value: []const u8) !void {
+            // A list is a container, which counts for the nesting limit.
+            if (comptime encoding == .list) if (self.outer + self.depth >= self.frames.len) return error.JsonNestingTooDeep;
+            try self.beforeValue();
+            switch (encoding) {
+                .string => try self.roomText(value, 1),
+                .base64, .base64url => try self.room(base64Encoder(encoding).calcSize(value.len) + 3),
+                .list => if (self.max_container_bytes != std.math.maxInt(usize)) try self.room(byteArrayLen(value) + 1),
+            }
+            const out = self.sink();
+            writeBytesText(out, encoding, value) catch |err| return self.failed(out, err);
+            try self.afterValue();
         }
-    }
 
-    /// Where the text of the innermost open container goes: its own buffer if it is a map, else
-    /// the buffer of the nearest map around it, else the output.
-    fn sink(self: *ValueWriter) *std.Io.Writer {
-        return self.sinkAt(self.depth);
-    }
-
-    fn sinkAt(self: *ValueWriter, depth: usize) *std.Io.Writer {
-        var level = depth;
-        while (level > 0) : (level -= 1) {
-            if (self.frames[level - 1].kind == .object) return &self.frames[level - 1].buf.writer;
+        /// Writes JSON text that is already valid: a `Raw` that was read, say. It is checked first. A canonical writer puts it in
+        /// canonical form first (`canonicalize`), so a `Raw` read from any JSON comes out as RFC 8785 text.
+        pub fn writeRaw(self: *Self, text: []const u8) !void {
+            if (self.canonical) {
+                const canonical_text = try canonicalizeItem(self.allocator, text, self.outer + self.depth);
+                defer self.allocator.free(canonical_text);
+                try self.beforeValue();
+                try self.room(canonical_text.len + 1);
+                try self.put(canonical_text);
+                return self.afterValue();
+            }
+            try verifyText(text, self.outer + self.depth);
+            try self.beforeValue();
+            try self.room(text.len + 1);
+            try self.put(text);
+            try self.afterValue();
         }
-        return self.out;
-    }
 
-    /// Writes `bytes` where the innermost open container's text goes.
-    fn put(self: *ValueWriter, bytes: []const u8) !void {
-        const out = self.sink();
-        out.writeAll(bytes) catch |err| return self.failed(out, err);
-    }
-
-    /// Separates an array element from the one before it, and refuses a value where a key is due.
-    fn beforeValue(self: *ValueWriter) !void {
-        if (self.depth == 0) return;
-        const frame = &self.frames[self.depth - 1];
-        switch (frame.kind) {
-            .array => {
-                if (!frame.first) try self.put(",");
-                frame.first = false;
-            },
-            .object => if (frame.expect_key) return error.UnexpectedType,
+        /// Writes a number text that the caller has checked is canonical (`canonicalizeNumber`), with no second parse.
+        pub fn writeCanonicalNumber(self: *Self, text: []const u8) !void {
+            try self.beforeValue();
+            try self.room(text.len + 1);
+            try self.put(text);
+            try self.afterValue();
         }
-    }
 
-    /// Closes the entry of a map whose value was just written.
-    fn afterValue(self: *ValueWriter) !void {
-        if (self.depth == 0) return;
-        const frame = &self.frames[self.depth - 1];
-        if (frame.kind != .object) return;
-        try frame.entries.append(self.allocator, .{ .key_start = frame.key_start, .key_len = frame.key_len, .start = frame.entry_start, .end = frame.buf.written().len });
-        frame.expect_key = true;
-    }
+        pub fn beginArray(self: *Self) !void {
+            try self.beforeValue();
+            try self.room(2);
+            try self.push(.array);
+            try self.put("[");
+        }
 
-    fn push(self: *ValueWriter, kind: ContainerKind) !void {
-        if (self.depth >= self.frames.len) return error.JsonNestingTooDeep;
-        self.frames[self.depth] = .{ .kind = kind, .buf = if (kind == .object) .init(self.allocator) else undefined };
-        self.depth += 1;
-    }
+        pub fn endArray(self: *Self) !void {
+            if (self.depth == 0 or self.frames[self.depth - 1].kind != .array) return error.UnbalancedContainers;
+            try self.room(1);
+            try self.put("]");
+            self.depth -= 1;
+            try self.afterValue();
+        }
 
-    fn release(self: *ValueWriter, frame: *Frame) void {
-        if (frame.kind != .object) return;
-        frame.buf.deinit();
-        frame.entries.deinit(self.allocator);
-        frame.keys.deinit(self.allocator);
-    }
-};
+        pub fn beginMap(self: *Self) !void {
+            try self.beforeValue();
+            try self.push(.object);
+        }
+
+        pub fn endMap(self: *Self) !void {
+            if (self.depth == 0 or self.frames[self.depth - 1].kind != .object) return error.UnbalancedContainers;
+            const frame = &self.frames[self.depth - 1];
+            if (!frame.expect_key) return error.UnbalancedContainers;
+            const body = frame.buf.written();
+            const keys = frame.keys.items;
+            const entries = frame.entries.items;
+            const Order = struct {
+                keys: []const u8,
+                canonical: bool,
+                fn less(ctx: @This(), a: Entry, b: Entry) bool {
+                    const x = ctx.keys[a.key_start..][0..a.key_len];
+                    const y = ctx.keys[b.key_start..][0..b.key_len];
+                    if (ctx.canonical) return meta.utf16Order(x, y) == .lt;
+                    if (x.len != y.len) return x.len < y.len;
+                    return std.mem.lessThan(u8, x, y);
+                }
+                fn written(_: void, a: Entry, b: Entry) bool {
+                    return a.start < b.start;
+                }
+            };
+            std.sort.pdq(Entry, entries, Order{ .keys = keys, .canonical = self.canonical }, Order.less);
+            for (entries[@min(1, entries.len)..], 0..) |entry, previous| {
+                const before = entries[previous];
+                if (std.mem.eql(u8, keys[before.key_start..][0..before.key_len], keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;
+            }
+            // An unsorted writer sorts only to find a repeated key, and writes the entries in the order they came.
+            if (!self.sort_keys and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);
+            // The map's text goes to the map around it: its entries, the commas between them and the braces.
+            try self.roomAt(self.depth - 1, body.len + entries.len + 2);
+            const out = self.sinkAt(self.depth - 1);
+            writeMap(out, body, entries) catch |err| return self.failed(out, err);
+            self.release(frame);
+            self.depth -= 1;
+            try self.afterValue();
+        }
+
+        /// The error of a write to `out` that failed with `err`. A buffer of the writer only allocates, so it fails to write only
+        /// when it cannot allocate.
+        fn failed(self: *const Self, out: *std.Io.Writer, err: anytype) (@TypeOf(err) || error{OutOfMemory}) {
+            return if (err == error.WriteFailed and out != self.out) error.OutOfMemory else err;
+        }
+
+        fn writeMap(out: *std.Io.Writer, body: []const u8, entries: []const Entry) !void {
+            try out.writeByte('{');
+            for (entries, 0..) |entry, index| {
+                if (index != 0) try out.writeByte(',');
+                try out.writeAll(body[entry.start..entry.end]);
+            }
+            try out.writeByte('}');
+        }
+
+        /// Writes one event of a pull read, so a reader can be copied into a writer.
+        pub fn writeEvent(self: *Self, event: typed.Event) !void {
+            switch (event) {
+                .null => try self.writeNull(),
+                .bool => |value| try self.writeBool(value),
+                .integer => |value| try self.writeInt(value),
+                .float => |value| try self.writeFloat(value),
+                .text => |value| try self.writeText(value),
+                .bytes => |value| try self.writeBytes(value),
+                .array_begin => try self.beginArray(),
+                .array_end => try self.endArray(),
+                .map_begin => try self.beginMap(),
+                .map_end => try self.endMap(),
+            }
+        }
+
+        /// Where the text of the innermost open container goes: its own buffer if it is a map, else
+        /// the buffer of the nearest map around it, else the output.
+        fn sink(self: *Self) *std.Io.Writer {
+            return self.sinkAt(self.depth);
+        }
+
+        fn sinkAt(self: *Self, depth: usize) *std.Io.Writer {
+            var level = depth;
+            while (level > 0) : (level -= 1) {
+                if (self.frames[level - 1].kind == .object) return &self.frames[level - 1].buf.writer;
+            }
+            return self.out;
+        }
+
+        /// Writes `bytes` where the innermost open container's text goes.
+        fn put(self: *Self, bytes: []const u8) !void {
+            const out = self.sink();
+            out.writeAll(bytes) catch |err| return self.failed(out, err);
+        }
+
+        /// Separates an array element from the one before it, and refuses a value where a key is due.
+        fn beforeValue(self: *Self) !void {
+            if (self.depth == 0) return;
+            const frame = &self.frames[self.depth - 1];
+            switch (frame.kind) {
+                .array => {
+                    if (!frame.first) try self.put(",");
+                    frame.first = false;
+                },
+                .object => if (frame.expect_key) return error.UnexpectedType,
+            }
+        }
+
+        /// Closes the entry of a map whose value was just written.
+        fn afterValue(self: *Self) !void {
+            if (self.depth == 0) return;
+            const frame = &self.frames[self.depth - 1];
+            if (frame.kind != .object) return;
+            try frame.entries.append(self.allocator, .{ .key_start = frame.key_start, .key_len = frame.key_len, .start = frame.entry_start, .end = frame.buf.written().len });
+            frame.expect_key = true;
+        }
+
+        fn push(self: *Self, kind: ContainerKind) !void {
+            if (self.depth >= self.frames.len) return error.JsonNestingTooDeep;
+            self.frames[self.depth] = .{ .kind = kind, .buf = if (kind == .object) .init(self.allocator) else undefined };
+            self.depth += 1;
+        }
+
+        fn release(self: *Self, frame: *Frame) void {
+            if (frame.kind != .object) return;
+            frame.buf.deinit();
+            frame.entries.deinit(self.allocator);
+            frame.keys.deinit(self.allocator);
+        }
+    };
+}
 
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {
     try serializeWith(writer, value, .{}, .{});
@@ -1741,7 +1763,7 @@ pub fn serializeWith(
 /// A typed write in canonical form (RFC 8785). Unlike a write with `WriteConfig.canonical`, which streams and takes no allocator, it
 /// allocates for what needs memory: a `SortedMap` is sorted through an index, a `Raw` item, an extras object and the text of an
 /// encode hook are canonicalized, so none of them has to be canonical already, and an encode hook's keys may come in any order.
-/// `format_cfg` may set `bytes` and `trusted_text`; `canonical` is set here.
+/// `format_cfg` may set `trusted_text`; `canonical` is set here.
 pub fn serializeCanonical(
     allocator: Allocator,
     writer: *std.Io.Writer,
@@ -1751,7 +1773,6 @@ pub fn serializeCanonical(
 ) !void {
     comptime meta.checkOptions(WriteConfig, format_cfg, &.{});
     const cfg: WriteConfig = comptime .{
-        .bytes = bytesEncoding(@TypeOf(format_cfg), format_cfg),
         .trusted_text = readLimitFlag(format_cfg, "trusted_text", false),
         .canonical = true,
     };
@@ -1801,7 +1822,7 @@ fn canonicalizeFrom(allocator: Allocator, reader: anytype) ![]u8 {
     return out.toOwnedSlice();
 }
 
-fn canonicalizeValue(reader: anytype, writer: *ValueWriter, allocator: Allocator) anyerror!void {
+fn canonicalizeValue(reader: anytype, writer: *ValueWriter(null), allocator: Allocator) anyerror!void {
     switch (try reader.peekKind()) {
         .null => {
             try reader.readNull();
@@ -2186,23 +2207,71 @@ fn base64Encoder(comptime encoding: BytesEncoding) std.base64.Base64Encoder {
     return switch (encoding) {
         .base64 => std.base64.standard.Encoder,
         .base64url => std.base64.url_safe_no_pad.Encoder,
-        .string => @compileError("a string is not base64"),
+        .string, .list => @compileError("not base64: " ++ @tagName(encoding)),
     };
 }
 
-/// Writes bytes as a JSON string in `encoding`. The raw-string encoding is exact only for UTF-8, so
+/// The one decoder of base64 text: the two alphabets differ only in `+/` against `-_`, so each character has one meaning. It
+/// takes no padding, which `unpadded` cuts off.
+const base64_decoder: std.base64.Base64Decoder = blk: {
+    @setEvalBranchQuota(10_000);
+    var decoder = std.base64.Base64Decoder.init(std.base64.standard_alphabet_chars, null);
+    const url = std.base64.Base64Decoder.init(std.base64.url_safe_alphabet_chars, null);
+    for ("-_") |c| {
+        decoder.char_to_index[c] = url.char_to_index[c];
+        for (&decoder.fast_char_to_index, &url.fast_char_to_index) |*table, *from| table[c] = from[c];
+    }
+    break :blk decoder;
+};
+
+/// How many `=` end a text of `len` characters whose last two are `tail`: none, or as many as fill its last group of four.
+fn paddingOf(len: usize, tail: [2]u8) error{InvalidBytes}!usize {
+    if (tail[1] != '=') return 0;
+    if (len % 4 != 0) return error.InvalidBytes;
+    return if (tail[0] == '=') 2 else 1;
+}
+
+/// `text` without its padding.
+fn unpadded(text: []const u8) error{InvalidBytes}![]const u8 {
+    if (text.len < 2) {
+        // One character alone is no base64.
+        if (text.len == 1) return error.InvalidBytes;
+        return text;
+    }
+    return text[0 .. text.len - try paddingOf(text.len, text[text.len - 2 ..][0..2].*)];
+}
+
+/// Writes `value` as an array of integers, with `separator` between them.
+pub fn writeByteArray(writer: *std.Io.Writer, value: []const u8, comptime separator: []const u8) !void {
+    try writer.writeByte('[');
+    for (value, 0..) |byte, index| {
+        if (index != 0) try writer.writeAll(separator);
+        try writer.print("{}", .{byte});
+    }
+    try writer.writeByte(']');
+}
+
+/// The length of the compact array `writeByteArray` writes.
+fn byteArrayLen(value: []const u8) usize {
+    var len: usize = 2 + value.len -| 1;
+    for (value) |byte| len += if (byte >= 100) 3 else if (byte >= 10) @as(usize, 2) else 1;
+    return len;
+}
+
+/// Writes bytes as `encoding` says. The raw-string encoding is exact only for UTF-8, so
 /// any other bytes would write invalid JSON and are refused.
-fn writeBytesText(writer: *std.Io.Writer, encoding: BytesEncoding, value: []const u8) !void {
+pub fn writeBytesText(writer: *std.Io.Writer, comptime encoding: BytesEncoding, value: []const u8) !void {
     switch (encoding) {
         .string => {
             if (!bulk.validUtf8(value)) return error.InvalidUtf8;
             try writeQuoted(writer, value);
         },
-        inline .base64, .base64url => |base64| {
+        .base64, .base64url => {
             try writer.writeByte('"');
-            try base64Encoder(base64).encodeWriter(writer, value);
+            try base64Encoder(encoding).encodeWriter(writer, value);
             try writer.writeByte('"');
         },
+        .list => try writeByteArray(writer, value, ","),
     }
 }
 
@@ -2238,12 +2307,13 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
     w.end += 1;
 }
 
-/// Bytes as a JSON string in `encoding`, in pieces; see `writeEscapedPart`. Base64 goes in groups of three bytes. With
-/// `trusted`, bytes written as a string are not checked as UTF-8.
-pub fn writeBytesPart(w: *std.Io.Writer, encoding: BytesEncoding, value: []const u8, state: *typed.TextState, trusted: bool) !void {
+/// Bytes as `encoding` says, in pieces; see `writeEscapedPart`. Base64 goes in groups of three bytes and a list item by item.
+/// With `trusted`, bytes written as a string are not checked as UTF-8.
+pub fn writeBytesPart(w: *std.Io.Writer, comptime encoding: BytesEncoding, value: []const u8, state: *typed.TextState, trusted: bool) !void {
     const encoder = switch (encoding) {
         .string => return writeEscapedPart(w, value, state, trusted),
-        inline .base64, .base64url => |base64| base64Encoder(base64),
+        .base64, .base64url => base64Encoder(encoding),
+        .list => return writeByteArrayPart(w, value, state),
     };
     if (!state.started) {
         if (w.buffer.len == w.end) return error.WindowFull;
@@ -2267,6 +2337,29 @@ pub fn writeBytesPart(w: *std.Io.Writer, encoding: BytesEncoding, value: []const
     }
     if (w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
+    w.end += 1;
+}
+
+/// `writeByteArray` in pieces, compact: `state.at` items are written.
+fn writeByteArrayPart(w: *std.Io.Writer, value: []const u8, state: *typed.TextState) !void {
+    if (!state.started) {
+        if (w.buffer.len == w.end) return error.WindowFull;
+        w.buffer[w.end] = '[';
+        w.end += 1;
+        state.started = true;
+    }
+    while (state.at < value.len) {
+        var item: [4]u8 = undefined;
+        const comma: usize = @intFromBool(state.at != 0);
+        item[0] = ',';
+        const len = comma + std.fmt.printInt(item[comma..], value[state.at], 10, .lower, .{});
+        if (w.buffer.len - w.end < len) return error.WindowFull;
+        @memcpy(w.buffer[w.end..][0..len], item[0..len]);
+        w.end += len;
+        state.at += 1;
+    }
+    if (w.buffer.len == w.end) return error.WindowFull;
+    w.buffer[w.end] = ']';
     w.end += 1;
 }
 
@@ -2711,17 +2804,18 @@ const Parser = struct {
         }
     }
 
-    /// A string that holds base64 in the config's encoding, decoded into an exact allocation. One with no
+    /// A string that holds base64 without padding or with it, decoded into an exact allocation. One with no
     /// escape is decoded from the input itself; one with escapes is measured, then unescaped through a
     /// small buffer into the decoder, so the token is never built.
     fn parseBytesToken(self: *Parser, allocator: Allocator, codec: *const std.base64.Base64Decoder) BytesError!StringToken {
         if (self.consume() != '"') return error.UnexpectedToken;
         if (try self.plainString()) |plain| {
             if (plain.len > self.max_string_len) return error.StringTooLong;
-            const length = codec.calcSizeForSlice(plain) catch return error.InvalidBytes;
+            const data = try unpadded(plain);
+            const length = codec.calcSizeForSlice(data) catch return error.InvalidBytes;
             const buffer = try allocator.alloc(u8, length);
             errdefer allocator.free(buffer);
-            codec.decode(buffer, plain) catch return error.InvalidBytes;
+            codec.decode(buffer, data) catch return error.InvalidBytes;
             return .{ .bytes = buffer, .allocated = true };
         }
 
@@ -2730,14 +2824,11 @@ const Parser = struct {
         try self.walkString(&measure);
         const end = self.index;
         self.index = start;
-        var length = codec.calcSizeUpperBound(measure.len) catch return error.InvalidBytes;
-        if (codec.pad_char) |pad| {
-            if (measure.len >= 1 and measure.tail[1] == pad) length -= 1;
-            if (measure.len >= 2 and measure.tail[0] == pad) length -= 1;
-        }
+        const data_len = measure.len - try paddingOf(measure.len, measure.tail);
+        const length = codec.calcSizeUpperBound(data_len) catch return error.InvalidBytes;
         const buffer = try allocator.alloc(u8, length);
         errdefer allocator.free(buffer);
-        var write: DecodeBase64 = .{ .codec = codec, .dest = buffer };
+        var write: DecodeBase64 = .{ .codec = codec, .dest = buffer, .left = data_len };
         try self.walkString(&write);
         try write.finish();
         std.debug.assert(self.index == end);
@@ -2749,13 +2840,16 @@ const Parser = struct {
     const DecodeBase64 = struct {
         codec: *const std.base64.Base64Decoder,
         dest: []u8,
+        /// The characters of the text before its padding.
+        left: usize,
         at: usize = 0,
         chunk: [256]u8 = undefined,
         filled: usize = 0,
         const checks = false;
 
         fn put(self: *DecodeBase64, bytes: []const u8) BytesError!void {
-            var rest = bytes;
+            var rest = bytes[0..@min(bytes.len, self.left)];
+            self.left -= rest.len;
             while (rest.len != 0) {
                 const take = @min(rest.len, self.chunk.len - self.filled);
                 @memcpy(self.chunk[self.filled..][0..take], rest[0..take]);
@@ -3180,15 +3274,15 @@ test "reader and writer entrypoints work" {
     );
 }
 
-test "a fixed byte array is a raw string by default" {
+test "a fixed byte array under the string choice is its raw bytes in a string" {
     const Example = struct { tag: [2]u8 };
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try serializeWith(&out.writer, Example{ .tag = "ok".* }, .{}, .{});
+    try serializeWith(&out.writer, Example{ .tag = "ok".* }, .{ .bytes = .string }, .{});
     try std.testing.expectEqualStrings("{\"tag\":\"ok\"}", out.written());
 
-    const decoded = try parseSlice(Example, std.testing.allocator, out.written());
+    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{ .bytes = .string }, .{});
     try std.testing.expectEqualDeep("ok".*, decoded.tag);
 }
 
@@ -3198,10 +3292,10 @@ test "a fixed byte array round-trips as padded standard base64" {
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try serializeWith(&out.writer, value, .{}, WriteConfig{ .bytes = .base64 });
+    try serializeWith(&out.writer, value, .{ .bytes = .base64 }, .{});
     try std.testing.expectEqualStrings("{\"digest\":\"+/8APg==\"}", out.written());
 
-    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{}, .{ .bytes = .base64 });
+    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{ .bytes = .base64 }, .{});
     try std.testing.expectEqualDeep(value, decoded);
 }
 
@@ -3211,10 +3305,10 @@ test "a fixed byte array round-trips as unpadded url-safe base64" {
 
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try serializeWith(&out.writer, value, .{}, .{ .bytes = .base64url });
+    try serializeWith(&out.writer, value, .{ .bytes = .base64url }, .{});
     try std.testing.expectEqualStrings("{\"digest\":\"-_8APg\"}", out.written());
 
-    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{}, ReadConfig{ .bytes = .base64url });
+    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{ .bytes = .base64url }, .{});
     try std.testing.expectEqualDeep(value, decoded);
 }
 
@@ -3222,7 +3316,7 @@ test "a base64 field that does not decode is refused" {
     const Example = struct { digest: [4]u8 };
     try std.testing.expectError(
         error.InvalidBytes,
-        parseSliceWith(Example, std.testing.allocator, "{\"digest\":\"not base64!\"}", .{}, .{ .bytes = .base64 }),
+        parseSliceWith(Example, std.testing.allocator, "{\"digest\":\"not base64!\"}", .{ .bytes = .base64 }, .{}),
     );
 }
 
@@ -3246,7 +3340,7 @@ test "the value writer measures a text for its container bound only when it has 
     const text = "a \"quoted\" text with é and \n an escape";
     // Unbounded (the default): a key, a text and a byte string of the string encoding are written in one pass.
     escape_scans = 0;
-    var open = valueWriter(std.testing.allocator, &out.writer, .{});
+    var open = valueWriter(std.testing.allocator, &out.writer, .{ .bytes = .string });
     defer open.deinit();
     try open.beginMap();
     try open.writeText("key");
@@ -3261,7 +3355,7 @@ test "the value writer measures a text for its container bound only when it has 
     // Bounded: each of the four is measured once, and the output is the same bytes.
     out.clearRetainingCapacity();
     escape_scans = 0;
-    var capped = valueWriter(std.testing.allocator, &out.writer, .{ .max_container_bytes = 1 << 20 });
+    var capped = valueWriter(std.testing.allocator, &out.writer, .{ .bytes = .string, .max_container_bytes = 1 << 20 });
     defer capped.deinit();
     try capped.beginMap();
     try capped.writeText("key");

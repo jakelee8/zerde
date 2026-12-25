@@ -27,6 +27,7 @@ pub const WireRecord = struct {
     pub const serde = .{
         .deny_unknown_fields = true,
         .enum_repr = .integer,
+        .bytes = .string,
         .fields = .{
             .key = .{ .max_len = 8 },
             .kind = .{ .min_len = 1, .max_len = 16 },
@@ -40,6 +41,7 @@ pub const WireEffect = union(enum) {
     put: WireRecord,
     delete: zerde.ByteString,
     noop,
+    pub const serde = .{ .bytes = .string };
 };
 
 pub const WireMsg = struct {
@@ -48,7 +50,7 @@ pub const WireMsg = struct {
     grid: []const []const u16,
     pair: [2]u16,
     first: ?WireEffect = null,
-    pub const serde = .{ .deny_unknown_fields = true, .fields = .{
+    pub const serde = .{ .deny_unknown_fields = true, .bytes = .string, .fields = .{
         .effects = .{ .max_len = 4 },
         .grid = .{ .max_len = 3, .elem = .{ .max_len = 4 } },
         .first = .{ .optional = .absent },
@@ -341,7 +343,7 @@ pub const Shape = union(enum) {
     label: []const u8,
     blob: zerde.ByteString,
 
-    pub const serde = .{ .rename_all = .snake_case };
+    pub const serde = .{ .rename_all = .snake_case, .bytes = .base64 };
 };
 
 pub const Name = struct { name: []const u8 };
@@ -542,11 +544,16 @@ pub const Region = struct {
 
 /// Decodes `input` into an arena of exactly `bound` bytes, placed after the input, and says how much it took.
 pub fn decodeWithin(comptime Format: type, comptime T: type, comptime bound: usize, input: []const u8, comptime format_cfg: anytype) !usize {
+    return decodeWithinAs(Format, T, bound, input, .{}, format_cfg);
+}
+
+/// `decodeWithin` with a serde config for the read, such as the choice of `bytes`.
+pub fn decodeWithinAs(comptime Format: type, comptime T: type, comptime bound: usize, input: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !usize {
     const region = try allocator.alignedAlloc(u8, .@"16", input.len + bound);
     defer allocator.free(region);
     @memcpy(region[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region[input.len..]);
-    _ = try wire.decode(Format, T, &arena, @intFromPtr(region.ptr), region[0..input.len], .{}, format_cfg);
+    _ = try wire.decode(Format, T, &arena, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, format_cfg);
     return arena.end_index;
 }
 
@@ -755,6 +762,12 @@ pub fn pieceRepeated(comptime piece: []const u8, count: usize) ![]u8 {
     return bytes;
 }
 
+/// `value.serialize`, but for JSON, which has no default for the bytes that a `Value` can hold: a list of integers there.
+pub fn writeValue(comptime Format: type, writer: *std.Io.Writer, value: zerde.Value) !void {
+    if (Format == zerde.json) return zerde.value.serializeWith(allocator, Format, writer, value, .{ .bytes = .list });
+    try zerde.value.serialize(Format, writer, value);
+}
+
 /// The document that `input` holds, as the compact JSON of its dynamic value.
 pub fn expectDocument(comptime Format: type, input: []const u8, json: []const u8) !void {
     var value = zerde.value.parseSlice(Format, allocator, input) catch |err| {
@@ -764,7 +777,7 @@ pub fn expectDocument(comptime Format: type, input: []const u8, json: []const u8
     defer value.deinit(allocator);
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    try zerde.value.serialize(zerde.json, &out.writer, value);
+    try writeValue(zerde.json, &out.writer, value);
     try std.testing.expectEqualStrings(json, out.written());
 }
 
@@ -782,5 +795,5 @@ pub fn expectDocumentError(comptime Format: type, expected: anyerror, input: []c
 pub fn transcodeFromJson(comptime Format: type, json: []const u8, out: *std.Io.Writer) !void {
     var value = try zerde.value.parseSlice(zerde.json, allocator, json);
     defer value.deinit(allocator);
-    try zerde.value.serialize(Format, out, value);
+    try writeValue(Format, out, value);
 }

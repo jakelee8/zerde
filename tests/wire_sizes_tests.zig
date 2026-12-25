@@ -9,6 +9,7 @@ const WireRecord = support.WireRecord;
 const wire = support.wire;
 const Region = support.Region;
 const decodeWithin = support.decodeWithin;
+const decodeWithinAs = support.decodeWithinAs;
 const rebuildPeak = support.rebuildPeak;
 const hungry = support.hungry;
 
@@ -40,16 +41,16 @@ test "a JSON string over its max_len is LengthOutOfBounds, not an arena that ran
         b: zerde.ByteString,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .b = .{ .max_len = 6 } } };
     };
-    const six = try zerde.json.parseSliceWith(BlobBound, allocator, "{\"b\":\"AAECAwQF\"}", .{}, .{ .bytes = .base64 });
+    const six = try zerde.json.parseSliceWith(BlobBound, allocator, "{\"b\":\"AAECAwQF\"}", .{ .bytes = .base64 }, .{});
     defer zerde.free(allocator, six);
     try std.testing.expectEqual(@as(usize, 6), six.b.bytes.len);
-    try std.testing.expectError(error.LengthOutOfBounds, zerde.json.parseSliceWith(BlobBound, allocator, "{\"b\":\"AAECAwQFBg==\"}", .{}, .{ .bytes = .base64 }));
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.json.parseSliceWith(BlobBound, allocator, "{\"b\":\"AAECAwQFBg==\"}", .{ .bytes = .base64 }, .{}));
     var long_blob: std.ArrayList(u8) = .empty;
     defer long_blob.deinit(allocator);
     try long_blob.appendSlice(allocator, "{\"b\":\"");
     for (0..2000) |_| try long_blob.appendSlice(allocator, "AAAA");
     try long_blob.appendSlice(allocator, "\"}");
-    try std.testing.expectError(error.LengthOutOfBounds, zerde.json.parseSliceWith(BlobBound, allocator, long_blob.items, .{}, .{ .bytes = .base64 }));
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.json.parseSliceWith(BlobBound, allocator, long_blob.items, .{ .bytes = .base64 }, .{}));
 }
 
 test "nested lists share the max_items budget, and the bound holds for the input that spends it all" {
@@ -284,7 +285,7 @@ test "a CBOR request's bound is small next to its field bounds, and holds for ch
 
 test "a JSON request's bound holds for escaped strings and base64 bytes, as many as the input allows" {
     const Req = Request([]const u8);
-    const cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .bytes = zerde.json.BytesEncoding.base64 };
+    const cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768 };
     const bound = comptime wire.maxArenaSize(zerde.json, Req, .{}, cfg);
     try std.testing.expect(bound < 1_500_000);
     var input: std.ArrayList(u8) = .empty;
@@ -297,7 +298,7 @@ test "a JSON request's bound holds for escaped strings and base64 bytes, as many
     }
     try input.appendSlice(allocator, "]}");
     try std.testing.expect(input.items.len <= 32768);
-    const used = try decodeWithin(zerde.json, Req, bound, input.items, cfg);
+    const used = try decodeWithinAs(zerde.json, Req, bound, input.items, .{ .bytes = .base64 }, cfg);
     try std.testing.expect(used <= bound);
     // Many tiny escaped strings: each costs a buffer's first capacity, so the count is what the bound must charge.
     var many: std.ArrayList(u8) = .empty;
@@ -308,7 +309,7 @@ test "a JSON request's bound holds for escaped strings and base64 bytes, as many
         try many.appendSlice(allocator, "{\"key\":\"AA\\/\\/\",\"record_type\":\"\\n\",\"payload\":\"AA\\/\\/\",\"meta\":\"\\n\",\"note\":\"AA\\/\\/\"}");
     }
     try many.appendSlice(allocator, "]}");
-    const many_used = try decodeWithin(zerde.json, Req, bound, many.items, cfg);
+    const many_used = try decodeWithinAs(zerde.json, Req, bound, many.items, .{ .bytes = .base64 }, cfg);
     try std.testing.expect(many_used <= bound);
     // The worst the input can do: base64 in every payload with one escape to force a rewrite, so each is
     // built as a token and decoded. 1.75 times the input, and the bound is under twice that.
@@ -323,7 +324,7 @@ test "a JSON request's bound holds for escaped strings and base64 bytes, as many
     }
     try worst.appendSlice(allocator, "]}");
     try std.testing.expect(worst.items.len <= 32768);
-    const worst_used = try decodeWithin(zerde.json, Req, bound, worst.items, cfg);
+    const worst_used = try decodeWithinAs(zerde.json, Req, bound, worst.items, .{ .bytes = .base64 }, cfg);
     try std.testing.expect(worst_used <= bound);
     try std.testing.expect(worst_used * 3 > bound);
 }
@@ -641,7 +642,7 @@ test "the bound is computed in 64 bits, so limits that overflow a 32-bit usize d
 const BudgetBig = struct {
     x: [512]u8,
     id: u64 = 0,
-    pub const serde = .{ .deny_unknown_fields = true };
+    pub const serde = .{ .deny_unknown_fields = true, .bytes = .string };
 };
 
 const BudgetSmall = struct {

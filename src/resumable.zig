@@ -268,10 +268,11 @@ pub fn Decoder(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg:
 }
 
 /// Whether the stored item can be rendered as JSON, which the first window decides, so that nothing is written of one that cannot: every
-/// map key is text (`error.UnexpectedType`), every float is finite (`error.NonFiniteFloat`) and, where bytes are written as JSON strings
-/// (`text_bytes`), every byte string is UTF-8 (`error.InvalidUtf8`). It is checked once the item is known to be well-formed
-/// (`cbor.verifyStrict`), so heads are not checked again; only the heads are read, and a string is stepped over.
-fn checkRenderable(stored: []const u8, comptime text_bytes: bool) !void {
+/// map key is text (`error.UnexpectedType`), every float is finite (`error.NonFiniteFloat`), where bytes are written as JSON strings
+/// (`bytes` is `.string`) every byte string is UTF-8 (`error.InvalidUtf8`), and where they are lists the list is one container more
+/// (`error.JsonNestingTooDeep`). It is checked once the item is known to be well-formed (`cbor.verifyStrict`), so heads are not
+/// checked again; only the heads are read, and a string is stepped over.
+fn checkRenderable(stored: []const u8, comptime bytes: meta.BytesEncoding) !void {
     var left: [cbor.max_nesting]u64 = undefined;
     var map: [cbor.max_nesting]bool = undefined;
     // For a map, whether the next item is a key (otherwise it is a value).
@@ -289,7 +290,8 @@ fn checkRenderable(stored: []const u8, comptime text_bytes: bool) !void {
         if (depth > 0 and map[depth - 1] and key[depth - 1] and header.major != 3) return error.UnexpectedType;
         switch (header.major) {
             2, 3 => {
-                if (text_bytes and header.major == 2 and !bulk.validUtf8(stored[at..][0..@intCast(header.value)])) return error.InvalidUtf8;
+                if (bytes == .string and header.major == 2 and !bulk.validUtf8(stored[at..][0..@intCast(header.value)])) return error.InvalidUtf8;
+                if (bytes == .list and header.major == 2 and depth == cbor.max_nesting) return error.JsonNestingTooDeep;
                 at += @intCast(header.value);
             },
             4, 5 => {
@@ -334,11 +336,18 @@ fn itemRead(left: []u64, map: []const bool, key: []bool) void {
 ///
 /// `fill(stored, window)` writes the next piece; `stored` is the same in every call, and a window needs `min_window` bytes, which
 /// holds any one token. The state is a word for each open container (at most 128) and the place in `stored`.
+///
+/// `json_cfg` is a `json.WriteConfig` and `bytes`, how the byte strings of the item are written (`meta.BytesEncoding`), which a
+/// render always states.
 pub fn Render(comptime json_cfg: anytype) type {
+    comptime meta.checkOptions(json.WriteConfig, json_cfg, &.{"bytes"});
     if (comptime meta.hasField(@TypeOf(json_cfg), "canonical") and json_cfg.canonical) {
         @compileError("a resumable render cannot write canonical JSON: deterministic CBOR keeps its keys in length-first order, so a canonical render would buffer each map, which a window cannot; read it with cbor.pullReader into json.valueWriter with `.canonical = true`");
     }
-    const Serializer = @TypeOf(json.serializer(@as(*std.Io.Writer, undefined), json_cfg));
+    const bytes_encoding = meta.callBytes(json_cfg) orelse
+        @compileError("a resumable render writes the byte strings of the stored item, so it states how: set `bytes` (.string, .base64, .base64url or .list)");
+    // The render writes its strings itself, and nothing else of the config reaches the serializer's structural tokens.
+    const Serializer = @TypeOf(json.serializer(@as(*std.Io.Writer, undefined), .{}));
     return struct {
         serializer: Serializer,
         levels: [cbor.max_nesting]Level = undefined,
@@ -362,7 +371,7 @@ pub fn Render(comptime json_cfg: anytype) type {
         pub const min_window: usize = typed.atomic_room;
 
         pub fn init() Self {
-            return .{ .serializer = json.serializer(@as(*std.Io.Writer, undefined), json_cfg) };
+            return .{ .serializer = json.serializer(@as(*std.Io.Writer, undefined), .{}) };
         }
 
         pub fn fill(self: *Self, stored: []const u8, window: []u8) !Filled {
@@ -370,7 +379,7 @@ pub fn Render(comptime json_cfg: anytype) type {
             if (window.len < min_window) return error.WindowTooSmall;
             if (!self.checked) {
                 try cbor.verifyStrict(stored, true);
-                try checkRenderable(stored, json.bytesEncoding(@TypeOf(json_cfg), json_cfg) == .string);
+                try checkRenderable(stored, bytes_encoding);
                 self.checked = true;
             }
             var writer = std.Io.Writer.fixed(window);
@@ -397,7 +406,7 @@ pub fn Render(comptime json_cfg: anytype) type {
                         // The first window checked every text and byte string (`verifyStrict`, `checkRenderable`), so no
                         // piece checks it again.
                         .key, .text => try json.writeEscapedPart(w, bytes, &self.leaf, true),
-                        .bytes => try json.writeBytesPart(w, json.bytesEncoding(@TypeOf(json_cfg), json_cfg), bytes, &self.leaf, true),
+                        .bytes => try json.writeBytesPart(w, bytes_encoding, bytes, &self.leaf, true),
                         .none => unreachable,
                     }
                     self.leaf = .{};

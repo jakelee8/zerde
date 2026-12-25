@@ -147,8 +147,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
-        /// `.{}` is both, and `peekKind` calls it an object (`peekEmptyContainer`).
-        pub const empty_list_is_empty_object = true;
+        /// `.{}` is an empty list and an empty struct, and `peekKind` calls it an object (`peekEmptyContainer`).
+        pub const form = @import("zon.zig").form;
 
         fn init(allocator: Allocator, input: [:0]const u8, cfg: Config) Self {
             return .{

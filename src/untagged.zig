@@ -15,13 +15,12 @@
 //! take. A union with one of the number variants sends every number token to it, which then reads it as a plain field of its
 //! type would (a float takes an integer token; an integer takes a whole JSON number, and refuses a float in CBOR).
 //!
-//! What a format supplies: `has_byte_strings` when it has a byte-string kind (JSON has none, so bytes are strings there); a
-//! deserializer's `peekIntegerFits(T)`, used only when the union has both number variants; optionally a serializer's
-//! `emitFloatAsFloat`, for a format whose float text can read back as an integer token (JSON, ZON); and, on both, the
-//! `empty_list_is_empty_object` of a format that writes the two as one text (ZON), with a deserializer's `peekEmptyContainer`;
-//! and, on both, the `writes_enums_as_numbers` of a format that writes an enum as its number whatever its `enum_repr`
-//! (MessagePack).
-//! A format without names states `unions_by_number` and has no untagged union: its input states no kind.
+//! What a format supplies: its `Form`, a `form` declaration of its namespace that its reader and writer types repeat (without
+//! one a format is a text format that has bytes as text, such as TOML and YAML); a deserializer's `peekIntegerFits(T)`, used
+//! only when the union has both number variants; optionally a serializer's `emitFloatAsFloat`, for a format whose float text
+//! can read back as an integer token (JSON, ZON); and for a format whose two empty containers are one text (ZON), a
+//! deserializer's `peekEmptyContainer`.
+//! A format without names (`Form.by_number`) has no untagged union: its input states no kind.
 
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
@@ -32,28 +31,23 @@ pub const KindSet = diagnostic.KindSet;
 
 const value_kind_count = @typeInfo(typed.ValueKind).@"enum".field_names.len;
 
-/// Whether the format (a serializer or deserializer type) has a byte-string kind of its own.
-pub fn hasByteStrings(comptime F: type) bool {
-    return @hasDecl(F, "has_byte_strings");
-}
-
-/// What a plan depends on in a format.
+/// The facts about a format that a schema's wire form depends on.
 pub const Form = struct {
     /// Bytes are a kind of their own, apart from text.
-    byte_strings: bool,
+    byte_strings: bool = false,
+    /// The format has no byte type and no one form for bytes, so the serde option `bytes` chooses it.
+    bytes_choice: bool = false,
     /// An empty list and an empty object are one text.
-    empty_list_is_empty_object: bool,
+    empty_list_is_empty_object: bool = false,
     /// An enum in name form is written as its number all the same.
-    enums_are_numbers: bool,
+    enums_are_numbers: bool = false,
+    /// The format has no names and states no kind of value: a union is the number of its tag.
+    by_number: bool = false,
 };
 
-/// The `Form` of a serializer or deserializer type.
+/// The `Form` of a format, or of its serializer or deserializer type.
 pub fn formOf(comptime F: type) Form {
-    return .{
-        .byte_strings = hasByteStrings(F),
-        .empty_list_is_empty_object = @hasDecl(F, "empty_list_is_empty_object"),
-        .enums_are_numbers = @hasDecl(F, "writes_enums_as_numbers"),
-    };
+    return if (@hasDecl(F, "form")) F.form else .{};
 }
 
 /// How many levels of nesting a union adds to a walk that counts them: a tagged union is a container on the wire (a map of
@@ -159,11 +153,18 @@ fn refuse(comptime Union: type, comptime variant: []const u8, comptime why: []co
     @compileError("variant `" ++ variant ++ "` takes no kind of value, since " ++ why ++ ": " ++ @typeName(Union));
 }
 
+/// The kind of a variant that is bytes. Where the format takes a choice, `list` is an array to every rule.
+fn bytesKind(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime form: Form) Kind {
+    if (form.byte_strings) return .bytes;
+    if (!form.bytes_choice) return .string;
+    const choice = meta.memberBytes(Union, variant, Payload, cfg) orelse typed.missingBytes("`" ++ variant ++ "` of " ++ @typeName(Union));
+    return if (choice == .list) .array else .string;
+}
+
 /// The kinds a variant of payload type `Payload` takes.
 fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime form: Form) KindSet {
     if (typed.hasHook(Payload, "zerdeDecode") or typed.hasHook(Payload, "zerdeEncode")) refuse(Union, variant, "its wire form is a hook");
     if (meta.isPacked(Payload)) return KindSet.initOne(.integer);
-    const bytes_kind: Kind = if (form.byte_strings) .bytes else .string;
     return switch (@typeInfo(Payload)) {
         .void => KindSet.initOne(.null),
         .bool => KindSet.initOne(.bool),
@@ -177,14 +178,14 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
             KindSet.initMany(&.{ .string, .integer })
         else
             KindSet.initOne(.string),
-        .array => |array| KindSet.initOne(if (array.child == u8) bytes_kind else .array),
+        .array => |array| KindSet.initOne(if (array.child == u8) bytesKind(Union, variant, Payload, cfg, form) else .array),
         .pointer => |pointer| switch (pointer.size) {
             .slice => KindSet.initOne(if (pointer.child == u8) .string else .array),
             else => refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
         },
         .optional => refuse(Union, variant, "an optional would take null a second time; a variant without payload takes null"),
         .@"struct" => |s| blk: {
-            if (Payload == typed.ByteString) break :blk KindSet.initOne(bytes_kind);
+            if (Payload == typed.ByteString) break :blk KindSet.initOne(bytesKind(Union, variant, Payload, cfg, form));
             if (typed.isRaw(Payload)) refuse(Union, variant, "a Raw item may be of any kind");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
             break :blk KindSet.initOne(.object);

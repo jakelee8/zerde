@@ -10,7 +10,12 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
+const untagged = @import("untagged.zig");
 const StringToken = typed.StringToken;
+
+/// A union is the number of its tag and its payload, since the format has no names.
+const format_form: untagged.Form = .{ .by_number = true };
+pub const form = format_form;
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
@@ -48,8 +53,7 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
 
 pub fn BinSerializer(comptime Config: type) type {
     return struct {
-        /// A union is the number of its tag and its payload, since the format has no names.
-        pub const unions_by_number = true;
+        pub const form = format_form;
 
         writer: *std.Io.Writer,
         cfg: Config,
@@ -164,8 +168,7 @@ pub fn BinSerializer(comptime Config: type) type {
 
 pub fn BinDeserializer(comptime Config: type) type {
     return struct {
-        /// A union is the number of its tag and its payload, since the format has no names.
-        pub const unions_by_number = true;
+        pub const form = format_form;
 
         input: []const u8,
         cfg: Config,

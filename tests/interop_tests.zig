@@ -6,14 +6,17 @@ const zerde = @import("zerde");
 const allocator = std.testing.allocator;
 const support = @import("support.zig");
 
+/// JSON has no default for bytes, so the reads of this file state one; a list of integers reads under every choice.
+const call = .{ .bytes = .base64 };
+
 fn expectRead(comptime Format: type, comptime T: type, expected: T, input: []const u8) !void {
-    const got = try zerde.parseSlice(Format, T, allocator, input);
+    const got = try zerde.parseSliceWith(Format, T, allocator, input, call, .{});
     defer zerde.free(allocator, got);
     try std.testing.expectEqualDeep(expected, got);
 }
 
 fn expectRefused(comptime Format: type, comptime T: type, expected: anyerror, input: []const u8) !void {
-    try std.testing.expectError(expected, zerde.parseSlice(Format, T, allocator, input));
+    try std.testing.expectError(expected, zerde.parseSliceWith(Format, T, allocator, input, call, .{}));
 }
 
 // ---- MessagePack members whose key is no text -------------------------------------------------------------------------
@@ -265,14 +268,14 @@ test "each item of a byte list is a u8, and the list has the field's length" {
 test "a byte list reads a JSON field whatever its encoding" {
     const T = struct { fixed: [2]u8, blob: zerde.ByteString };
     const value: T = .{ .fixed = .{ 1, 2 }, .blob = .{ .bytes = "\x03" } };
-    const got = try zerde.json.parseSliceWith(T, allocator, "{\"fixed\":[1,2],\"blob\":[3]}", .{}, .{ .bytes = .base64 });
+    const got = try zerde.json.parseSliceWith(T, allocator, "{\"fixed\":[1,2],\"blob\":[3]}", .{ .bytes = .base64 }, .{});
     defer zerde.free(allocator, got);
     try std.testing.expectEqualDeep(value, got);
     // An untagged union goes by the kinds of its variants: a list is not its bytes variant.
     const Choice = union(enum) {
         blob: zerde.ByteString,
         int: u32,
-        pub const serde = .{ .union_repr = .untagged };
+        pub const serde = .{ .union_repr = .untagged, .bytes = .base64 };
     };
     try expectRefused(zerde.json, Choice, error.UnexpectedType, "[1]");
 }
@@ -280,7 +283,7 @@ test "a byte list reads a JSON field whatever its encoding" {
 test "a byte list is held to max_len and max_string_len as a byte string is" {
     const Capped = struct {
         b: zerde.ByteString,
-        pub const serde = .{ .fields = .{ .b = .{ .min_len = 2, .max_len = 3 } } };
+        pub const serde = .{ .bytes = .string, .fields = .{ .b = .{ .min_len = 2, .max_len = 3 } } };
     };
     try expectRefused(zerde.json, Capped, error.LengthOutOfBounds, "{\"b\":[1]}");
     try expectRefused(zerde.json, Capped, error.LengthOutOfBounds, "{\"b\":null}");
@@ -290,11 +293,11 @@ test "a byte list is held to max_len and max_string_len as a byte string is" {
     inline for (.{ zerde.json, zerde.cbor }) |Format| {
         const input = if (Format == zerde.json) "[1,2,3]" else "\x83\x01\x02\x03";
         inline for (.{ zerde.ByteString, [3]u8 }) |T| {
-            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, .{}, .{ .max_string_len = 2 }));
+            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, call, .{ .max_string_len = 2 }));
         }
     }
     // The count stops at the limit, before a later item is read.
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", .{}, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, .{ .max_string_len = 2 }));
     // The smaller limit names the error.
     const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .max_string_len = 2 });
     try std.testing.expectError(error.StringTooLong, read);
@@ -305,7 +308,10 @@ test "a byte list is held to max_len and max_string_len as a byte string is" {
 
 test "a diagnostic names the item of a byte list" {
     var diagnostic: zerde.Diagnostic = .{};
-    const T = struct { b: zerde.ByteString };
+    const T = struct {
+        b: zerde.ByteString,
+        pub const serde = .{ .bytes = .base64 };
+    };
     try std.testing.expectError(error.IntegerOverflow, zerde.parseSliceWithDiagnostics(zerde.json, T, allocator, "{\"b\":[1,256]}", &diagnostic, .{}, .{}));
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
@@ -320,11 +326,11 @@ test "a diagnostic names the item of a byte list" {
 test "a wire read of the largest list of bytes fits the size of a byte string, whichever limit holds it" {
     const Bounded = struct {
         b: zerde.ByteString,
-        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .b = .{ .max_len = 1000 } } };
+        pub const serde = .{ .deny_unknown_fields = true, .bytes = .base64, .fields = .{ .b = .{ .max_len = 1000 } } };
     };
     const Free = struct {
         b: zerde.ByteString,
-        pub const serde = .{ .deny_unknown_fields = true };
+        pub const serde = .{ .deny_unknown_fields = true, .bytes = .base64 };
     };
     const items = comptime blk: {
         @setEvalBranchQuota(10_000);

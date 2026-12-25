@@ -80,6 +80,7 @@ const NestedDoc = struct {
 
     pub const serde = .{
         .omit_null_fields = true,
+        .bytes = .string,
     };
 };
 

@@ -390,7 +390,7 @@ test "canonicalize of random JSON is canonical and stable" {
         defer value.deinit(allocator);
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
-        try zerde.value.serializeJsonCanonical(allocator, &out.writer, value);
+        try zerde.value.serializeWith(allocator, zerde.json, &out.writer, value, .{ .canonical = true, .bytes = .list });
         try std.testing.expectEqualStrings(canonical, out.written());
     }
     try std.testing.expect(changed > 1000);

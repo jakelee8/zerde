@@ -21,6 +21,8 @@ const meta = @import("meta.zig");
 pub const typed = @import("typed.zig");
 
 pub const FieldCase = meta.FieldCase;
+/// How bytes are written where the format has no byte type (JSON): the serde option `bytes`.
+pub const BytesEncoding = meta.BytesEncoding;
 /// A variable-length byte string field; see `typed.ByteString`.
 pub const ByteString = typed.ByteString;
 /// The format a `cbor.Raw` or `json.Raw` is an item of; see `typed.RawOf`.

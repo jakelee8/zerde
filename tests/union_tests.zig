@@ -23,6 +23,8 @@ const Payload = union(enum) {
     maybe: ?u8,
     color: Color,
     nested: Inner,
+
+    pub const serde = .{ .bytes = .string };
 };
 
 const payloads = [_]Payload{

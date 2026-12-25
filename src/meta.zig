@@ -241,6 +241,79 @@ pub const FieldOrderPolicy = struct {
     required: bool = false,
 };
 
+/// How a byte string (`[N]u8`, `ByteString`) is written where the format has no byte type, which is JSON. There is no default.
+/// A read with an encoding takes a list of integers too; a read with `.list` takes a list only.
+pub const BytesEncoding = enum {
+    /// A string holding the raw bytes. A write refuses bytes that are not UTF-8.
+    string,
+    /// Padded standard base64 (RFC 4648 §4), as JSON Schema's `contentEncoding: base64`. A read takes either alphabet, with or
+    /// without padding.
+    base64,
+    /// Unpadded URL-safe base64 (RFC 4648 §5), as JOSE (RFC 7515) and URL path segments use. A read is that of `.base64`.
+    base64url,
+    /// An array of integers.
+    list,
+};
+
+/// The choice of `bytes` that the call states.
+pub fn callBytes(comptime cfg: anytype) ?BytesEncoding {
+    if (comptime cfgHasField(cfg, "bytes")) return cfg.bytes;
+    return null;
+}
+
+/// The choice of `bytes` that the container `T` states, else the call's.
+pub fn typeBytes(comptime T: type, comptime cfg: anytype) ?BytesEncoding {
+    if (comptime serdeHasField(T, "bytes")) {
+        if (@as(?BytesEncoding, T.serde.bytes)) |stated| return stated;
+    }
+    return callBytes(cfg);
+}
+
+/// The choice of `bytes` that reaches the field or variant `name` of `T`, whose type `Member` holds bytes (`bytesDepth`): the
+/// option of the field by the call, then by the type, then the choice of the type, then the call's.
+pub fn memberBytes(comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) ?BytesEncoding {
+    const depth = bytesDepth(Member, false).?;
+    if (fieldBytes(cfg, name, depth)) |stated| return stated;
+    if (comptime @hasDecl(T, "serde")) {
+        if (fieldBytes(T.serde, name, depth)) |stated| return stated;
+    }
+    return typeBytes(T, cfg);
+}
+
+fn fieldBytes(comptime container: anytype, comptime name: []const u8, comptime depth: usize) ?BytesEncoding {
+    if (!comptime cfgHasField(container, "fields")) return null;
+    if (!comptime hasField(@TypeOf(container.fields), name)) return null;
+    return bytesOption(@field(container.fields, name), depth);
+}
+
+/// The `bytes` of a field's options, `depth` `elem`s down.
+fn bytesOption(comptime options: anytype, comptime depth: usize) ?BytesEncoding {
+    if (depth == 0) {
+        if (comptime hasField(@TypeOf(options), "bytes")) return options.bytes;
+        return null;
+    }
+    if (comptime !hasField(@TypeOf(options), "elem")) return null;
+    return bytesOption(options.elem, depth - 1);
+}
+
+/// How many lists and sorted maps lie between a value of type `T` and its bytes, through optionals and pointers, which is
+/// how many `elem` deep the option `bytes` of a field goes: null when `T` holds no bytes before the next struct or union.
+/// With `literals_are_text`, the pointer of a string literal is text.
+pub fn bytesDepth(comptime T: type, comptime literals_are_text: bool) ?usize {
+    const Inner = switch (@typeInfo(T)) {
+        .optional => |info| return bytesDepth(info.child, literals_are_text),
+        .array => |info| if (info.child == u8) return 0 else info.child,
+        .pointer => |info| switch (info.size) {
+            .one => return if (literals_are_text and typed.isTextLiteral(info.child)) null else bytesDepth(info.child, literals_are_text),
+            .slice => if (info.child == u8) return null else info.child,
+            else => return null,
+        },
+        .@"struct" => if (T == typed.ByteString) return 0 else if (typed.isSortedMap(T)) T.Value else return null,
+        else => return null,
+    };
+    return if (bytesDepth(Inner, literals_are_text)) |depth| depth + 1 else null;
+}
+
 /// Cross-format serde policy. Individual formats can add their own config on top.
 pub const SerdeConfig = struct {
     rename_all: FieldCase = .unchanged,
@@ -251,6 +324,9 @@ pub const SerdeConfig = struct {
     /// The fields are declared in the encoded-key order of a format that has one (CBOR): a compile error names the first that
     /// is not, and a strict read of the type is a merge walk over the fields in declaration order.
     declared_in_order: bool = false,
+    /// How byte strings are written and read where the format has no byte type (`BytesEncoding`). The choice of a type and of
+    /// a field comes before the call's.
+    bytes: ?BytesEncoding = null,
 };
 
 pub const JsonConfig = SerdeConfig;
@@ -271,10 +347,10 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 // ---- options that do nothing ----------------------------------------------------------------------------------------
 
 /// The options of a type's `serde`. A call takes them too, except `extras`.
-const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "fields", "extras" };
+const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "bytes", "fields", "extras" };
 const call_options = serde_options[0 .. serde_options.len - 1];
-/// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value.
-const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "elem" };
+/// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
+const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
 const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_options;
 
 /// Refuses, when it is compiled, an option that no code would look at: a misspelled name, or a field that the type does not
@@ -295,6 +371,7 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []con
                     @compileError("serde.fields names `" ++ name ++ "`, which is no field of: " ++ @typeName(Reached));
                 const options = @TypeOf(@field(Reached.serde.fields, name));
                 checkFieldOptions(Reached, options);
+                checkBytesOption(Reached, name, FieldOf, options);
                 if (hasField(options, "optional") and @typeInfo(FieldOf) != .optional) {
                     @compileError("`optional` applies to an optional field: " ++ @typeName(Reached));
                 }
@@ -311,12 +388,28 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []con
                 const FieldOf = memberType(Reached, name) orelse continue;
                 found = true;
                 if (@typeInfo(FieldOf) == .optional) found_optional = true;
+                checkBytesOption(Reached, name, FieldOf, @TypeOf(@field(cfg.fields, name)));
             }
             if (!found) @compileError("serde.fields of this call names `" ++ name ++ "`, which no type it reaches has: " ++ @typeName(T));
             const options = @TypeOf(@field(cfg.fields, name));
             checkFieldOptions(T, options);
             if (hasField(options, "optional") and !found_optional) @compileError("`optional` applies to an optional field: " ++ @typeName(T));
         }
+    }
+}
+
+/// `bytes` of the field `name` of `T` is where its bytes are, `elem`s down.
+fn checkBytesOption(comptime T: type, comptime name: []const u8, comptime Member: type, comptime Options: type) void {
+    var Level = Options;
+    var depth: usize = 0;
+    while (true) {
+        if (hasField(Level, "bytes") and bytesDepth(Member, false) != depth) {
+            @compileError("`bytes` applies to `[N]u8`, `ByteString` and an optional of one, and goes in `.elem` for the items of " ++
+                "a list and the values of a sorted map: " ++ @typeName(T) ++ "." ++ name);
+        }
+        if (Level == Bounds or !hasField(Level, "elem")) return;
+        Level = @FieldType(Level, "elem");
+        depth += 1;
     }
 }
 
@@ -523,14 +616,29 @@ pub fn effectiveBounds(comptime T: type, comptime field_name: []const u8, compti
         };
         if (found) |value| @field(bounds, option) = value;
     }
-    if (comptime fieldOverrideHas(cfg, field_name, "elem")) {
+    if (comptime fieldOverrideHas(cfg, field_name, "elem") and !statesOnlyBytes(@TypeOf(fieldOverride(cfg, field_name, "elem")))) {
         const elem = comptime boundsOf(fieldOverride(cfg, field_name, "elem"));
         bounds.elem = &elem;
     } else if (comptime @hasDecl(T, "serde") and fieldOverrideHas(T.serde, field_name, "elem")) {
-        const elem = comptime boundsOf(fieldOverride(T.serde, field_name, "elem"));
-        bounds.elem = &elem;
+        if (comptime !statesOnlyBytes(@TypeOf(fieldOverride(T.serde, field_name, "elem")))) {
+            const elem = comptime boundsOf(fieldOverride(T.serde, field_name, "elem"));
+            bounds.elem = &elem;
+        }
     }
     return bounds;
+}
+
+/// Whether `elem` options state `bytes` and nothing that bounds a value.
+fn statesOnlyBytes(comptime Attrs: type) bool {
+    if (Attrs == Bounds) return false;
+    var states = false;
+    for (fieldNames(Attrs)) |option| {
+        if (std.mem.eql(u8, option, "elem")) {
+            if (!statesOnlyBytes(@FieldType(Attrs, "elem"))) return false;
+        } else if (!std.mem.eql(u8, option, "bytes")) return false;
+        states = true;
+    }
+    return states;
 }
 
 /// The options of a field's bounds that are plain values; `elem` holds bounds of its own.
@@ -543,8 +651,10 @@ fn boundsOf(comptime attrs: anytype) Bounds {
         if (comptime hasField(@TypeOf(attrs), option)) @field(bounds, option) = @field(attrs, option);
     }
     if (comptime hasField(@TypeOf(attrs), "elem")) {
-        const elem = comptime boundsOf(@field(attrs, "elem"));
-        bounds.elem = &elem;
+        if (comptime !statesOnlyBytes(@TypeOf(@field(attrs, "elem")))) {
+            const elem = comptime boundsOf(@field(attrs, "elem"));
+            bounds.elem = &elem;
+        }
     }
     return bounds;
 }

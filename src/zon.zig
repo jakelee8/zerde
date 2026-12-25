@@ -8,8 +8,12 @@ const std = @import("std");
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const read_impl = @import("zon_read.zig");
+const untagged = @import("untagged.zig");
 
 const LowSerializer = std.zon.Serializer;
+
+/// An empty list and a struct without written fields are both `.{}`.
+pub const form: untagged.Form = .{ .empty_list_is_empty_object = true };
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = read_impl.ReadConfig;
@@ -44,8 +48,7 @@ pub fn ZonSerializer(comptime Config: type) type {
 
         const Self = @This();
 
-        /// An empty list and a struct without written fields are both `.{}`.
-        pub const empty_list_is_empty_object = true;
+        pub const form = @import("zon.zig").form;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{

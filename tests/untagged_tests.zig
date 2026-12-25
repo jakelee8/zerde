@@ -434,12 +434,18 @@ test "in CBOR a text string and a byte string are two kinds" {
 }
 
 test "in JSON a byte string is a string, decoded as the bytes encoding says" {
-    try expectJsonRead(OnlyBlob, .{}, "\"abc\"", .{ .blob = .{ .bytes = "abc" } });
-    try expectJsonRead(OnlyBlob, .{}, "7", .{ .number = 7 });
-    var out = try jsonBytes(OnlyBlob{ .blob = .{ .bytes = "hi" } }, .{ .bytes = .base64 });
+    const string = try zerde.parseSliceWith(zerde.json, OnlyBlob, allocator, "\"abc\"", .{ .bytes = .string }, .{});
+    defer zerde.free(allocator, string);
+    try std.testing.expectEqualStrings("abc", string.blob.bytes);
+    const number = try zerde.parseSliceWith(zerde.json, OnlyBlob, allocator, "7", .{ .bytes = .string }, .{});
+    try std.testing.expectEqual(@as(i64, 7), number.number);
+    var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
+    try zerde.serializeWith(zerde.json, &out.writer, OnlyBlob{ .blob = .{ .bytes = "hi" } }, .{ .bytes = .base64 }, .{});
     try std.testing.expectEqualStrings("\"aGk=\"", out.written());
-    try expectJsonRead(OnlyBlob, .{ .bytes = .base64 }, "\"aGk=\"", .{ .blob = .{ .bytes = "hi" } });
+    const decoded = try zerde.parseSliceWith(zerde.json, OnlyBlob, allocator, out.written(), .{ .bytes = .base64 }, .{});
+    defer zerde.free(allocator, decoded);
+    try std.testing.expectEqualStrings("hi", decoded.blob.bytes);
 }
 
 // ---- null -------------------------------------------------------------------------------------------------------
@@ -612,9 +618,9 @@ const HoldsKeyed = union(enum) {
 };
 
 test "a tagged union as a payload takes the kinds it is written in" {
-    const held = comptime zerde.reflect.variantKinds(HoldsTagged, .{});
+    const held = comptime zerde.reflect.variantKinds(zerde.cbor, HoldsTagged, .{});
     try std.testing.expect(held[0].eql(kinds(&.{ .string, .object })));
-    const keyed = comptime zerde.reflect.variantKinds(HoldsKeyed, .{});
+    const keyed = comptime zerde.reflect.variantKinds(zerde.cbor, HoldsKeyed, .{});
     try std.testing.expect(keyed[0].eql(kinds(&.{ .integer, .object })));
     try expectJsonRead(HoldsTagged, .{}, "\"idle\"", .{ .state = .idle });
     try expectJsonRead(HoldsTagged, .{}, "{\"busy\": 2}", .{ .state = .{ .busy = 2 } });
@@ -625,15 +631,15 @@ test "a tagged union as a payload takes the kinds it is written in" {
 test "reflection tells an untagged union and what each variant takes" {
     try std.testing.expectEqual(zerde.reflect.unionRepr(Scalar), .untagged);
     try std.testing.expectEqual(zerde.reflect.unionRepr(Num2Tagged), .external);
-    const scalar_kinds = comptime zerde.reflect.variantKinds(Scalar, .{});
+    const scalar_kinds = comptime zerde.reflect.variantKinds(zerde.cbor, Scalar, .{});
     try std.testing.expectEqual(@as(usize, 5), scalar_kinds.len);
     try std.testing.expect(scalar_kinds[0].eql(kinds(&.{.null})));
     try std.testing.expect(scalar_kinds[3].eql(kinds(&.{.float})));
-    const item_kinds = comptime zerde.reflect.variantKinds(Item, .{});
+    const item_kinds = comptime zerde.reflect.variantKinds(zerde.cbor, Item, .{});
     try std.testing.expect(item_kinds[0].eql(kinds(&.{ .null, .bool, .integer, .float, .string })));
     try std.testing.expect(item_kinds[1].eql(kinds(&.{.array})));
     try std.testing.expect(item_kinds[2].eql(kinds(&.{.object})));
-    const text_kinds = comptime zerde.reflect.variantKinds(TextOrBlob, .{});
+    const text_kinds = comptime zerde.reflect.variantKinds(zerde.cbor, TextOrBlob, .{});
     try std.testing.expect(text_kinds[0].eql(kinds(&.{.string})));
     try std.testing.expect(text_kinds[1].eql(kinds(&.{.bytes})));
 }
