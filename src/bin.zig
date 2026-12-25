@@ -502,7 +502,7 @@ fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
 
 fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
-        .comptime_float => try writeLittle(writer, @as(u64, @bitCast(@as(f64, value)))),
+        .comptime_float => try writeLittle(writer, @as(u64, @bitCast(typed.comptimeF64(value)))),
         .float => |info| switch (info.bits) {
             16 => try writeLittle(writer, @as(u16, @bitCast(value))),
             32 => try writeLittle(writer, @as(u32, @bitCast(value))),

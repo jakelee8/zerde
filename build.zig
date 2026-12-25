@@ -397,6 +397,8 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/msgpack_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: msgpack_name_utf8_read.Named" },
         .{ "tests/compile_fail/comptime_float_overflow.zig", "this number has no `f64`; give it a float type that holds it" },
         .{ "tests/compile_fail/comptime_float_underflow.zig", "this number has no `f64`; give it a float type that holds it" },
+        .{ "tests/compile_fail/comptime_float_cbor.zig", "this number has no `f64`; give it a float type that holds it" },
+        .{ "tests/compile_fail/resumable_bson.zig", "a resumable write writes JSON or CBOR, not bson" },
         .{ "tests/compile_fail/resumable_bin.zig", "a resumable write writes JSON or CBOR, not bin" },
         .{ "tests/compile_fail/bson_name_utf8_write.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_write.Named" },
         .{ "tests/compile_fail/bson_name_utf8_read.zig", "a field name is not valid UTF-8, which this format refuses: bson_name_utf8_read.Named" },

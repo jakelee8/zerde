@@ -32,11 +32,16 @@ test "ZON writes every f80 and f128 so that it reads back" {
     }
 }
 
-test "a comptime_float is written as the f64 it rounds to" {
+test "a comptime_float is written as its f64, in ZON as its f128, and canonical JSON refuses to round it" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    const value: comptime_float = 0.1;
-    try zerde.serialize(zerde.json, &out.writer, value);
-    try zerde.serialize(zerde.zon, &out.writer, value);
-    try std.testing.expectEqualStrings("0.10.1", out.written());
+    try zerde.serialize(zerde.msgpack, &out.writer, @as(comptime_float, 0.5));
+    try std.testing.expectEqualSlices(u8, "\xcb\x3f\xe0\x00\x00\x00\x00\x00\x00", out.written());
+
+    out.clearRetainingCapacity();
+    try zerde.serialize(zerde.zon, &out.writer, @as(comptime_float, 1e400));
+    try std.testing.expectEqual(@as(f128, 1e400), try zerde.zon.parseSlice(f128, allocator, out.written()));
+
+    const inexact: comptime_float = 0.1;
+    try std.testing.expectError(error.InexactNumber, zerde.serializeWith(zerde.json, &out.writer, inexact, .{}, .{ .canonical = true }));
 }

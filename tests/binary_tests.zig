@@ -434,6 +434,15 @@ test "bin tells an absent nested optional from a null one" {
     try expectBin(T{ .x = @as(?[]const u8, null), .y = 7 }, .{}, "\x01\x00\x07");
     try expectBin(T{ .x = "a", .y = 7 }, .{ .omit_null_fields = true }, "\x01\x01\x01a\x07");
     try std.testing.expectError(error.InvalidOptionalTag, zerde.bin.parseSlice(T, allocator, "\x02\x07"));
+    // A bad presence byte of either level is named with its field, as is the end of the input.
+    for ([_][]const u8{ "\x02\x07", "\x01\x02\x07", "" }) |input| {
+        var diagnostic: zerde.Diagnostic = .{};
+        try std.testing.expect(std.meta.isError(zerde.parseSliceWithDiagnostics(zerde.bin, T, allocator, input, &diagnostic, .{}, .{})));
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        try diagnostic.format(&text.writer, error.InvalidOptionalTag);
+        try std.testing.expect(std.mem.indexOf(u8, text.written(), "root.x") != null);
+    }
     // What the read holds is released when a later member fails.
     try std.testing.expectError(error.UnexpectedEndOfInput, zerde.bin.parseSlice(T, allocator, "\x01\x01\x01a"));
 }

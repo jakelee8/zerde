@@ -1506,10 +1506,14 @@ MUTANTS = [
     ("typed.zig", "try serializer.beginOptional(field_value != null);\n", ""),
     ("typed.zig", "if (comptime !isNestedOptional(field_type)) {\n                try deserializeFieldValue", "if (true) {\n                try deserializeFieldValue"),
     ("typed.zig", "needed and !@hasDecl(DeserializerType, \"supports_integer_keys\") and !@hasDecl(DeserializerType, \"has_no_names\")", "needed and !@hasDecl(DeserializerType, \"supports_integer_keys\")"),
-    ("typed.zig", "if (comptime std.math.isInf(narrowed) or (narrowed == 0 and value != 0))", "if (comptime (narrowed == 0 and value != 0))"),
-    ("typed.zig", "if (comptime std.math.isInf(narrowed) or (narrowed == 0 and value != 0))", "if (comptime std.math.isInf(narrowed))"),
-    ("zon.zig", "and @bitSizeOf(@TypeOf(value)) > 64)", "and @bitSizeOf(@TypeOf(value)) > 128)"),
-    ("typed.zig", "if (comptime @hasDecl(Format, \"has_no_names\")) @compileError(\"a resumable write", "if (false) @compileError(\"a resumable write"),
+    ("typed.zig", "if (std.math.isInf(narrowed) or (narrowed == 0 and value != 0))", "if ((narrowed == 0 and value != 0))"),
+    ("typed.zig", "if (std.math.isInf(narrowed) or (narrowed == 0 and value != 0))", "if (std.math.isInf(narrowed))"),
+    ("zon.zig", "if (comptime @bitSizeOf(Held) > 64)", "if (comptime @bitSizeOf(Held) > 128)"),
+    ("typed.zig", "if (comptime !@hasDecl(@TypeOf(serializer.*), \"emitStringPart\")) @compileError", "if (false) @compileError"),
+    ("msgpack.zig", "@bitCast(typed.comptimeF64(value))));", "@bitCast(@as(f64, value))));"),
+    ("bin.zig", "@bitCast(typed.comptimeF64(value)))),", "@bitCast(@as(f64, value)))),"),
+    ("cbor.zig", ".comptime_float => try writeFloat(writer, typed.comptimeF64(value)),", ".comptime_float => try writeFloat(writer, @as(f64, value)),"),
+    ("typed.zig", "if (track_diagnostics) noteFieldFailure(field_type, cfg, .{}, deserializer, diagnostics.?, at, err, field_name);", "if (false) noteFieldFailure(field_type, cfg, .{}, deserializer, diagnostics.?, at, err, field_name);"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

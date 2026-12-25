@@ -9,7 +9,7 @@
 //!
 //! The same typed walk writes the value as `zerde.serializeWith` does, so every rule of the schema (keys, field
 //! order, optional policy, determinism, text checks) holds and the bytes are the same. Not supported, each a
-//! compile error: extras, encode hooks and a format's sequence fast path (`bin`). The value must be the same in
+//! compile error: extras, encode hooks and every format but JSON and CBOR. The value must be the same in
 //! every call, and the window is the only place output goes.
 //!
 //! `Decoder(T, serde_cfg, cbor_cfg)` is the same for a read: strict CBOR fed in chunks, as a request body arrives,

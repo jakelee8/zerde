@@ -192,8 +192,9 @@ pub fn serializeResumable(
     state: *ResumeState,
 ) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
-    // No level holds a presence byte or a tag written ahead of its value, so a step that stops between them writes it twice.
-    if (comptime @hasDecl(Format, "has_no_names")) @compileError("a resumable write writes JSON or CBOR, not " ++ @typeName(Format));
+    // Only their serializers write a text in parts. The others also keep no level for what they write ahead of a value (a
+    // presence byte, a tag), or write their whole document at the end.
+    if (comptime !@hasDecl(@TypeOf(serializer.*), "emitStringPart")) @compileError("a resumable write writes JSON or CBOR, not " ++ @typeName(Format));
     try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 
@@ -402,10 +403,8 @@ fn beginMember(serializer: anytype, comptime T: type, comptime name: []const u8,
 }
 
 /// The format's own write of a whole list, array or union (`serializeWhole`), when it has one: whether it wrote the value.
-fn writeWhole(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype, comptime resumable: bool) !bool {
-    const SerializerType = @TypeOf(serializer.*);
-    if (comptime !@hasDecl(SerializerType, "serializeWhole")) return false;
-    if (comptime resumable) @compileError("a resumable write cannot use the fast path of " ++ @typeName(SerializerType));
+fn writeWhole(serializer: anytype, comptime T: type, value: T, comptime cfg: anytype) !bool {
+    if (comptime !@hasDecl(@TypeOf(serializer.*), "serializeWhole")) return false;
     return serializer.serializeWhole(T, value, cfg);
 }
 
@@ -486,16 +485,9 @@ fn serializeValue(
             try reserveRoom(rc, atomic_room);
             try serializer.emitInteger(value);
         },
-        .float => {
+        .float, .comptime_float => {
             try reserveRoom(rc, atomic_room);
             try serializer.emitFloat(value);
-        },
-        // Written as the `f64` it rounds to, which every format has. One that rounds to infinity, or to zero, is another number.
-        .comptime_float => {
-            const narrowed: f64 = value;
-            if (comptime std.math.isInf(narrowed) or (narrowed == 0 and value != 0)) @compileError("this number has no `f64`; give it a float type that holds it");
-            try reserveRoom(rc, atomic_room);
-            try serializer.emitFloat(narrowed);
         },
         .optional => |info| {
             if (@typeInfo(info.child) == .optional) {
@@ -534,7 +526,7 @@ fn serializeValue(
         .@"union" => |info| {
             if (info.tag_type == null) @compileError("a union without a tag type cannot be serialized: " ++ @typeName(T));
             comptime meta.checkUnionRepr(T, cfg);
-            if (try writeWhole(serializer, T, value, cfg, resumable)) return;
+            if (try writeWhole(serializer, T, value, cfg)) return;
             if (comptime meta.unionRepr(T) == .untagged) return serializeUntagged(serializer, value, cfg, Format, order_policy, rc);
             // Externally tagged: a variant without a payload is its key; any other is a map of one
             // entry, the key and the payload. A key is the variant's name, or an integer when the
@@ -586,7 +578,7 @@ fn serializeValue(
                 return;
             }
 
-            if (try writeWhole(serializer, T, value, cfg, resumable)) return;
+            if (try writeWhole(serializer, T, value, cfg)) return;
 
             try serializeItems(serializer, info.child, value[0..], cfg, Format, order_policy, rc);
         },
@@ -597,7 +589,7 @@ fn serializeValue(
                     return;
                 }
 
-                if (try writeWhole(serializer, T, value, cfg, resumable)) return;
+                if (try writeWhole(serializer, T, value, cfg)) return;
 
                 try serializeItems(serializer, info.child, value, cfg, Format, order_policy, rc);
             },
@@ -797,6 +789,14 @@ fn serializeValue(
         },
         else => @compileError("zerde cannot serialize " ++ @typeName(T)),
     }
+}
+
+/// The `f64` a format without a wider float writes a `comptime_float` as. One that `f64` rounds to infinity, or to zero, is
+/// another number, so it is refused when compiled.
+pub fn comptimeF64(comptime value: comptime_float) f64 {
+    const narrowed: f64 = value;
+    if (std.math.isInf(narrowed) or (narrowed == 0 and value != 0)) @compileError("this number has no `f64`; give it a float type that holds it");
+    return narrowed;
 }
 
 /// Whether `value` is one of the values a non-exhaustive enum has no name for, which every format writes as its number.
@@ -2178,10 +2178,17 @@ fn deserializeStruct(
             // Every member is there, so the outer null of a nested optional is a presence byte of its own.
             if (comptime !isNestedOptional(field_type)) {
                 try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
-            } else if (try readNullIfPresent(deserializer)) {
-                try s.none(field_type, &@field(dest.*, field_name));
             } else {
-                try deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+                const at = startOf(deserializer, track_diagnostics);
+                const absent = readNullIfPresent(deserializer) catch |err| {
+                    if (track_diagnostics) noteFieldFailure(field_type, cfg, .{}, deserializer, diagnostics.?, at, err, field_name);
+                    return err;
+                };
+                if (absent) {
+                    try s.none(field_type, &@field(dest.*, field_name));
+                } else {
+                    try deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+                }
             }
             ordered_seen[i] = true;
         }
@@ -2683,12 +2690,24 @@ pub fn deserializeFieldValue(
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
     deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc) catch |err| {
-        if (track_diagnostics) {
-            noteFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err);
-            diagnostics.?.unwindField(field_name);
-        }
+        if (track_diagnostics) noteFieldFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err, field_name);
         return err;
     };
+}
+
+/// `noteFailure` of the value of a field, which adds the field to the path.
+fn noteFieldFailure(
+    comptime T: type,
+    comptime cfg: anytype,
+    comptime bounds: meta.Bounds,
+    deserializer: anytype,
+    diagnostics: *diagnostic_mod.Diagnostic,
+    at: anytype,
+    err: anyerror,
+    comptime field_name: []const u8,
+) void {
+    noteFailure(T, cfg, bounds, deserializer, diagnostics, at, err);
+    diagnostics.unwindField(field_name);
 }
 
 /// The payload of a variant of an untagged union. It has no name on the wire, so a failure adds no path segment. A mismatch of

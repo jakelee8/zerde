@@ -76,7 +76,8 @@ pub fn ZonSerializer(comptime Config: type) type {
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
             // std renders into a buffer that holds the digits of any `f64`, and writes `(float)` for a longer text.
-            if (comptime @typeInfo(@TypeOf(value)) == .float and @bitSizeOf(@TypeOf(value)) > 64) return writeWideFloat(&self.low, value);
+            const Held = if (@TypeOf(value) == comptime_float) f128 else @TypeOf(value);
+            if (comptime @bitSizeOf(Held) > 64) return writeWideFloat(&self.low, @as(Held, value));
             try self.low.float(value);
         }
 
