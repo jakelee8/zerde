@@ -1073,8 +1073,13 @@ pub const Scalar = union(enum) {
 };
 
 pub fn classifyScalar(text: []const u8) Scalar {
-    // No word below that starts with a letter is longer than `false`, and no number starts with one.
-    if (text.len > "false".len and std.ascii.isAlphabetic(text[0])) return .string;
+    // The first character tells most text apart from all else: a number starts with a digit, a sign or a point, and each word
+    // below with one of these letters and is no longer than `false`.
+    if (text.len != 0) switch (text[0]) {
+        '0'...'9', '+', '-', '.', '~' => {},
+        'n', 'N', 't', 'T', 'f', 'F', 'y', 'Y', 'o', 'O' => if (text.len > "false".len) return .string,
+        else => return .string,
+    };
     if (parseNull(text)) return .null;
     if (parseBool(text)) |value| return .{ .bool = value };
     if (parseBoolWord(text)) |value| return .{ .bool_word = value };
