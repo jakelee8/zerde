@@ -276,11 +276,13 @@ const Parser = struct {
                 entry = .explicit;
             } else {
                 try checkStart(line.content, .block);
-                entry = .{ .keyed = try self.splitEntry(line.content) orelse {
-                    // A collection here is a key, which `scanValue` refuses as one, or else a line that no node takes.
-                    if (line.content[0] == '[' or line.content[0] == '{') _ = try self.scanValue(line.content, .block, indent + 1);
-                    break;
-                } };
+                entry = .{
+                    .keyed = try self.splitEntry(line.content) orelse {
+                        // A collection here is a key, which `scanValue` refuses as one, or else a line that no node takes.
+                        if (line.content[0] == '[' or line.content[0] == '{') _ = try self.scanValue(line.content, .block, indent + 1);
+                        break;
+                    },
+                };
             }
         }
 
