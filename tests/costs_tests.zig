@@ -479,3 +479,47 @@ test "a streaming canonical JSON write refuses a repeated empty key" {
     defer out.deinit();
     try std.testing.expectError(error.DuplicateField, zerde.serializeWith(zerde.json, &out.writer, Pairs{ .second = "" }, .{}, .{ .canonical = true }));
 }
+
+test "YAML reads deep flow collections, blank lines in a scalar and long folded scalars in proportion to the text" {
+    const size = 1 << 20;
+    const Case = struct { []const u8, []const u8, []const u8, ?anyerror };
+    const cases = [_]Case{
+        // Start, what repeats up to `size` bytes, end, and the error of the read.
+        .{ "a: ", "[", "", error.YamlNestingTooDeep },
+        .{ "a: ", "{b: ", "", error.YamlNestingTooDeep },
+        .{ "a: |\n", "\n", "  x\n", null },
+        .{ "a: >+\n x\n", "\n", "", null },
+        .{ "a: \"x\n", "\n", "  y\"\n", null },
+        .{ "a: x\n", "\n", "  y\n", null },
+        // The blank lines that no scalar takes are read twice.
+        .{ "a: x\n", "\n", "b: 1\n", null },
+        .{ "a: x\n", " y\n", "", null },
+        .{ "a: >\n", " y\n", "", null },
+        .{ "a: \"", "y\\\n ", "\"\n", null },
+        .{ "a: [x", "\n # c\n", " ]\n", null },
+    };
+    for (cases) |case| {
+        const start, const repeated, const end, const refusal = case;
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.appendSlice(allocator, start);
+        while (input.items.len < size) try input.appendSlice(allocator, repeated);
+        try input.appendSlice(allocator, end);
+
+        var counting: Counting = .{};
+        const started = std.Io.Clock.awake.now(std.testing.io);
+        const result = zerde.value.parseSlice(zerde.yaml, counting.allocatorOf(), input.items);
+        const elapsed = started.durationTo(std.Io.Clock.awake.now(std.testing.io));
+        if (@import("builtin").mode == .fast) try std.testing.expect(elapsed.toMilliseconds() < 200);
+        if (refusal) |expected| {
+            try std.testing.expectError(expected, result);
+        } else {
+            var value = try result;
+            value.deinit(counting.allocatorOf());
+        }
+        errdefer std.debug.print("{s}{s}...: {d} bytes at the peak\n", .{ start, repeated, counting.peak });
+        // The document and the value each hold the text of a scalar once, in a list that grows by half.
+        try std.testing.expect(counting.peak <= 5 * input.items.len);
+        try std.testing.expectEqual(@as(usize, 0), counting.used);
+    }
+}
