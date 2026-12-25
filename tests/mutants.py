@@ -1689,6 +1689,10 @@ MUTANTS = [
     ("wire.zig", "            .literals = a.literals.most(b.literals),\n", ""),
     ("wire.zig", " + amountOf(cost.literals, limits);\n            }", ";\n            }"),
     ("wire.zig", "tighter(len, limits.max_string_len)", "tighter(len * 0, limits.max_string_len)"),
+    # A BSON integer field takes a whole double.
+    ("bson.zig", "        pub fn readInt(self: *Self, comptime T: type) !T {", "        pub fn readIntUnused(self: *Self, comptime T: type) !T {"),
+    ("bson.zig", "if (@trunc(value) != value or @abs(value) > 0x1p53) return error.UnexpectedType;", "if (@abs(value) > 0x1p53) return error.UnexpectedType;"),
+    ("bson.zig", "if (@trunc(value) != value or @abs(value) > 0x1p53) return error.UnexpectedType;", "if (@trunc(value) != value or @abs(value) > 0x1p54) return error.UnexpectedType;"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

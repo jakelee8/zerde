@@ -403,6 +403,18 @@ pub fn BsonDeserializer(comptime Config: type) type {
             };
         }
 
+        /// An integer field takes an int32, an int64, and a double that holds a whole number at most 2^53 from zero: JavaScript
+        /// sends a number beyond 32 bits only as a double.
+        pub fn readInt(self: *Self, comptime T: type) !T {
+            var number = try self.readNumber();
+            if (number == .float) {
+                const value = number.float;
+                if (@trunc(value) != value or @abs(value) > 0x1p53) return error.UnexpectedType;
+                number = .{ .integer = @intFromFloat(value) };
+            }
+            return typed.decodeIntNumber(T, number);
+        }
+
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
             try self.expectType(.string);

@@ -453,3 +453,17 @@ test "a root YAML block scalar with an indentation indicator is read as its writ
     try expectRead(zerde.yaml, []const u8, " a\nb", "|2-\n   a\n  b\n");
     try expectRead(zerde.yaml, []const u8, "\na\nb", "|-\n\n  a\n  b\n");
 }
+
+test "a BSON integer field takes the double that JavaScript sends a large number as" {
+    // bson 8.0.0 (npm): BSON.serialize({big: 2**40, neg: -(2**53), small: 5, half: 1.5})
+    const input = hex("3800000001626967000000000000007042016e65670000000000000040c310736d616c6c00050000000168616c6600000000000000f83f00");
+    const Nums = struct { big: u64, neg: i64, small: u8, half: f64 };
+    const decoded = try zerde.parseSlice(zerde.bson, Nums, std.testing.allocator, &input);
+    try std.testing.expectEqualDeep(Nums{ .big = 1 << 40, .neg = -(1 << 53), .small = 5, .half = 1.5 }, decoded);
+    // A double that is not whole, and one past 2^53, are no integers; one that the field cannot hold overflows.
+    try expectRefused(zerde.bson, struct { half: i64 }, error.UnexpectedType, &input);
+    try expectRefused(zerde.bson, struct { big: u32 }, error.IntegerOverflow, &input);
+    // {"a": 2^53 + 2}, a double, and {"a": NaN}.
+    try expectRefused(zerde.bson, struct { a: u64 }, error.UnexpectedType, &hex("10000000016100010000000000404300"));
+    try expectRefused(zerde.bson, struct { a: u64 }, error.UnexpectedType, &hex("10000000016100000000000000f87f00"));
+}

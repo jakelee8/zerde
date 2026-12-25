@@ -280,7 +280,7 @@ test "a nested optional field tells an absent field from null" {
 
 // ---- strict integers ----------------------------------------------------------------------
 
-test "an integer field refuses a float in CBOR, MessagePack, BSON, YAML and TOML, whole or not" {
+test "an integer field refuses a float in CBOR, MessagePack, YAML and TOML, whole or not, and BSON a part of one" {
     try expectCborError(u8, error.UnexpectedType, &.{ 0xf9, 0x3c, 0x00 }); // 1.0 as half
     try expectCborError(u8, error.UnexpectedType, &.{ 0xfa, 0x40, 0x00, 0x00, 0x00 }); // 2.0 as single
     try expectCborError(u64, error.UnexpectedType, &.{ 0xfb, 0x43, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }); // 2^64 as double
@@ -291,7 +291,7 @@ test "an integer field refuses a float in CBOR, MessagePack, BSON, YAML and TOML
     try std.testing.expectError(error.UnexpectedType, zerde.toml.parseSlice(Count, allocator, "count = 2.0\n"));
     var bson_out: std.Io.Writer.Allocating = .init(allocator);
     defer bson_out.deinit();
-    try zerde.bson.serialize(&bson_out.writer, struct { count: f64 }{ .count = 2.0 });
+    try zerde.bson.serialize(&bson_out.writer, struct { count: f64 }{ .count = 2.5 });
     try std.testing.expectError(error.UnexpectedType, zerde.bson.parseSlice(Count, allocator, bson_out.written()));
 }
 

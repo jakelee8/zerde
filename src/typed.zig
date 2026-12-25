@@ -1658,12 +1658,12 @@ fn readIntOf(comptime T: type, deserializer: anytype) anyerror!T {
     return decodeIntNumber(T, try deserializer.readNumber());
 }
 
-fn decodeIntNumber(comptime T: type, number: Number) Error!T {
+pub fn decodeIntNumber(comptime T: type, number: Number) Error!T {
     return switch (number) {
         .integer => |n| std.math.cast(T, n) orelse error.IntegerOverflow,
         // A float is not an integer even when its value is whole: `1.0` and `1` are different
         // tokens in CBOR, and accepting one for the other turns a type error into a silent cast. (JSON, whose
-        // numbers have one type, and ZON have their own `readInt`.)
+        // numbers have one type, and ZON have their own `readInt`, as has BSON for JavaScript's doubles.)
         .float => error.UnexpectedType,
     };
 }
