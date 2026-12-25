@@ -281,3 +281,20 @@ test "the bytes of a YAML !!binary node are copied into the caller's memory" {
     const got = try zerde.parseSliceAliased(zerde.yaml, struct { a: zerde.ByteString }, arena.allocator(), "a: !!binary aGk=\n");
     try std.testing.expectEqualStrings("hi", got.a.bytes);
 }
+
+// ---- the document marker ------------------------------------------------------------------------------------------
+
+test "a YAML scalar or flow collection may follow `---` on its line" {
+    try expectAll(&.{
+        .{ "--- 1\n", "1" },
+        .{ "---\ta\nb\n...\n", "\"a b\"" },
+        .{ "--- |\n  a\n", "\"a\\n\"" },
+        .{ "--- >-\na\nb\n", "\"a b\"" },
+        .{ "--- \"a\nb\" # c\n", "\"a b\"" },
+        .{ "--- [1,\n2]\n", "[1,2]" },
+        .{ "# c\n--- {a: 1}\n", "{\"a\":1}" },
+    });
+    try expectRefusedAll(error.UnexpectedToken, &.{ "--- a: 1\n", "--- \"a\": 1\n", "--- [a]: 1\n", "--- - a\n" });
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "--- ? a\n", "--- !!str a\n", "--- &x a\n", "--- 1\n--- 2\n", "a\n--- b\n" });
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{"--- [a]\nb: 1\n"});
+}

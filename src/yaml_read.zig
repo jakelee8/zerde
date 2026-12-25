@@ -161,6 +161,8 @@ const Parser = struct {
     next: usize,
     /// Where the one document is: before its first line or marker, in it, or behind its `...`.
     state: enum { before, started, ended } = .before,
+    /// Whether the first line at hand is what follows `---` on its line.
+    on_marker: bool = false,
     /// The collections open around the node being read.
     depth: usize = 0,
     /// Input offset of a failure that is not at the line at hand.
@@ -199,7 +201,12 @@ const Parser = struct {
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
-        const root = try self.parseNode(0);
+        // Behind `---` on its line stands a scalar or a flow collection: a block collection starts on a line of its own.
+        const root = if (self.on_marker) blk: {
+            const value = try self.parseInlineValue(self.current.?.content, 0);
+            try self.advance();
+            break :blk value;
+        } else try self.parseNode(0);
         // A line that no node took is misplaced, or continues a scalar of more than one line.
         if (self.current != null) return error.InvalidYamlIndentation;
         return .{ .root = root };
@@ -839,10 +846,13 @@ const Parser = struct {
                 // A directive.
                 if (content[0] == '%') return error.UnsupportedYamlFeature;
                 if (isMarker(content, "---")) {
-                    // A second document, or content on the marker's line.
-                    if (self.state != .before or !isComment(content[3..])) return error.UnsupportedYamlFeature;
+                    // A second document.
+                    if (self.state != .before) return error.UnsupportedYamlFeature;
                     self.state = .started;
-                    continue;
+                    if (isComment(content[3..])) continue;
+                    self.on_marker = true;
+                    self.current = .{ .indent = indent, .content = trimStart(content[3..]) };
+                    return;
                 }
                 if (isMarker(content, "...")) {
                     if (!isComment(content[3..])) return error.UnsupportedYamlFeature;

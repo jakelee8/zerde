@@ -210,8 +210,9 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnsupportedYamlFeature, "%YAML 1.2\n---\na: 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n---\nb: 2\n" },
         .{ error.UnsupportedYamlFeature, "---\n---\n" },
-        .{ error.UnsupportedYamlFeature, "--- 1\n" },
-        .{ error.UnsupportedYamlFeature, "---\t1\n" },
+        // A block collection does not start on the marker's line.
+        .{ error.UnexpectedToken, "--- a: 1\n" },
+        .{ error.UnexpectedToken, "--- - 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n---\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n...\nb: 2\n" },
         .{ error.UnsupportedYamlFeature, "[1]\n%x\n" },
