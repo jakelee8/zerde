@@ -214,17 +214,9 @@ const Parser = struct {
     /// at least `min_indent`.
     fn parseNode(self: *Parser, min_indent: usize) Error!Node {
         const line = self.current.?;
-        if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
-        if (isExplicitKeyLine(line.content)) return .{ .table = try self.parseMap(line.indent, .explicit) };
-
-        // A block scalar and a tagged one are no keys, and neither starts with what `checkStart` refuses.
-        if (isBlockHeader(line.content) or isBinaryTag(line.content, .block)) {
-            const value = try self.parseInlineValue(line.content, min_indent);
-            try self.advance();
-            return value;
-        }
-        try checkStart(line.content, .block);
         const value = switch (line.content[0]) {
+            // A block scalar and a tagged one are no keys.
+            '|', '>', '!' => try self.parseInlineValue(line.content, min_indent),
             // A quoted scalar is a key when its colon follows on the line where it starts, and a value otherwise.
             '"', '\'' => blk: {
                 const quoted = try self.parseQuoted(line.content, min_indent);
@@ -235,6 +227,9 @@ const Parser = struct {
                 break :blk Node{ .string = quoted.token };
             },
             else => blk: {
+                if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
+                if (isExplicitKeyLine(line.content)) return .{ .table = try self.parseMap(line.indent, .explicit) };
+                try checkStart(line.content, .block);
                 if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, .{ .keyed = first }) };
                 break :blk try self.parseInlineValue(line.content, min_indent);
             },
@@ -379,7 +374,9 @@ const Parser = struct {
     /// (YAML 1.2.2 sections 6.1 and 8.2.1).
     fn enterRest(self: *Parser, indent: usize, content: []const u8, rest: []const u8) void {
         const column = content.len - rest.len;
-        self.current = .{ .indent = indent + column, .content = rest, .opens_block = std.mem.findScalar(u8, content[1..column], '\t') == null };
+        var opens = true;
+        for (content[1..column]) |char| opens = opens and char != '\t';
+        self.current = .{ .indent = indent + column, .content = rest, .opens_block = opens };
     }
 
     /// The key at the start of `content` and what follows its colon, or null when `content` is not the entry of a mapping.
@@ -411,9 +408,12 @@ const Parser = struct {
 
     /// The value at the start of `text`, which is not empty. It may go on over further lines that are indented by at least
     /// `min_indent`.
-    fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: usize) Error!Scanned {
-        if (context == .block and isBlockHeader(text)) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent) }, .rest = "" };
-        if (isBinaryTag(text, context)) return self.parseBinary(text, context, min_indent);
+    inline fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: usize) Error!Scanned {
+        switch (text[0]) {
+            '|', '>' => if (context == .block) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent) }, .rest = "" },
+            '!' => if (isBinaryTag(text, context)) return self.parseBinary(text, context, min_indent),
+            else => {},
+        }
         try checkStart(text, context);
         switch (text[0]) {
             '"', '\'' => {
@@ -479,9 +479,29 @@ const Parser = struct {
 
     /// The plain scalar at the start of `first`, borrowed from the input unless it goes over more than one line. It goes on
     /// while a further line is indented by at least `min_indent` and no comment ended it; the line breaks are folded.
-    fn parsePlain(self: *Parser, first: []const u8, comptime context: Context, min_indent: usize) Error!ScannedText {
+    inline fn parsePlain(self: *Parser, first: []const u8, comptime context: Context, min_indent: usize) Error!ScannedText {
         const head = std.mem.trimEnd(u8, first[0..try plainEnd(first, context)], " \t");
-        var rest = first[head.len..];
+        const rest = first[head.len..];
+        if (rest.len == 0 and self.mayGoOn(min_indent)) return self.parseFurtherLines(head, context, min_indent);
+        return .{ .token = .{ .bytes = head, .allocated = false }, .rest = rest };
+    }
+
+    /// Whether the next line is indented enough, or has to be read to tell: most lines that end a scalar are seen here.
+    inline fn mayGoOn(self: *const Parser, min_indent: usize) bool {
+        const input = self.input;
+        var at = self.next;
+        const least = at + min_indent;
+        while (at < least and at < input.len and input[at] == ' ') : (at += 1) {}
+        if (at >= input.len) return false;
+        return at >= least or switch (input[at]) {
+            '\t', '\r', '\n' => true,
+            else => false,
+        };
+    }
+
+    /// The plain scalar that starts with `head`, which ends its line.
+    noinline fn parseFurtherLines(self: *Parser, head: []const u8, comptime context: Context, min_indent: usize) Error!ScannedText {
+        var rest = head[head.len..];
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.storage.allocator);
         while (rest.len == 0) {
@@ -516,13 +536,8 @@ const Parser = struct {
         while (start < input.len) : (blank += 1) {
             var indent: usize = 0;
             while (start + indent < input.len and input[start + indent] == ' ') : (indent += 1) {}
-            // Most lines that end a scalar are seen here, before they are scanned to their end.
-            if (indent < min_indent and start + indent < input.len) switch (input[start + indent]) {
-                '\t', '\r', '\n' => {},
-                else => return null,
-            };
             const end = try self.lineEnd(start);
-            const next = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+            const next = afterBreak(input, end);
             const content = std.mem.trim(u8, input[start + indent .. end], " \t");
             if (content.len != 0) {
                 if (indent < min_indent) return null;
@@ -617,7 +632,7 @@ const Parser = struct {
                 broken = end < input.len;
                 blank = 0;
             }
-            start = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+            start = afterBreak(input, end);
             self.next = start;
         }
 
@@ -754,7 +769,8 @@ const Parser = struct {
                     chunk_start = index;
                 } else if (char == quote) {
                     var token: StringToken = undefined;
-                    if (text.ptr == first.ptr and chunk_start == 1) {
+                    // A further line starts its chunk at 0, and each escape ends one past 1.
+                    if (chunk_start == 1) {
                         token = .{ .bytes = text[1..index], .allocated = false };
                     } else {
                         try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
@@ -888,19 +904,18 @@ const Parser = struct {
 
     /// The next physical line of the input, without its break, and null at the end. A control character other than a tab is
     /// refused.
-    fn nextLine(self: *Parser) Error!?[]const u8 {
+    inline fn nextLine(self: *Parser) Error!?[]const u8 {
         const input = self.input;
         const start = self.next;
         if (start >= input.len) return null;
         const end = try self.lineEnd(start);
-        // CRLF is one break.
-        self.next = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+        self.next = afterBreak(input, end);
         return input[start..end];
     }
 
     /// Where the line that starts at `start` ends: at its break, or at the end of the input. A control character other than a
     /// tab is refused.
-    fn lineEnd(self: *Parser, start: usize) Error!usize {
+    inline fn lineEnd(self: *Parser, start: usize) Error!usize {
         const input = self.input;
         var end = findControl(input, start);
         while (end < input.len and input[end] != '\n' and input[end] != '\r') : (end = findControl(input, end + 1)) {
@@ -912,6 +927,11 @@ const Parser = struct {
         return end;
     }
 };
+
+/// Where the line after the one that ends at `end` starts. CRLF is one break.
+inline fn afterBreak(input: []const u8, end: usize) usize {
+    return end + 1 + @intFromBool(end + 1 < input.len and input[end] == '\r' and input[end + 1] == '\n');
+}
 
 /// The index of the first control character, DEL included, at or after `from`, or the length of `bytes`.
 fn findControl(bytes: []const u8, from: usize) usize {
@@ -975,7 +995,7 @@ const binary_tag = "!!binary";
 
 /// Whether `text` starts with the one tag that is read.
 fn isBinaryTag(text: []const u8, comptime context: Context) bool {
-    return std.mem.startsWith(u8, text, binary_tag) and endsIndicator(text, binary_tag.len, context);
+    return text[0] == '!' and std.mem.startsWith(u8, text, binary_tag) and endsIndicator(text, binary_tag.len, context);
 }
 
 fn isExplicitKeyLine(content: []const u8) bool {

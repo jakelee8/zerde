@@ -331,3 +331,42 @@ test "a fault of a YAML block scalar is reported at its line" {
         try std.testing.expectEqual(@as(?usize, case[1]), diagnostic.location.offset);
     }
 }
+
+test "YAML refuses what follows a scalar key behind `? `, and a `:` that is not at its column" {
+    try expectRefusedAll(error.UnexpectedToken, &.{"? \"a\" b\n: 1\n"});
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "? \"a\"\n : b\n", "? a\n:b\n" });
+}
+
+test "a YAML !!binary without a scalar is empty in a flow collection, and takes no line of its parent" {
+    const got = try zerde.parseSlice(zerde.yaml, struct { a: zerde.ByteString, b: u8 }, allocator, "a: !!binary |\nb: 1\n");
+    defer zerde.free(allocator, got);
+    try std.testing.expectEqual(@as(usize, 0), got.a.bytes.len);
+    for ([_][]const u8{ "[!!binary , !!binary]", "{a: !!binary, b: !!binary }" }) |input| {
+        var value = try zerde.value.parseSlice(zerde.yaml, allocator, input);
+        defer value.deinit(allocator);
+        const first = if (value == .array) value.array[0] else value.object[0].value;
+        try std.testing.expectEqualStrings("", first.bytes.bytes);
+    }
+}
+
+test "a YAML block scalar takes one indentation indicator, ends at a marker, and counts its widest blank line" {
+    try expectRefusedAll(error.UnexpectedToken, &.{"a: |12\n  one\n"});
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{"|\none\n---\n"});
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{"a: |\n     \n \n   one\n"});
+}
+
+test "a repeated key of a YAML flow mapping is reported at its place" {
+    var diagnostic: zerde.Diagnostic = .{};
+    try std.testing.expectError(error.DuplicateField, zerde.parseSliceWithDiagnostics(zerde.yaml, struct {}, allocator, "a: {b: 1,\n  b: 2}\n", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?usize, 12), diagnostic.location.offset);
+}
+
+test "a YAML !!binary node goes to a variant that is a byte array" {
+    const Either = union(enum) {
+        fixed: [2]u8,
+        number: u8,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const got = try zerde.parseSlice(zerde.yaml, Either, allocator, "!!binary aGk=");
+    try std.testing.expectEqualStrings("hi", &got.fixed);
+}
