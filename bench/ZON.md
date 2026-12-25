@@ -32,7 +32,7 @@ The current large case produces a canonical parse input of about `102.85 MiB` fo
 
 Changes since previous run: the reader checks and walks Zig's syntax tree itself, in place of `std.zig.ZonGen`, whose cost an input could choose. A parse takes 5% to 11% longer. A count of instructions put the cost of the check at 8% for a document of some 4 KB. Writes are level.
 
-Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench zon`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. So its large rows do not compare with those of other entries. The `std.zon` rows are the control.
+Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench zon`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `std.zon` rows are the control.
 
 | Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
 | --- | --- | ---: | ---: | ---: |

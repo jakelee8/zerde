@@ -30,9 +30,9 @@ The current large case produces a canonical YAML parse input of about `118.01 Mi
 
 ## 2026-12-25 - 75ae4ff
 
-Changes since previous run: one pass over a scalar finds what makes it a number, only a string whose first byte can start a number is tested as one, and `max_items` bounds the tree. The large parse takes 11% less, for a cause that was not looked for, and the small and medium parse take up to 3% longer. Writes take 4% to 6% less.
+Changes since previous run: one pass over a scalar finds what makes it a float, only a string whose first byte can start a number is tested as one, and `max_items` bounds the tree. The large parse takes 11% less, for a cause that was not looked for, and the small and medium parse take up to 3% longer. Writes take 4% to 6% less, while the write of the control moved by up to 5%. The commit `b87a1b5` counted 2.9% fewer instructions for a write, so the rest is not explained. One of the three runs was disturbed: its medium write of the control took 29% longer.
 
-Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench yaml`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 logs in place of 450,000. So its large rows do not compare with those of other entries. The `zig-yaml` rows are the control.
+Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench yaml`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 logs in place of 450,000. Compare the figures only with each other. The `zig-yaml` rows are the control.
 
 | Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
 | --- | --- | ---: | ---: | ---: |
