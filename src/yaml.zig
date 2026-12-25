@@ -482,25 +482,23 @@ fn readsAsString(text: []const u8) bool {
     // word, which a YAML 1.1 parser takes for a bool.
     if (read_impl.classifyScalar(text) != .string) return false;
     return switch (text[0]) {
-        '0'...'9', '+', '-', '.' => !maybeYaml11(text),
+        '0'...'9', '+', '-', '.' => !maybeNumber(text),
         else => true,
     };
 }
 
-/// Whether `text`, which starts with a digit, a sign or a point, may be a number or a date to a YAML 1.1 parser. Such parsers drop each
-/// `_` of a number, wherever it stands, and differ in what they take then. So a text with a `_` and no other character than those of
-/// numbers counts as one, and so does a text of digits and `-` whose fifth character is a `-`. A number in base 60 and a time hold a
-/// `:`, which no plain scalar does.
-fn maybeYaml11(text: []const u8) bool {
-    var separator = false;
-    var date = text.len > 4 and text[4] == '-';
+/// Whether some parser may take `text`, which starts with a digit, a sign or a point, for a number or a date: it holds only characters
+/// that those hold, and fewer than two points. The parsers of YAML 1.1 and 1.2 drop a `_`, take a prefix or take a sign each in its own
+/// way (`0x_1f`, `0B1_`, `0b+1`, `._e1`), so no grammar of a number would do. A number in base 60 and a time hold a `:`, which no
+/// plain scalar does.
+fn maybeNumber(text: []const u8) bool {
+    var points: usize = 0;
     for (text) |char| switch (char) {
-        '0'...'9', '-' => {},
-        '_' => separator = true,
-        'a'...'f', 'A'...'F', 'x', 'X', 'o', 'O', '+', '.' => date = false,
+        '0'...'9', 'a'...'f', 'A'...'F', 'x', 'X', 'o', 'O', '_', '+', '-' => {},
+        '.' => points += 1,
         else => return false,
     };
-    return separator or date;
+    return points < 2;
 }
 
 fn isPlainScalarString(value: []const u8) bool {
