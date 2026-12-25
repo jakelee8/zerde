@@ -320,6 +320,10 @@ test "a tab does not indent a YAML block collection behind `-`, `?` or `:`" {
     });
 }
 
+test "a YAML comment may stand behind a tab" {
+    try expectAll(&.{.{ "\t# c\na:\n \t# c\n  b: 1\n\t# c\n", "{\"a\":{\"b\":1}}" }});
+}
+
 test "a fault of a YAML block scalar is reported at its line" {
     for ([_]struct { []const u8, usize }{ .{ "a: |\n     \n  one\n", 13 }, .{ "a: |\n  x\n \t\n", 10 } }) |case| {
         var diagnostic: zerde.Diagnostic = .{};

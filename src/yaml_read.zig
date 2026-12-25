@@ -855,6 +855,8 @@ const Parser = struct {
             while (indent < line.len and line[indent] == ' ') : (indent += 1) {}
             if (indent == line.len) continue;
             if (line[indent] == '\t') {
+                // A tab may stand before a comment (6.6), and nothing else is indented by one.
+                if (trimStart(line[indent..])[0] == '#') continue;
                 self.failure_offset = self.offsetOf(line) + indent;
                 return error.InvalidYamlIndentation;
             }
