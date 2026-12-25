@@ -121,6 +121,13 @@ pub const Number = union(enum) {
     float: f64,
 };
 
+/// What a deserializer's `beginList` found: a list that has begun, with its length when the format states it, or a null, which
+/// is taken and stands for an empty list. Its `beginMap` says the same of a map with a `bool`, false for a null.
+pub const ListStart = union(enum) {
+    none,
+    items: ?usize,
+};
+
 pub const ObjectFieldLookup = union(enum) {
     end,
     field_index: usize,
@@ -1840,7 +1847,15 @@ fn deserializePointer(
             }
             if (comptime @TypeOf(rc) != NoRead) return resume_read.list(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
 
-            const known_len = try beginArrayWithKnownLen(deserializer);
+            const known_len = switch (try deserializer.beginList()) {
+                .items => |len| len,
+                // A field default is not used: the input stated a value.
+                .none => {
+                    try checkLength(bounds, 0);
+                    dest.* = try s.list(T, try allocator.alloc(Out(info.child), 0));
+                    return;
+                },
+            };
             if (known_len) |len| {
                 // Bounds are checked before the allocation they exist to limit.
                 try checkLength(bounds, len);
@@ -2143,7 +2158,11 @@ fn deserializeSortedMap(
     const Out = @TypeOf(s).Of;
     const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.sortedMap(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
-    try deserializer.beginObject();
+    if (!try deserializer.beginMap()) {
+        try checkLength(bounds, 0);
+        dest.* = .{ .entries = try s.list([]const Entry, try allocator.alloc(Out(Entry), 0)) };
+        return;
+    }
     var items: std.ArrayList(Out(Entry)) = .empty;
     errdefer {
         for (items.items) |item| s.free(Entry, allocator, item, borrowed_strings);

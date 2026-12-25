@@ -316,6 +316,11 @@ pub fn BinDeserializer(comptime Config: type) type {
             _ = try self.beginArrayLen();
         }
 
+        /// The format has no null in place of a list (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
+            return .{ .items = try self.beginArrayLen() };
+        }
+
         pub fn beginArrayLen(self: *Self) !?usize {
             const len = try self.readLen();
             try self.checkNesting();

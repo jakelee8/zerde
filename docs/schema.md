@@ -150,6 +150,8 @@ On the wire (`wire.Wire(T)`) the backing integer is widened to the smallest of `
 
 ## Optional fields
 
+A `null` for a list or a `SortedMap` that is not optional is read as empty, at a field, an item or the root: Go writes `null` for a nil slice and a nil map. A `min_len` still holds, and a field default is not used, since the input states a value. `?[]T` keeps the two apart. Text, `[N]T` and a struct take no `null`, and a strict CBOR read takes none here, since an empty list has one encoding. An untagged union does not change: `null` goes to its variant without a payload.
+
 A plain `?T` field reads an absent field and `null` alike. It is written as `null` or, with `omit_null_fields`, left out. Three more cases are set in the type or per field:
 
 - `.fields = .{ .x = .{ .optional = .nullable } }`: the field must be present and may be `null`. It is always written. An absent field is `error.MissingField`.

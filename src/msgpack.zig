@@ -434,27 +434,36 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         /// The count of a container whose items take at least `per_item` bytes each: more than the input holds is refused at once.
-        fn boundedLen(self: *Self, comptime kind: anytype, per_item: usize) !usize {
-            const len = try self.readContainerLen(kind);
+        fn boundedLen(self: *Self, tag: u8, comptime kind: HeaderClass, per_item: usize) !usize {
+            const len = try decodeContainerLen(self, tag, kind);
             if (len > self.bytesLeft() / per_item) return error.UnexpectedEndOfInput;
             return len;
         }
 
         pub fn beginArray(self: *Self) !void {
-            const len = try self.boundedLen(.array, 1);
-            try self.push(.{
-                .kind = .array,
-                .remaining = len,
-            });
+            _ = try self.beginArrayLen();
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
-            const len = try self.boundedLen(.array, 1);
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The head of an array, or a nil in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
+            const tag = try self.readByte();
+            if (classify(tag) != .array) {
+                if (tag != 0xc0) return error.UnexpectedType;
+                return .none;
+            }
+            const len = try self.boundedLen(tag, .array, 1);
             try self.push(.{
                 .kind = .array,
                 .remaining = len,
             });
-            return len;
+            return .{ .items = len };
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -475,12 +484,23 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
-            const len = try self.boundedLen(.map, 2);
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The head of a map: false for a nil in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
+            const tag = try self.readByte();
+            if (classify(tag) != .map) {
+                if (tag != 0xc0) return error.UnexpectedType;
+                return false;
+            }
+            const len = try self.boundedLen(tag, .map, 2);
             try self.push(.{
                 .kind = .object,
                 .remaining = len,
                 .keys = self.repeats.mark(),
             });
+            return true;
         }
 
         /// The next key of the map being read, recorded for the repeat check when the map closes.
@@ -597,13 +617,6 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             const actual = classify(tag);
             if (actual != expected) return error.UnexpectedType;
             return try decodeRawLen(self, tag, expected);
-        }
-
-        fn readContainerLen(self: *Self, expected: HeaderClass) !usize {
-            const tag = try self.readByte();
-            const actual = classify(tag);
-            if (actual != expected) return error.UnexpectedType;
-            return try decodeContainerLen(self, tag, expected);
         }
 
         /// Steps over one value with `depth` containers open around it, refusing a map that repeats a key, at any depth.

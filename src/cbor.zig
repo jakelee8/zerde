@@ -809,15 +809,32 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The head of a list, or a null in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             const header = try self.readHeader();
-            if (header.major != 4) return error.UnexpectedType;
+            if (header.major != 4) {
+                try self.checkEmptyNull(header);
+                return .none;
+            }
             const len: ?usize = if (header.indefinite) null else try self.boundedCount(header.value, 1);
             try self.push(.{
                 .kind = .array,
                 .indefinite = header.indefinite,
                 .remaining = len orelse 0,
             });
-            return len;
+            return .{ .items = len };
+        }
+
+        /// A null stands for an empty list or map, except in a strict read, which has one encoding for each value.
+        fn checkEmptyNull(self: *const Self, header: Header) !void {
+            if (self.isStrict() or header.major != 7 or header.ai != 22) return error.UnexpectedType;
+            try self.checkSimple(header);
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -847,8 +864,16 @@ pub fn CborDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The head of a map: false for a null in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             const header = try self.readHeader();
-            if (header.major != 5) return error.UnexpectedType;
+            if (header.major != 5) {
+                try self.checkEmptyNull(header);
+                return false;
+            }
             try self.push(.{
                 .kind = .object,
                 .indefinite = header.indefinite,
@@ -856,6 +881,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 .keys_base = self.keys.items.len,
                 .key_bytes_base = self.key_bytes.items.len,
             });
+            return true;
         }
 
         /// The next key of a map whose keys are text, which is what a dynamic `Value` and a union

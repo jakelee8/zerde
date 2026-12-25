@@ -836,8 +836,9 @@ fn variantOf(comptime U: type, tree: Tree) ?usize {
 }
 
 /// Whether a read of `tree` as a `T` succeeds, by the rules of this feature and nothing of its code. `json` says that an
-/// integer field takes a float of the tree whose value is whole and in range, as JSON does and CBOR does not.
-fn accepts(comptime T: type, comptime json: bool, tree: Tree) bool {
+/// integer field takes a float of the tree whose value is whole and in range, as JSON does and CBOR does not. A null for a list
+/// or a sorted map is read as empty, which `emptied` notes, since a write then gives the empty one.
+fn accepts(comptime T: type, comptime json: bool, tree: Tree, emptied: *bool) bool {
     switch (@typeInfo(T)) {
         .void => return tree == .null,
         .bool => return tree == .boolean,
@@ -852,18 +853,26 @@ fn accepts(comptime T: type, comptime json: bool, tree: Tree) bool {
         .float => return tree == .float or tree == .integer,
         .pointer => |p| {
             if (p.child == u8) return tree == .text;
+            if (tree == .null) {
+                emptied.* = true;
+                return true;
+            }
             if (tree != .array) return false;
-            for (tree.array) |item| if (!accepts(p.child, json, item)) return false;
+            for (tree.array) |item| if (!accepts(p.child, json, item, emptied)) return false;
             return true;
         },
         .@"struct" => {
+            if (tree == .null) {
+                emptied.* = true;
+                return true;
+            }
             if (tree != .object) return false;
-            for (tree.object) |member| if (!accepts(T.Value, json, member.value)) return false;
+            for (tree.object) |member| if (!accepts(T.Value, json, member.value, emptied)) return false;
             return true;
         },
         .@"union" => |u| {
             const index = variantOf(T, tree) orelse return false;
-            inline for (u.field_types, 0..) |Variant, i| if (i == index) return accepts(Variant, json, tree);
+            inline for (u.field_types, 0..) |Variant, i| if (i == index) return accepts(Variant, json, tree, emptied);
             return false;
         },
         else => return false,
@@ -887,10 +896,11 @@ fn differentialOnce(comptime T: type, comptime Format: type, comptime writes_bac
     }
 
     const result = zerde.parseSlice(Format, T, allocator, input.written());
-    if (accepts(T, Format == zerde.json, tree)) {
+    var emptied = false;
+    if (accepts(T, Format == zerde.json, tree, &emptied)) {
         const read = try result;
         defer zerde.free(allocator, read);
-        if (!writes_back) return;
+        if (!writes_back or emptied) return;
         var output: std.Io.Writer.Allocating = .init(allocator);
         defer output.deinit();
         try zerde.serialize(Format, &output.writer, read);

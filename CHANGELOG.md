@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- A `null` for a list or a `SortedMap` that is not optional is read as empty, except in a strict CBOR read; it was `error.UnexpectedType` or `error.UnexpectedToken`.
 - The YAML writer puts out `{}` for a struct without written fields at the root; it wrote nothing, which reads as null. A read takes both for such a struct.
 - A struct skips a MessagePack member whose key is no text; it was `error.UnexpectedType`. A JSON read skips one byte order mark before the text; it was `error.UnexpectedToken`.
 

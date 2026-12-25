@@ -691,10 +691,27 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArray(self: *Self) !void {
+            if (try self.beginList() == .none) return error.UnexpectedToken;
+        }
+
+        /// The start of an array, or a null in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             try self.count();
             self.parser.skipWhitespace();
-            if (self.parser.consume() != '[') return error.UnexpectedToken;
+            const first = self.parser.consume();
+            if (first != '[') {
+                try self.takeEmptyNull(first);
+                return .none;
+            }
             try self.push(.{ .kind = .array, .first = true });
+            return .{ .items = null };
+        }
+
+        /// The null whose first byte `first` was taken where an array or an object is due.
+        fn takeEmptyNull(self: *Self, first: ?u8) !void {
+            if (first != 'n') return error.UnexpectedToken;
+            self.parser.index -= 1;
+            try self.parser.consumeLiteral("null");
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
@@ -732,10 +749,20 @@ pub fn JsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedToken;
+        }
+
+        /// The start of an object: false for a null in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             try self.count();
             self.parser.skipWhitespace();
-            if (self.parser.consume() != '{') return error.UnexpectedToken;
+            const first = self.parser.consume();
+            if (first != '{') {
+                try self.takeEmptyNull(first);
+                return false;
+            }
             try self.push(.{ .kind = .object, .first = true, .keys = self.repeats.mark() });
+            return true;
         }
 
         /// Moves to the next key of the map being read: false at its end, with the map closed.

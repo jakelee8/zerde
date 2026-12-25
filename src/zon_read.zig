@@ -352,14 +352,23 @@ pub fn ZonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => self.failCurrent(error.UnexpectedType),
+            };
+        }
+
+        /// The start of a tuple, or a `null` in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             try self.ensureParsed();
             const node = self.currentNode();
             switch (self.currentItem()) {
                 .array, .empty => try self.push(.{ .node = node, .array = true }),
+                .null => return .none,
                 else => return self.failCurrent(error.UnexpectedType),
             }
             var buffer: [2]Ast.Node.Index = undefined;
-            return children(&self.ast.?, &buffer, node).len;
+            return .{ .items = children(&self.ast.?, &buffer, node).len };
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -367,11 +376,18 @@ pub fn ZonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return self.failCurrent(error.UnexpectedType);
+        }
+
+        /// The start of a struct literal: false for a `null` in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             try self.ensureParsed();
             switch (self.currentItem()) {
                 .object, .empty => try self.push(.{ .node = self.currentNode(), .array = false }),
+                .null => return false,
                 else => return self.failCurrent(error.UnexpectedType),
             }
+            return true;
         }
 
         /// Moves to the next item of the innermost container, or closes it when it has none.

@@ -419,8 +419,23 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArray(self: *Self) !void {
+            _ = try self.beginArrayLen();
+        }
+
+        pub fn beginArrayLen(self: *Self) !?usize {
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The start of an array, or a null in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             if (self.takePendingType()) |tag| {
-                if (tag != .array) return mismatch(tag);
+                if (tag != .array) {
+                    if (tag != .null) return mismatch(tag);
+                    return .none;
+                }
             } else if (self.stack_len == 0) {
                 return error.BsonRootMustBeDocument;
             } else {
@@ -431,11 +446,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .kind = .array,
                 .end = try self.readDocumentEnd(),
             });
-        }
-
-        pub fn beginArrayLen(self: *Self) !?usize {
-            try self.beginArray();
-            return null;
+            return .{ .items = null };
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -456,8 +467,16 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The start of a document: false for a null in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             if (self.takePendingType()) |tag| {
-                if (tag != .document) return mismatch(tag);
+                if (tag != .document) {
+                    if (tag != .null) return mismatch(tag);
+                    return false;
+                }
             }
 
             try self.push(.{
@@ -465,6 +484,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .end = try self.readDocumentEnd(),
                 .keys = self.repeats.mark(),
             });
+            return true;
         }
 
         /// The next key of the document being read, recorded for the repeat check when the document closes.

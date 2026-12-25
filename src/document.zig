@@ -382,12 +382,21 @@ pub fn Deserializer(comptime Dialect: type) type {
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
+            return switch (try self.beginList()) {
+                .items => |len| len,
+                .none => error.UnexpectedType,
+            };
+        }
+
+        /// The start of an array, or a null in its place (`typed.ListStart`).
+        pub fn beginList(self: *Self) !typed.ListStart {
             const array = switch (self.currentNode().*) {
                 .array => |value| value,
+                .null => return .none,
                 else => return error.UnexpectedType,
             };
             try self.push(.{ .array = .{ .array = array, .index = 0 } });
-            return array.items.items.len;
+            return .{ .items = array.items.items.len };
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
@@ -407,13 +416,19 @@ pub fn Deserializer(comptime Dialect: type) type {
         }
 
         pub fn beginObject(self: *Self) !void {
+            if (!try self.beginMap()) return error.UnexpectedType;
+        }
+
+        /// The start of a table: false for a null in its place (`typed.ListStart`).
+        pub fn beginMap(self: *Self) !bool {
             const table = switch (self.currentNode().*) {
                 .table => |value| value,
                 // An empty document is the serialized form of a struct without fields.
-                .null => if (self.empty_document and self.current == null) &self.empty_table else return error.UnexpectedType,
+                .null => if (self.empty_document and self.current == null) &self.empty_table else return false,
                 else => return error.UnexpectedType,
             };
             try self.push(.{ .object = .{ .table = table, .index = 0 } });
+            return true;
         }
 
         /// A key that is only compared: it lies in the document, or in the input, until the read ends.
