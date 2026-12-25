@@ -1448,7 +1448,6 @@ MUTANTS = [
     ('yaml.zig', '.root => {},', '.root => return,'),
     ('untagged.zig', 'if (form.empty_list_is_empty_object) {', 'if (false) {'),
     ('typed.zig', 'if (@hasDecl(F, "has_no_names")) @compileError', 'if (false) @compileError', 'fn assertUntaggedReadable(comptime F: type, comptime T: type) void {', 'fn assertUntaggedReadable(comptime F: type, comptime T: type) void {\n    _ = F;'),
-    ('typed.zig', 'if (@hasDecl(F, "has_no_names")) @compileError', 'if (false) @compileError', 'fn assertUntaggedReadable(comptime F: type, comptime T: type) void {', 'fn assertUntaggedReadable(comptime F: type, comptime T: type) void {\n    _ = F;'),
     ('typed.zig', 'if (kind == .object and try deserializer.peekEmptyContainer()) return array;', 'if (false) return array;'),
     ('typed.zig', '// A value without a name of a non-exhaustive tag type is no variant.\n    return error.InvalidEnumTag;', 'return;'),
     ('typed.zig', 'if (level.flag) try serializeValue(serializer, payload,', 'try serializeValue(serializer, payload,'),
