@@ -110,6 +110,13 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime form: Form) Plan {
         by_value[@backingInt(typed.ValueKind.bool)] = owner[@backingInt(Kind.bool)];
         by_value[@backingInt(typed.ValueKind.string)] = owner[@backingInt(Kind.string)];
         by_value[@backingInt(typed.ValueKind.bytes)] = owner[@backingInt(Kind.bytes)];
+        // Without byte strings, a document may still mark bytes (YAML `!!binary`). They go to the variant of bytes, which
+        // takes the kind string there.
+        if (!form.byte_strings) {
+            for (info.field_types, 0..) |Payload, index| {
+                if (takesBytes(Payload)) by_value[@backingInt(typed.ValueKind.bytes)] = index;
+            }
+        }
         by_value[@backingInt(typed.ValueKind.array)] = owner[@backingInt(Kind.array)];
         by_value[@backingInt(typed.ValueKind.object)] = owner[@backingInt(Kind.object)];
         const integer = owner[@backingInt(Kind.integer)];
@@ -149,6 +156,17 @@ fn integerCarrier(comptime Payload: type, comptime cfg: anytype, comptime form: 
 
 fn refuse(comptime Union: type, comptime variant: []const u8, comptime why: []const u8) noreturn {
     @compileError("variant `" ++ variant ++ "` takes no kind of value, since " ++ why ++ ": " ++ @typeName(Union));
+}
+
+/// Whether a variant of payload type `Payload` holds bytes: a byte array, a `ByteString`, or an untagged union with such a variant.
+fn takesBytes(comptime Payload: type) bool {
+    return switch (@typeInfo(Payload)) {
+        .array => |array| array.child == u8,
+        .@"union" => |u| meta.unionRepr(Payload) == .untagged and for (u.field_types) |Inner| {
+            if (takesBytes(Inner)) break true;
+        } else false,
+        else => Payload == typed.ByteString,
+    };
 }
 
 /// The kind of a variant that is bytes. Where the format takes a choice, `list` is an array to every rule.

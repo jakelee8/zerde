@@ -179,6 +179,8 @@ pub const Native = union(enum) {
 
 **Adds** plain and quoted scalars over more than one line, the block scalars `|` and `>` with their indentation and chomping indicators, flow mappings, flow collections over more than one line, a scalar key after `? `, and the tag `!!binary` before a scalar. Anchors, aliases, every other tag, directives, a second document, a pair inside a flow sequence and a collection as a key stay refused.
 
+A scalar or a flow collection may stand on the line of `---`, where PyYAML puts a root one with `explicit_start=True`. A block collection starts on a line of its own.
+
 **Structure.** `loadLines` splits the whole input before the parse. It drops blank lines and comments, and refuses tabs, before it is known whether a line is part of a scalar. Those rules are wrong inside a scalar. So the list of lines goes, and a cursor with one line of lookahead takes its place:
 
 - `current: ?Line` is the line at hand. `advance()` finds the next line with content, and applies the rules for comments, tabs and markers.
@@ -191,7 +193,7 @@ This also saves the memory of the list. Errors keep their names, but of two faul
 
 - A line break inside a plain or quoted scalar is a space, and `n` blank lines are `n` line breaks. White space around the break goes. A `\` at the end of a line in a double-quoted scalar joins the lines.
 - A plain scalar goes on while a line is indented more than its parent and no comment ended it. The whole text is then classified, so a folded text can still be a number, as the specification has it. `: ` in a later line is `error.UnexpectedToken`.
-- A block scalar takes its indentation from its first line that is not blank, or from its indicator. `>` keeps the breaks around lines that are indented more.
+- A block scalar takes its indentation from its first line that is not blank, or from its indicator, which counts from the parent's column. The root hands a block scalar column 0, not the -1 of sections 8.1.1.1 and 9.1, because PyYAML, go-yaml and js-yaml count from 0 and the letter would give a wrong value without an error. `>` keeps the breaks around lines that are indented more.
 - A line of a flow collection is indented more than its parent. Each collection counts for the nesting limit.
 
 `!!binary` is base64 text, which PyYAML and go-yaml write for bytes. The parser decodes it, without its white space, into a node of the kind bytes. A byte field and a `Value` take it, and a text field refuses it. Text that does not decode is `error.InvalidBytes`. The variant of bytes in an untagged union takes the kind string in YAML, and there also a `!!binary` node. A key with the tag stays refused.

@@ -479,3 +479,82 @@ test "a streaming canonical JSON write refuses a repeated empty key" {
     defer out.deinit();
     try std.testing.expectError(error.DuplicateField, zerde.serializeWith(zerde.json, &out.writer, Pairs{ .second = "" }, .{}, .{ .canonical = true }));
 }
+
+test "YAML reads deep flow collections, blank lines in a scalar and long folded scalars in proportion to the text" {
+    const size = 1 << 20;
+    const Case = struct { []const u8, []const u8, []const u8, ?anyerror };
+    const cases = [_]Case{
+        // Start, what repeats up to `size` bytes, end, and the error of the read.
+        .{ "a: ", "[", "", error.YamlNestingTooDeep },
+        .{ "a: ", "{b: ", "", error.YamlNestingTooDeep },
+        .{ "a: |\n", "\n", "  x\n", null },
+        .{ "a: >+\n x\n", "\n", "", null },
+        .{ "a: \"x\n", "\n", "  y\"\n", null },
+        .{ "a: x\n", "\n", "  y\n", null },
+        // The blank lines that no scalar takes are read twice.
+        .{ "a: x\n", "\n", "b: 1\n", null },
+        .{ "a: x\n", " y\n", "", null },
+        .{ "a: >\n", " y\n", "", null },
+        .{ "a: \"", "y\\\n ", "\"\n", null },
+        .{ "a: [x", "\n # c\n", " ]\n", null },
+    };
+    for (cases) |case| {
+        const start, const repeated, const end, const refusal = case;
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.appendSlice(allocator, start);
+        while (input.items.len < size) try input.appendSlice(allocator, repeated);
+        try input.appendSlice(allocator, end);
+
+        var counting: Counting = .{};
+        const started = std.Io.Clock.awake.now(std.testing.io);
+        const result = zerde.value.parseSlice(zerde.yaml, counting.allocatorOf(), input.items);
+        const elapsed = started.durationTo(std.Io.Clock.awake.now(std.testing.io));
+        if (@import("builtin").mode == .fast) try std.testing.expect(elapsed.toMilliseconds() < 200);
+        if (refusal) |expected| {
+            try std.testing.expectError(expected, result);
+        } else {
+            var value = try result;
+            value.deinit(counting.allocatorOf());
+        }
+        errdefer std.debug.print("{s}{s}...: {d} bytes at the peak\n", .{ start, repeated, counting.peak });
+        // The document and the value each hold the text of a scalar once, in a list that grows by half.
+        try std.testing.expect(counting.peak <= 5 * input.items.len);
+        try std.testing.expectEqual(@as(usize, 0), counting.used);
+    }
+}
+
+test "a YAML read of 128 open containers runs on a small stack" {
+    const Read = struct {
+        fn run(input: []const u8, result: *anyerror!void) void {
+            var value = zerde.value.parseSlice(zerde.yaml, allocator, input) catch |err| {
+                result.* = err;
+                return;
+            };
+            value.deinit(allocator);
+        }
+    };
+    const depth = 128;
+    var inputs: [3]std.ArrayList(u8) = @splat(.empty);
+    defer for (&inputs) |*input| input.deinit(allocator);
+    // Block mappings by their keys and by `? `, and flow sequences: each nests through functions of its own.
+    for (0..depth) |level| {
+        try inputs[0].appendNTimes(allocator, ' ', level);
+        try inputs[0].appendSlice(allocator, if (level + 1 == depth) "a: 1\n" else "a:\n");
+        try inputs[1].appendNTimes(allocator, ' ', level * 2);
+        try inputs[1].appendSlice(allocator, "? a\n");
+        if (level + 1 == depth) continue;
+        try inputs[1].appendNTimes(allocator, ' ', level * 2);
+        try inputs[1].appendSlice(allocator, ":\n");
+    }
+    try inputs[2].appendNTimes(allocator, '[', depth);
+    try inputs[2].appendNTimes(allocator, ']', depth);
+
+    const stack_size = if (@import("builtin").mode == .debug) 8 << 20 else 1 << 20;
+    for (inputs) |input| {
+        var result: anyerror!void = {};
+        const thread = try std.Thread.spawn(.{ .stack_size = stack_size }, Read.run, .{ input.items, &result });
+        thread.join();
+        try result;
+    }
+}

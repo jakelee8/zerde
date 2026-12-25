@@ -375,3 +375,81 @@ test "a byte order mark is before a whole text: a pull reader takes it, and a Ra
     try std.testing.expectError(error.UnexpectedToken, zerde.json.serializeCanonical(allocator, &out.writer, value, .{}, .{}));
     try std.testing.expectError(error.InvalidNumber, zerde.serialize(zerde.json, &out.writer, value));
 }
+
+// ---- the YAML document marker -----------------------------------------------------------------------------------------
+
+test "a YAML root value on the line of `---` is read" {
+    // PyYAML 6.0.5: yaml.safe_dump(V, explicit_start=True) for V = 7, "plain text", "two\nlines", b"hello" and, with
+    // default_flow_style=True, [1, 2] and {"a": 1}; then "x\ny" with default_style='|'
+    try expectRead(zerde.yaml, u8, 7, "--- 7\n...\n");
+    try expectRead(zerde.yaml, []const u8, "plain text", "--- plain text\n...\n");
+    try expectRead(zerde.yaml, []const u8, "two\nlines", "--- 'two\n\n  lines'\n");
+    try expectRead(zerde.yaml, zerde.ByteString, .{ .bytes = "hello" }, "--- !!binary |\n  aGVsbG8=\n");
+    try expectRead(zerde.yaml, []const u32, &.{ 1, 2 }, "--- [1, 2]\n");
+    try expectRead(zerde.yaml, struct { a: u8 }, .{ .a = 1 }, "--- {a: 1}\n");
+    try expectRead(zerde.yaml, []const u8, "x\ny", "--- |-\n  x\n  y\n");
+}
+
+// ---- long strings, line breaks and bytes in YAML ---------------------------------------------------------------------
+
+const long_line = "The quick brown fox jumps over the lazy dog, and then it does so again and again until the line is long.";
+const some_lines = "first line\nsecond line\n\n  indented\nlast\n";
+/// The 67 bytes 0, 3, 6, ... 198, which are not UTF-8.
+const some_bytes = blk: {
+    var bytes: [67]u8 = undefined;
+    for (&bytes, 0..) |*byte, i| byte.* = i * 3;
+    break :blk bytes;
+};
+const Written = struct { long: []const u8, lines: []const u8, bytes: zerde.ByteString };
+const Texts = struct { long: []const u8, lines: []const u8 };
+const written: Written = .{ .long = long_line, .lines = some_lines, .bytes = .{ .bytes = &some_bytes } };
+const texts: Texts = .{ .long = long_line, .lines = some_lines };
+
+// PyYAML 6.0.5: yaml.safe_dump(doc) with doc = {"long": long_line, "lines": some_lines, "bytes": some_bytes}, and the same with
+// default_style='"', '|' and '>' and with default_flow_style=True
+const python_plain = "bytes: !!binary |\n  AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWo\n  q66xtLe6vcDDxg==\nlines: \"first line\\nsecond line\\n\\n  indented\\nlast\\n\"\nlong: The quick brown fox jumps over the lazy dog, and then it does so again and again\n  until the line is long.\n";
+const python_double = "\"bytes\": !!binary |\n  AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWo\n  q66xtLe6vcDDxg==\n\"lines\": \"first line\\nsecond line\\n\\n  indented\\nlast\\n\"\n\"long\": \"The quick brown fox jumps over the lazy dog, and then it does so again and\\\n  \\ again until the line is long.\"\n";
+const python_literal = "\"bytes\": !!binary |\n  AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWo\n  q66xtLe6vcDDxg==\n\"lines\": |\n  first line\n  second line\n\n    indented\n  last\n\"long\": |-\n  The quick brown fox jumps over the lazy dog, and then it does so again and again until the line is long.\n";
+const python_folded = "\"bytes\": !!binary |\n  AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWo\n  q66xtLe6vcDDxg==\n\"lines\": >\n  first line\n\n  second line\n\n    indented\n  last\n\"long\": >-\n  The quick brown fox jumps over the lazy dog, and then it does so again and again\n  until the line is long.\n";
+const python_flow = "{bytes: !!binary \"AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWo\\n\\\n    q66xtLe6vcDDxg==\\n\", lines: \"first line\\nsecond line\\n\\n  indented\\nlast\\n\", long: 'The\n    quick brown fox jumps over the lazy dog, and then it does so again and again until\n    the line is long.'}\n";
+// PyYAML 6.0.5: yaml.safe_dump({"k" * 130: 1, "two\nlines": 2})
+const python_keys = "? kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\n: 1\n? 'two\n\n  lines'\n: 2\n";
+// js-yaml 4.1.0: dump({long, lines, bytes}), bytes a Buffer, and dump({long, lines}, {flowLevel: 0})
+const js_block = "long: >-\n  The quick brown fox jumps over the lazy dog, and then it does so again and\n  again until the line is long.\nlines: |\n  first line\n  second line\n\n    indented\n  last\nbytes: !!binary >-\n  AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWoq66xtLe6vcDDxg==\n";
+const js_flow = "{long: 'The quick brown fox jumps over the lazy dog, and then it does so again and again until the line is long.', lines: \"first line\\nsecond line\\n\\n  indented\\nlast\\n\"}\n";
+// go-yaml 3.0.1: yaml.Marshal(map[string]any{"long": long, "lines": lines, "bytes": string(b)}), and of a struct with a []byte field
+const go_map = "bytes: !!binary |\n    AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZ\n    yfoqWoq66xtLe6vcDDxg==\nlines: |\n    first line\n    second line\n\n      indented\n    last\nlong: The quick brown fox jumps over the lazy dog, and then it does so again and again until the line is long.\n";
+const go_struct = "long: The quick brown fox jumps over the lazy dog, and then it does so again and again until the line is long.\nlines: |\n    first line\n    second line\n\n      indented\n    last\nbytes:\n    - 0\n    - 3\n    - 6\n    - 9\n    - 12\n    - 15\n    - 18\n    - 21\n    - 24\n    - 27\n    - 30\n    - 33\n    - 36\n    - 39\n    - 42\n    - 45\n    - 48\n    - 51\n    - 54\n    - 57\n    - 60\n    - 63\n    - 66\n    - 69\n    - 72\n    - 75\n    - 78\n    - 81\n    - 84\n    - 87\n    - 90\n    - 93\n    - 96\n    - 99\n    - 102\n    - 105\n    - 108\n    - 111\n    - 114\n    - 117\n    - 120\n    - 123\n    - 126\n    - 129\n    - 132\n    - 135\n    - 138\n    - 141\n    - 144\n    - 147\n    - 150\n    - 153\n    - 156\n    - 159\n    - 162\n    - 165\n    - 168\n    - 171\n    - 174\n    - 177\n    - 180\n    - 183\n    - 186\n    - 189\n    - 192\n    - 195\n    - 198\n";
+// serde_yaml 0.9.34: serde_yaml::to_string of a struct with the two strings and a &[u8] of the first three bytes, and of the lines
+// alone. It writes no byte string: with serde_bytes the call fails.
+const rust_struct = "long: The quick brown fox jumps over the lazy dog, and then it does so again and again until the line is long.\nlines: |\n  first line\n  second line\n\n    indented\n  last\nbytes:\n- 0\n- 3\n- 6\n";
+const rust_lines = "|\n  first line\n  second line\n\n    indented\n  last\n";
+
+test "what YAML encoders write for long strings, line breaks and bytes is read" {
+    for ([_][]const u8{ python_plain, python_double, python_literal, python_folded, python_flow, js_block, go_map }) |input| {
+        try expectRead(zerde.yaml, Written, written, input);
+    }
+    try expectRead(zerde.yaml, Written, written, go_struct);
+    try expectRead(zerde.yaml, Texts, texts, js_flow);
+    try expectRead(zerde.yaml, struct { long: []const u8, lines: []const u8, bytes: zerde.ByteString }, .{ .long = long_line, .lines = some_lines, .bytes = .{ .bytes = some_bytes[0..3] } }, rust_struct);
+    try expectRead(zerde.yaml, []const u8, some_lines, rust_lines);
+    try expectRead(zerde.yaml, zerde.SortedMap(u8), .{ .entries = &.{
+        .{ .key = "two\nlines", .value = 2 },
+        .{ .key = &@as([130]u8, @splat('k')), .value = 1 },
+    } }, python_keys);
+}
+
+test "a root YAML block scalar with an indentation indicator is read as its writer means it" {
+    // PyYAML 6.0.5: yaml.safe_dump(V, default_style="|") for V = " a\nb" and "\na\nb", with default_style=">" and, for the
+    // first, with explicit_start=True
+    try expectRead(zerde.yaml, []const u8, " a\nb", "|2-\n   a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, "\na\nb", "|2-\n\n  a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, " a\nb", ">2-\n   a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, "\na\nb", ">2-\n\n  a\n\n  b\n");
+    try expectRead(zerde.yaml, []const u8, " a\nb", "--- |2-\n   a\n  b\n");
+    // go-yaml 3.0.1: yaml.Marshal(" a\nb")
+    try expectRead(zerde.yaml, []const u8, " a\nb", "|4-\n     a\n    b\n");
+    // js-yaml 4.1.0: dump(V) for the two
+    try expectRead(zerde.yaml, []const u8, " a\nb", "|2-\n   a\n  b\n");
+    try expectRead(zerde.yaml, []const u8, "\na\nb", "|-\n\n  a\n  b\n");
+}

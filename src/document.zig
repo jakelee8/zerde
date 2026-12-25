@@ -47,6 +47,8 @@ pub const Node = union(enum) {
     string: StringToken,
     /// A plain YAML `yes`, `no`, `on`, `off`, `y` or `n`: text, which a `bool` field also reads.
     bool_word: struct { text: []const u8, value: bool },
+    /// The decoded bytes of a YAML `!!binary` scalar, which no text field takes.
+    binary: StringToken,
     array: *Array,
     table: *Table,
 
@@ -56,6 +58,7 @@ pub const Node = union(enum) {
             .bool => .bool,
             .integer, .float => .number,
             .string, .bool_word => .string,
+            .binary => .bytes,
             .array => .array,
             .table => .object,
         };
@@ -214,6 +217,11 @@ pub const Storage = struct {
         self.items_left -= items;
     }
 
+    /// Frees the latest string that the storage keeps, which nothing in the tree points to.
+    pub fn dropLatest(self: *Storage) void {
+        self.allocator.free(self.strings.pop().?);
+    }
+
     /// Takes over the bytes of `builder`, a string that is not in the input.
     pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) Allocator.Error![]const u8 {
         try self.strings.ensureUnusedCapacity(self.allocator, 1);
@@ -356,7 +364,15 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.handOut(allocator, try self.currentText());
         }
 
-        /// The head of a byte field (`typed.ByteItem`): a string, an array of integers or a null.
+        /// After `peekKind` said `.bytes`: the bytes of a `!!binary` node.
+        pub fn readBytes(self: *Self, allocator: Allocator) !StringToken {
+            return switch (self.currentNode().*) {
+                .binary => |token| self.handOut(allocator, token),
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// The head of a byte field (`typed.ByteItem`): a string, `!!binary` bytes, an array of integers or a null.
         pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = max;
             return switch (self.currentNode().*) {
@@ -364,6 +380,7 @@ pub fn Deserializer(comptime Dialect: type) type {
                     .items => |len| .{ .list = len },
                     .none => .none,
                 },
+                .binary => .{ .bytes = try self.readBytes(allocator) },
                 else => .{ .bytes = try self.readString(allocator) },
             };
         }

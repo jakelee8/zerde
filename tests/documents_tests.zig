@@ -136,7 +136,6 @@ test "YAML reads its subset as YAML 1.2 does" {
         .{ "- # c\n- 1 # c\n", "[null,1]" },
         .{ "a # b: c\n", "\"a\"" },
         .{ "- - 1\n  - 2\n- 3\n", "[[1,2],3]" },
-        .{ "-\t- 1\n", "[[1]]" },
         .{ "-\n  a: 1\n", "[{\"a\":1}]" },
         .{ "a: {}\n", "{\"a\":{}}" },
         .{ "- {}\n", "[{}]" },
@@ -188,18 +187,13 @@ test "a YAML bool word is text that a bool field reads" {
 test "YAML refuses what its subset does not have" {
     const Case = struct { anyerror, []const u8 };
     const cases = [_]Case{
-        // Anchors, aliases, tags, block scalars, flow mappings, complex keys, reserved indicators.
+        // Anchors, aliases, tags, collections as keys, reserved indicators.
         .{ error.UnsupportedYamlFeature, "a: &x 1\n" },
         .{ error.UnsupportedYamlFeature, "b: *x\n" },
         .{ error.UnsupportedYamlFeature, "a: !!str 1\n" },
-        .{ error.UnsupportedYamlFeature, "a: |\n  x\n" },
-        .{ error.UnsupportedYamlFeature, "a: >-\n  x\n" },
         .{ error.UnsupportedYamlFeature, "a: %x\n" },
         .{ error.UnsupportedYamlFeature, "a: @x\n" },
         .{ error.UnsupportedYamlFeature, "a: `x\n" },
-        .{ error.UnsupportedYamlFeature, "a: {b: 1}\n" },
-        .{ error.UnsupportedYamlFeature, "a: { }\n" },
-        .{ error.UnsupportedYamlFeature, "{\"a\": 1}\n" },
         .{ error.UnsupportedYamlFeature, "&x a: 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n*x : 2\n" },
         .{ error.UnsupportedYamlFeature, "- &x 1\n" },
@@ -211,28 +205,25 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnsupportedYamlFeature, "a: [?, b]\n" },
         .{ error.UnsupportedYamlFeature, "a: [b, ?[c]]\n" },
         .{ error.UnsupportedYamlFeature, "a: [:]\n" },
-        .{ error.UnsupportedYamlFeature, "a: [{b: 1}]\n" },
-        .{ error.UnsupportedYamlFeature, "? a\n: b\n" },
-        .{ error.UnsupportedYamlFeature, "?\ta\n" },
-        .{ error.UnsupportedYamlFeature, "?\n  a\n" },
         // Directives and more than one document.
         .{ error.UnsupportedYamlFeature, "%YAML 1.2\n---\na: 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n---\nb: 2\n" },
         .{ error.UnsupportedYamlFeature, "---\n---\n" },
-        .{ error.UnsupportedYamlFeature, "--- 1\n" },
-        .{ error.UnsupportedYamlFeature, "---\t1\n" },
+        // A block collection does not start on the marker's line.
+        .{ error.InvalidYamlIndentation, "--- a: 1\n" },
+        .{ error.InvalidYamlIndentation, "--- - 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n---\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n...\nb: 2\n" },
         .{ error.UnsupportedYamlFeature, "[1]\n%x\n" },
         .{ error.UnsupportedYamlFeature, "... x\n" },
         .{ error.UnsupportedYamlFeature, "...\tx\n" },
         .{ error.UnsupportedYamlFeature, "...\n---\n" },
-        // Lines that no node takes, which includes a scalar over two lines.
+        // Lines that no node takes.
         .{ error.InvalidYamlIndentation, "a: x\n- 1\nb: 3\n" },
         .{ error.InvalidYamlIndentation, "  b: 1\na: x\n" },
-        .{ error.InvalidYamlIndentation, "a: 1\n b: 2\n" },
-        .{ error.InvalidYamlIndentation, "a: one\n  two\n" },
-        .{ error.InvalidYamlIndentation, "- a\n  b\n" },
+        // A plain scalar goes on over a line that is indented more than its parent, and holds no `: `.
+        .{ error.UnexpectedToken, "a: 1\n b: 2\n" },
+        .{ error.UnexpectedToken, "a: 1\n b:\n" },
         .{ error.InvalidYamlIndentation, "a: 1\nb\n" },
         .{ error.InvalidYamlIndentation, "[1]\n[2]\n" },
         .{ error.InvalidYamlIndentation, "a: 1\n\tb: 2\n" },
@@ -242,7 +233,7 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnexpectedToken, "a: [1] x\n" },
         .{ error.UnexpectedToken, "a: {} x\n" },
         .{ error.UnexpectedToken, "\"a\":1\n" },
-        .{ error.UnexpectedToken, "[a]: 1\n" },
+        .{ error.UnsupportedYamlFeature, "[a]: 1\n" },
         .{ error.UnexpectedToken, "a: b: c\n" },
         .{ error.UnexpectedToken, "a: b:\n" },
         .{ error.UnexpectedToken, "a: : b\n" },
@@ -274,7 +265,7 @@ test "YAML refuses what its subset does not have" {
         .{ error.InvalidYamlEscape, "a: \"\\U00110000\"\n" },
         .{ error.InvalidYamlEscape, "a: \"\\U00200041\"\n" },
         .{ error.InvalidYamlEscape, "a: \"\\UFFFFFFFF\"\n" },
-        .{ error.InvalidYamlEscape, "a: \"x\\\n" },
+        .{ error.InvalidYamlString, "a: \"x\\\n" },
         .{ error.DuplicateField, "a: 1\n\"a\": 2\n" },
         .{ error.DuplicateField, "\"a\\n\": 1\n\"a\\n\": 2\n" },
         .{ error.InvalidYamlCharacter, "a: \x00\n" },
@@ -287,6 +278,13 @@ test "YAML refuses what its subset does not have" {
         .{ error.InvalidUtf8, "# \xc0\xaf\n" },
     };
     for (cases) |case| try expectDocumentError(zerde.yaml, case[0], case[1]);
+}
+
+test "of two faults in a YAML document the first one is reported" {
+    // The second line's fault is found before the third's, though the third's is one that needs no parse.
+    try expectDocumentError(zerde.yaml, error.UnsupportedYamlFeature, "a: *x\nb: 1\n\tc: 2\n");
+    try expectDocumentError(zerde.yaml, error.InvalidYamlString, "a: 'x\n---\n");
+    try expectDocumentError(zerde.yaml, error.UnsupportedYamlFeature, "a: &x 1\nb: \x00\n");
 }
 
 test "TOML refuses control characters, a lone CR and tables defined twice" {

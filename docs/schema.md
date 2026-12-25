@@ -151,7 +151,7 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 | a float | float |
 | an enum with `enum_repr = .name` | string (only: its number form is not a kind here); string and integer where the enum can be written as its number: a non-exhaustive enum, whose values without a name are, and every enum in MessagePack |
 | `[]const u8` | string |
-| `[N]u8`, `ByteString` | bytes; in TOML, YAML and ZON, which have no byte string, string; in JSON, array where the choice of `bytes` is `.list`, and string otherwise |
+| `[N]u8`, `ByteString` | bytes; in TOML, YAML and ZON, which have no byte string, string; in JSON, array where the choice of `bytes` is `.list`, and string otherwise. A YAML `!!binary` scalar goes to it too |
 | any other slice or array | array |
 | a struct, a `SortedMap` | object |
 | an untagged union | the kinds of its variants |
