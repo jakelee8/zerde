@@ -161,8 +161,10 @@ pub fn unionRepr(comptime T: type) meta.UnionRepr {
     return meta.unionRepr(T);
 }
 
-/// The kinds of value each variant of untagged union `T` takes, in declaration order, in a format that has a byte-string kind
-/// (CBOR; JSON has none, so `bytes` is `string` there). A compile error where the union could not be compiled for a read.
+/// The kinds of value each variant of untagged union `T` takes, in declaration order, as in CBOR and BSON, which have a
+/// byte-string kind (where a format has none, as JSON, `bytes` is `string`). MessagePack differs for enums: it writes each as its
+/// number, so there every enum in name form takes string and integer. A compile error where the union could not be compiled for
+/// a CBOR read.
 /// The kinds are the kinds of token: a number goes to the integer variant when it is written as an integer that the variant's
 /// type holds, and to the float variant otherwise, so a reader that dispatches on these sets alone sends `2.0` to the float
 /// variant but cannot tell that `300` is a float for a `u8`. A non-exhaustive enum in name form takes two kinds, string and
