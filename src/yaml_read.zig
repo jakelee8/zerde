@@ -125,6 +125,12 @@ const KeyedRest = struct {
     rest: []const u8,
 };
 
+/// How an entry of a block mapping begins: with its key and colon on the line, or with `? `.
+const Start = union(enum) {
+    keyed: KeyedRest,
+    explicit,
+};
+
 /// A value at the start of a text, and the text after it on the line where the value ends, which is the line at hand then.
 const Scanned = struct {
     node: Node,
@@ -168,6 +174,7 @@ const Parser = struct {
         InvalidYamlIndentation,
         InvalidYamlString,
         InvalidYamlEscape,
+        InvalidBytes,
         InvalidYamlFlowSequence,
         InvalidYamlFlowMapping,
         UnsupportedYamlFeature,
@@ -203,12 +210,13 @@ const Parser = struct {
     fn parseNode(self: *Parser, min_indent: usize) Error!Node {
         const line = self.current.?;
         if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
+        if (isExplicitKeyLine(line.content)) return .{ .table = try self.parseMap(line.indent, .explicit) };
 
-        // A block scalar is no key, and its header is no indicator that `checkStart` refuses.
-        if (isBlockHeader(line.content)) {
-            const block = try self.parseInlineValue(line.content, min_indent);
+        // A block scalar and a tagged one are no keys, and neither starts with what `checkStart` refuses.
+        if (isBlockHeader(line.content) or isBinaryTag(line.content, .block)) {
+            const value = try self.parseInlineValue(line.content, min_indent);
             try self.advance();
-            return block;
+            return value;
         }
         try checkStart(line.content, .block);
         const value = switch (line.content[0]) {
@@ -216,13 +224,13 @@ const Parser = struct {
             '"', '\'' => blk: {
                 const quoted = try self.parseQuoted(line.content, min_indent);
                 if (self.current.?.content.ptr == line.content.ptr) {
-                    if (entryRest(quoted.rest)) |rest| return .{ .table = try self.parseMap(line.indent, .{ .key = quoted.token, .rest = rest }) };
+                    if (entryRest(quoted.rest)) |rest| return .{ .table = try self.parseMap(line.indent, .{ .keyed = .{ .key = quoted.token, .rest = rest } }) };
                 }
                 try checkTrailing(quoted.rest);
                 break :blk Node{ .string = quoted.token };
             },
             else => blk: {
-                if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, first) };
+                if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, .{ .keyed = first }) };
                 break :blk try self.parseInlineValue(line.content, min_indent);
             },
         };
@@ -235,7 +243,7 @@ const Parser = struct {
         self.depth += 1;
     }
 
-    fn parseMap(self: *Parser, indent: usize, first: KeyedRest) Error!*Table {
+    fn parseMap(self: *Parser, indent: usize, first: Start) Error!*Table {
         try self.enter();
         defer self.depth -= 1;
         const table = try self.storage.newTable();
@@ -243,8 +251,14 @@ const Parser = struct {
         var entry = first;
         while (true) {
             const key_line = self.current.?.content;
-            const value = try self.parseEntryValue(indent, entry.rest);
-            self.storage.addEntry(table, entry.key, value) catch |err| {
+            const key, const value = switch (entry) {
+                .keyed => |keyed| .{ keyed.key, try self.parseEntryValue(indent, keyed.rest) },
+                .explicit => blk: {
+                    const key = try self.parseExplicitKey(indent);
+                    break :blk .{ key, try self.parseExplicitValue(indent) };
+                },
+            };
+            self.storage.addEntry(table, key, value) catch |err| {
                 // The error is at the repeated key, not behind its value.
                 self.failure_offset = self.offsetOf(key_line);
                 return err;
@@ -252,11 +266,61 @@ const Parser = struct {
 
             const line = self.current orelse break;
             if (line.indent != indent or isSequenceLine(line.content)) break;
-            try checkStart(line.content, .block);
-            entry = try self.splitEntry(line.content) orelse break;
+            if (isExplicitKeyLine(line.content)) {
+                entry = .explicit;
+            } else {
+                try checkStart(line.content, .block);
+                entry = .{ .keyed = try self.splitEntry(line.content) orelse break };
+            }
         }
 
         return table;
+    }
+
+    /// The key behind the `?` of the line at hand, which is a scalar.
+    fn parseExplicitKey(self: *Parser, indent: usize) Error!StringToken {
+        const line = self.current.?;
+        const rest = trimStart(line.content[1..]);
+        if (rest.len == 0 or rest[0] == '#') {
+            try self.advance();
+            const next = self.current orelse return error.ExpectedMappingKey;
+            if (next.indent < indent or (next.indent == indent and !isSequenceLine(next.content))) return error.ExpectedMappingKey;
+        } else {
+            self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+        }
+
+        const content = self.current.?.content;
+        // A collection as a key.
+        if (isSequenceLine(content) or isExplicitKeyLine(content) or content[0] == '[' or content[0] == '{') return error.UnsupportedYamlFeature;
+        const key = if (isBlockHeader(content)) try self.parseBlockScalar(content, indent + 1) else blk: {
+            try checkStart(content, .block);
+            const scalar = switch (content[0]) {
+                '"', '\'' => quoted: {
+                    const quoted = try self.parseQuoted(content, indent + 1);
+                    if (entryRest(quoted.rest) != null) return error.UnsupportedYamlFeature;
+                    break :quoted quoted;
+                },
+                else => plain: {
+                    if (try self.splitEntry(content) != null) return error.UnsupportedYamlFeature;
+                    break :plain try self.parsePlain(content, .block, indent + 1);
+                },
+            };
+            try checkTrailing(scalar.rest);
+            break :blk scalar.token;
+        };
+        try self.advance();
+        return key;
+    }
+
+    /// The value of an entry that began with `? `: what follows the `:` at the column of the `?`, and null without one.
+    fn parseExplicitValue(self: *Parser, indent: usize) Error!Node {
+        const line = self.current orelse return .null;
+        if (line.indent != indent or line.content[0] != ':' or !endsToken(line.content, 1)) return .null;
+        const rest = trimStart(line.content[1..]);
+        if (rest.len == 0 or rest[0] == '#') return self.parseEntryValue(indent, rest);
+        // What follows on the line is a node at its own column, a mapping or a sequence too.
+        self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
+        return self.parseNode(indent + 1);
     }
 
     /// The value of the entry of a mapping at `indent`, whose colon is followed by `rest`.
@@ -332,6 +396,7 @@ const Parser = struct {
     /// least `min_indent`, and stays on its line when that is null.
     fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: ?usize) Error!Scanned {
         if (context == .block and isBlockHeader(text)) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent.?) }, .rest = "" };
+        if (isBinaryTag(text, context)) return self.parseBinary(text, context, min_indent.?);
         try checkStart(text, context);
         switch (text[0]) {
             '"', '\'' => {
@@ -357,6 +422,46 @@ const Parser = struct {
             .string => .{ .string = plain.token },
         };
         return .{ .node = node, .rest = plain.rest };
+    }
+
+    /// The scalar behind the `!!binary` that starts `text`, on its line or on a further one, decoded. Without one it is empty.
+    fn parseBinary(self: *Parser, text: []const u8, comptime context: Context, min_indent: usize) Error!Scanned {
+        const rest = try self.flowSpace(text[binary_tag.len..], min_indent);
+        const empty: Node = .{ .binary = .{ .bytes = "", .allocated = false } };
+        if (rest.len == 0 or (context == .flow and (rest[0] == ',' or rest[0] == ']' or rest[0] == '}'))) return .{ .node = empty, .rest = rest };
+        // The tag names the type of a scalar: a collection has another, and a key is text.
+        if (rest[0] == '[' or rest[0] == '{') return error.UnsupportedYamlFeature;
+        const scalar: ScannedText = if (context == .block and isBlockHeader(rest))
+            .{ .token = try self.parseBlockScalar(rest, min_indent), .rest = "" }
+        else blk: {
+            if (context == .block and (isSequenceLine(rest) or isExplicitKeyLine(rest))) return error.UnsupportedYamlFeature;
+            try checkStart(rest, context);
+            if (rest[0] == '"' or rest[0] == '\'') {
+                const quoted = try self.parseQuoted(rest, min_indent);
+                if (context == .block and entryRest(quoted.rest) != null) return error.UnsupportedYamlFeature;
+                break :blk quoted;
+            }
+            if (context == .block and try self.splitEntry(rest) != null) return error.UnsupportedYamlFeature;
+            break :blk try self.parsePlain(rest, context, min_indent);
+        };
+        return .{ .node = .{ .binary = try self.decodeBase64(scalar.token) }, .rest = scalar.rest };
+    }
+
+    /// The bytes that the base64 of `token` stands for, without its white space. The text, when the storage keeps it, is its
+    /// latest string, and goes.
+    fn decodeBase64(self: *Parser, token: StringToken) Error!StringToken {
+        const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
+        const allocator = self.storage.allocator;
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        try out.resize(allocator, decoder.calcSizeUpperBound(token.bytes.len));
+        out.items.len = decoder.decode(out.items, token.bytes) catch return error.InvalidBytes;
+        if (token.allocated) self.storage.dropLatest();
+        if (out.items.len == 0) {
+            out.clearAndFree(allocator);
+            return .{ .bytes = "", .allocated = false };
+        }
+        return .{ .bytes = try self.storage.keep(&out), .allocated = true };
     }
 
     /// The plain scalar at the start of `first`, borrowed from the input unless it goes over more than one line. It goes on
@@ -837,6 +942,17 @@ fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYam
         '-' => if (endsIndicator(text, 1, context)) return error.UnexpectedToken,
         else => {},
     }
+}
+
+const binary_tag = "!!binary";
+
+/// Whether `text` starts with the one tag that is read.
+fn isBinaryTag(text: []const u8, comptime context: Context) bool {
+    return std.mem.startsWith(u8, text, binary_tag) and endsIndicator(text, binary_tag.len, context);
+}
+
+fn isExplicitKeyLine(content: []const u8) bool {
+    return content[0] == '?' and endsToken(content, 1);
 }
 
 fn isBlockHeader(text: []const u8) bool {

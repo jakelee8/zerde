@@ -180,3 +180,104 @@ test "a YAML flow collection goes over lines that are indented more than its par
     try expectRefusedAll(error.InvalidYamlFlowMapping, &.{"a: {b: c,\nd: e}\n"});
     try expectRefusedAll(error.DuplicateField, &.{"{a: 1,\n a: 2}\n"});
 }
+
+// ---- explicit keys ------------------------------------------------------------------------------------------------
+
+test "a YAML scalar key behind `? ` is read" {
+    try expectAll(&.{
+        .{ "? a\n: b\n? c\nd: e\n? f\n", "{\"a\":\"b\",\"c\":null,\"d\":\"e\",\"f\":null}" },
+        .{ "?\ta\n:\t1\n", "{\"a\":1}" },
+        .{ "?\n  a\n: 1\n? # c\n  b\n# c\n: # c\n  2\n", "{\"a\":1,\"b\":2}" },
+        .{ "? 'a\n\n  b'\n: 1\n? c\n  d\n: 2\n? |-\n    e\n    f\n: 3\n", "{\"a\\nb\":1,\"c d\":2,\"e\\nf\":3}" },
+        // What follows the colon may be a collection, on its line or below.
+        .{ "? a\n: - b\n  - c\n? d\n:\n- e\n? f\n: g: 1\n  h: 2\n", "{\"a\":[\"b\",\"c\"],\"d\":[\"e\"],\"f\":{\"g\":1,\"h\":2}}" },
+        .{ "- ? a\n  : b\n  c: d\n- e\n", "[{\"a\":\"b\",\"c\":\"d\"},\"e\"]" },
+        .{ "a: 1\n? b\n: |\n  c\n", "{\"a\":1,\"b\":\"c\\n\"}" },
+    });
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "? [a]\n: 1\n", "? {a: 1}\n", "? - a\n", "?\n- a\n", "? a: 1\n", "? \"a\": 1\n", "? ? a\n", "? !!binary aGk=\n: 1\n", "? &x a\n" });
+    try expectRefusedAll(error.ExpectedMappingKey, &.{ "?\n: 1\n", "?\n", "a:\n  ?\nb: 1\n", "? a\n: b\n: c\n" });
+    try expectRefusedAll(error.DuplicateField, &.{"a: 1\n? a\n: 2\n"});
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "a: [b]\n  ? c\n" });
+    try expectRefusedAll(error.UnexpectedToken, &.{"? a\n : b\n"});
+}
+
+// ---- !!binary -----------------------------------------------------------------------------------------------------
+
+const Blobs = struct { a: zerde.ByteString, b: [2]u8, c: ?zerde.ByteString = null };
+
+fn expectBlobs(a: []const u8, b: [2]u8, c: ?[]const u8, input: []const u8) !void {
+    const got = try zerde.parseSlice(zerde.yaml, Blobs, allocator, input);
+    defer zerde.free(allocator, got);
+    try std.testing.expectEqualSlices(u8, a, got.a.bytes);
+    try std.testing.expectEqualSlices(u8, &b, &got.b);
+    try std.testing.expectEqual(c == null, got.c == null);
+    if (c) |bytes| try std.testing.expectEqualSlices(u8, bytes, got.c.?.bytes);
+}
+
+test "a YAML !!binary scalar is base64 that byte fields take" {
+    try expectBlobs("hello", "hi".*, null, "a: !!binary aGVsbG8=\nb: !!binary \"aGk=\"\n");
+    try expectBlobs("hello", "hi".*, "\x00\xff", "a: !!binary |\n  aGVs\n  bG8=\nb: !!binary 'aG\n  k='\nc: !!binary\n  AP8=\n");
+    try expectBlobs("hello", "hi".*, "hi", "{a: !!binary aGVs\n  bG8=, b: !!binary aGk=, c: !!binary\n # c\n aGk=}\n");
+    try expectBlobs("hello", "hi".*, "", "a:\n  !!binary >\n   aGVsbG8=\nb: !!binary aGk=\nc: !!binary \"\"\n");
+    try expectBlobs("", "hi".*, "", "a: !!binary\nb: !!binary aGk=\nc: !!binary # c\n");
+    for ([_][]const u8{ "!!binary aGk=", "- !!binary aGk=\n", "--- # c\n!!binary\n|\n aGk=\n", "[!!binary aGk=, !!binary ]" }) |input| {
+        var value = try zerde.value.parseSlice(zerde.yaml, allocator, input);
+        defer value.deinit(allocator);
+        const first = if (value == .array) value.array[0] else value;
+        try std.testing.expectEqualStrings("hi", first.bytes.bytes);
+    }
+
+    // Bytes are no text, whatever they hold.
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, []const u8, allocator, "!!binary aGk="));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, enum { hi }, allocator, "!!binary aGk="));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, u8, allocator, "!!binary aGk="));
+    try std.testing.expectError(error.LengthMismatch, zerde.parseSlice(zerde.yaml, [3]u8, allocator, "!!binary aGk="));
+    try expectRefusedAll(error.InvalidBytes, &.{ "!!binary aGk", "!!binary aGk==", "!!binary a-k=", "a: !!binary |\n  aGk=x\n", "[!!binary a]" });
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{
+        "!!binary aGk=: 1\n",
+        "!!binary \"aGk=\": 1\n",
+        "a: 1\n!!binary aGk=: 1\n",
+        "a: !!binary aGk=: 1\n",
+        "!!binary [a]\n",
+        "!!binary {}\n",
+        "a: !!binary\n  - b\n",
+        "a: !!binary\n  b: c\n",
+        "!!binary\n? a\n",
+        "!!binary !!binary aGk=\n",
+        "!!binary &x aGk=\n",
+        "!!binaryx aGk=\n",
+        "!<tag:yaml.org,2002:binary> aGk=\n",
+        "[!!binary [a]]",
+    });
+}
+
+test "a YAML !!binary node goes to the variant of bytes of an untagged union" {
+    const Inner = union(enum) {
+        bytes: zerde.ByteString,
+        number: u8,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const Either = union(enum) {
+        flag: bool,
+        inner: Inner,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    for ([_][]const u8{ "!!binary aGk=", "hi" }) |input| {
+        const got = try zerde.parseSlice(zerde.yaml, Either, allocator, input);
+        defer zerde.free(allocator, got);
+        try std.testing.expectEqualStrings("hi", got.inner.bytes.bytes);
+    }
+    const Text = union(enum) {
+        text: []const u8,
+        number: u8,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.yaml, Text, allocator, "!!binary aGk="));
+}
+
+test "the bytes of a YAML !!binary node are copied into the caller's memory" {
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const got = try zerde.parseSliceAliased(zerde.yaml, struct { a: zerde.ByteString }, arena.allocator(), "a: !!binary aGk=\n");
+    try std.testing.expectEqualStrings("hi", got.a.bytes);
+}
