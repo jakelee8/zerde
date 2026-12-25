@@ -495,33 +495,23 @@ test "a YAML string that reads as something else is written quoted" {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         try zerde.serialize(zerde.yaml, &out.writer, text);
-        // `...abc` is plain text to every parser; the others only mean themselves quoted.
-        if (!std.mem.eql(u8, text, "...abc")) try std.testing.expectEqual('"', out.written()[0]);
+        try std.testing.expectEqual('"', out.written()[0]);
     }
 }
 
-test "a YAML string or key that another parser may take for a number or a date is written quoted" {
-    for ([_][]const u8{
-        "1_",   "-1_",  "+1_0_", "1_.5", "1._",   ".5_",        "1__0",     "1e1_", "1e_+5", "._e1", "1_E5", "0x_", "0X1_", "0_x1F", "0xc_",
-        "0B1_", "0b+1", "0o-7",  "0O7_", "+_0x1", "2001-01-01", "2001-1-1",
-    }) |text| {
+test "a YAML string or key that starts as a number or a date does is written quoted" {
+    // go-yaml, js-yaml or PyYAML reads each of the first ones, written plain, as another type or as a marker.
+    for ([_][]const u8{ "1_", "+1_0_", "-1_", "._e1", "0X1_", "0b+1", "0o-7", "2001-01-01", "---g", "1.2.3", "9 lives" }) |text| {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         try zerde.serialize(zerde.yaml, &out.writer, text);
         try std.testing.expectEqual('"', out.written()[0]);
         try expectWritesBack(zerde.yaml, []const u8, text, .{});
     }
-    // No parser takes these for a number: they hold two points or another character.
-    for ([_][]const u8{ "1.2.3", "10.0.0.1", "v1_2", "_1", "1_g", "2001-01-01x86z", "12 34" }) |text| {
-        var out: std.Io.Writer.Allocating = .init(allocator);
-        defer out.deinit();
-        try zerde.serialize(zerde.yaml, &out.writer, text);
-        try std.testing.expectEqualStrings(text, out.written());
-    }
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    try zerde.serialize(zerde.yaml, &out.writer, struct { @"1_": u8 = 1, @"2001-01-01": u8 = 2, @"0b+1": u8 = 3, @"0o-7": u8 = 4, v1_2: u8 = 5 }{});
-    try std.testing.expectEqualStrings("\"1_\": 1\n\"2001-01-01\": 2\n\"0b+1\": 3\n\"0o-7\": 4\nv1_2: 5", out.written());
+    try zerde.serialize(zerde.yaml, &out.writer, struct { @"1_": u8 = 1, @"---g": u8 = 2, _1: u8 = 3, v1_2: []const u8 = "v1.2_3" }{});
+    try std.testing.expectEqualStrings("\"1_\": 1\n\"---g\": 2\n_1: 3\nv1_2: v1.2_3", out.written());
 }
 
 test "TOML and YAML refuse text that is not UTF-8, read and written" {

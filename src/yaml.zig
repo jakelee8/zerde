@@ -476,29 +476,14 @@ fn isPlainName(comptime name: []const u8) bool {
     return isPlainKey(name);
 }
 
-/// Whether every parser takes the plain scalar `text`, which is not empty, for a string.
+/// Whether every parser takes the plain scalar `text`, which is not empty, for a string. A text that starts as a number or a date does
+/// counts as none: the parsers differ in what they take then (`1_`, `0b+1`, `2001-01-01`), and no number or date starts in another way.
 fn readsAsString(text: []const u8) bool {
-    // The reader's own rule: null, a bool, an integer and a float, `.inf` and `.nan` included, are no strings. Neither is a bool
-    // word, which a YAML 1.1 parser takes for a bool.
-    if (read_impl.classifyScalar(text) != .string) return false;
     return switch (text[0]) {
-        '0'...'9', '+', '-', '.' => !maybeNumber(text),
-        else => true,
+        '0'...'9', '+', '-', '.' => false,
+        // The words: null and the bools by the reader's own rule, with the bool words, which a YAML 1.1 parser takes for a bool.
+        else => read_impl.classifyScalar(text) == .string,
     };
-}
-
-/// Whether some parser may take `text`, which starts with a digit, a sign or a point, for a number or a date: it holds only characters
-/// that those hold, and fewer than two points. The parsers of YAML 1.1 and 1.2 drop a `_`, take a prefix or take a sign each in its own
-/// way (`0x_1f`, `0B1_`, `0b+1`, `._e1`), so no grammar of a number would do. A number in base 60 and a time hold a `:`, which no
-/// plain scalar does.
-fn maybeNumber(text: []const u8) bool {
-    var points: usize = 0;
-    for (text) |char| switch (char) {
-        '0'...'9', 'a'...'f', 'A'...'F', 'x', 'X', 'o', 'O', '_', '+', '-' => {},
-        '.' => points += 1,
-        else => return false,
-    };
-    return points < 2;
 }
 
 fn isPlainScalarString(value: []const u8) bool {
@@ -506,18 +491,17 @@ fn isPlainScalarString(value: []const u8) bool {
     if (value.len == 0 or !bulk.validUtf8(value)) return false;
     if (!readsAsString(value)) return false;
 
-    // Zig's numbers start with a digit, a sign or a point, and its float words, `inf`, `infinity` and `nan`, with one of two letters.
+    // Zig's float words, `inf`, `infinity` and `nan`, start with one of two letters.
     switch (value[0]) {
-        '0'...'9', '+', '-', '.', 'i', 'I', 'n', 'N' => if (float_text.parse(f64, value)) |_| return false else |_| {},
+        'i', 'I', 'n', 'N' => if (float_text.parse(f64, value)) |_| return false else |_| {},
         else => {},
     }
 
-    // An indicator, a space, or `...`, which ends a document.
+    // An indicator or a space.
     switch (value[0]) {
-        ' ', '-', '?', ':', '#', '[', ']', '\'', '"', '!', '&', '*', '|', '>', '%', '@', '=', '`' => return false,
+        ' ', '?', ':', '#', '[', ']', '\'', '"', '!', '&', '*', '|', '>', '%', '@', '=', '`' => return false,
         else => {},
     }
-    if (std.mem.startsWith(u8, value, "...") and (value.len == 3 or value[3] == ' ')) return false;
     if (value[value.len - 1] == ' ') return false;
     // The merge key of YAML 1.1.
     if (std.mem.eql(u8, value, "<<")) return false;
