@@ -203,7 +203,7 @@ fn memberChoice(comptime F: type, comptime T: type, comptime name: []const u8, c
 }
 
 fn takesChoice(comptime F: type, comptime T: type) bool {
-    return untagged.formOf(F).bytes_choice and meta.bytesDepth(T, @hasDecl(F, "writes_literals_as_text")) != null;
+    return untagged.formOf(F).bytes_choice and meta.bytesDepth(T) != null;
 }
 
 /// One step of a resumable write: `value` into the window `state.window` is the writer of, with `serializer` (which
@@ -441,7 +441,8 @@ fn keyRoom(comptime key: meta.FieldKey) usize {
     };
 }
 
-/// Whether `Child` is a `u8` array ending in a 0 sentinel: what a string literal points at.
+/// Whether `Child` is a `u8` array ending in a 0 sentinel: what a string literal points at. A pointer to one is text, in every
+/// format and in both directions.
 pub fn isTextLiteral(comptime Child: type) bool {
     return switch (@typeInfo(Child)) {
         .array => |array| array.child == u8 and if (array.sentinel()) |end| end == 0 else false,
@@ -628,7 +629,7 @@ fn serializeValue(
                 try serializeItems(serializer, info.child, value, cfg, choice, Format, order_policy, rc);
             },
             .one => {
-                if (comptime @hasDecl(SerializerType, "writes_literals_as_text") and isTextLiteral(info.child)) {
+                if (comptime isTextLiteral(info.child)) {
                     try emitText(serializer, rc, .string, value, null);
                     return;
                 }
@@ -1021,7 +1022,7 @@ fn omitField(comptime SerializerType: type, comptime T: type, comptime field_nam
 /// The walk is destination-passing: a value is read into the `*Of(T)` the caller gives, so what a container has
 /// built so far is in the destination and not in a frame of the walk, which is what lets a resumable read
 /// (`ReadLevel`) stop in the middle of one. A sink has `Of(T)`, the type of the result for `T`, and `scalar`,
-/// `text`, `textOf`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
+/// `text`, `textOf`, `literal`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
 /// `free`, as `TypedSink` shows. `fresh` is called on the new destinations of a read (the root, the items of a list or a sorted
 /// map) before anything is read into them, so a layout that leaves this process can zero its padding there.
 pub const TypedSink = struct {
@@ -1041,6 +1042,17 @@ pub const TypedSink = struct {
     /// The text a `text` result holds.
     pub fn textOf(_: TypedSink, text_value: []const u8) []const u8 {
         return text_value;
+    }
+
+    /// The pointer to a literal's array (`isTextLiteral`), made from the `text` that was read as a slice of its length is; the
+    /// text is freed unless it is `borrowed`, the input's own.
+    pub fn literal(_: TypedSink, comptime T: type, allocator: Allocator, text_value: []const u8, borrowed: bool) !T {
+        defer if (!borrowed) allocator.free(text_value);
+        const Array = @typeInfo(T).pointer.child;
+        const array = try allocator.create(Array);
+        @memcpy(array[0..], text_value);
+        setSentinel(Array, array);
+        return array;
     }
 
     /// A `ByteString` or a `Raw` that holds `bytes`.
@@ -1991,6 +2003,18 @@ fn deserializePointer(
             dest.* = try s.list(T, try items.toOwnedSlice(allocator));
         },
         .one => {
+            // A string literal's type is text, read as a slice of it is: the length of the array is its one length.
+            if (comptime isTextLiteral(info.child)) {
+                const len = @typeInfo(info.child).array.len;
+                const Slice = []const u8;
+                var text: Out(Slice) = undefined;
+                deserializePointer(s, Slice, @typeInfo(Slice).pointer, &text, allocator, deserializer, cfg, null, diagnostics, track_diagnostics, .{ .min_len = len, .max_len = len }, rc) catch |err| switch (err) {
+                    error.LengthOutOfBounds => return error.LengthMismatch,
+                    else => return err,
+                };
+                dest.* = try s.literal(T, allocator, text, borrowed_strings);
+                return;
+            }
             if (comptime @TypeOf(rc) != NoRead) return resume_read.one(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             if (@hasDecl(DeserializerType, "enterPointer")) try deserializer.enterPointer();
             defer if (@hasDecl(DeserializerType, "leavePointer")) deserializer.leavePointer();
@@ -2839,7 +2863,7 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comp
         .array => |info| if (info.child == u8) bytesKinds(D, choice) else Set.initOne(.array),
         .pointer => |info| switch (info.size) {
             .slice => if (info.child == u8) Set.initOne(.string) else Set.initOne(.array),
-            .one => expectedKinds(info.child, cfg, D, choice),
+            .one => if (isTextLiteral(info.child)) Set.initOne(.string) else expectedKinds(info.child, cfg, D, choice),
             else => .full,
         },
         .@"struct" => |info| if (T == ByteString)

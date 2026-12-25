@@ -197,7 +197,10 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         .array => |array| KindSet.initOne(if (array.child == u8) bytesKind(Union, variant, Payload, cfg, form) else .array),
         .pointer => |pointer| switch (pointer.size) {
             .slice => KindSet.initOne(if (pointer.child == u8) .string else .array),
-            else => refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
+            else => if (pointer.size == .one and typed.isTextLiteral(pointer.child))
+                KindSet.initOne(.string)
+            else
+                refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
         },
         .optional => refuse(Union, variant, "an optional would take null a second time; a variant without payload takes null"),
         .@"struct" => |s| blk: {

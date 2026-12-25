@@ -272,7 +272,13 @@ pub fn MsgpackSerializer(comptime Config: type) type {
                         }
                         return false;
                     },
-                    .one => return try self.writeInlineValue(info.child, value.*),
+                    .one => {
+                        if (comptime typed.isTextLiteral(info.child)) {
+                            try self.emitString(value);
+                            return true;
+                        }
+                        return try self.writeInlineValue(info.child, value.*);
+                    },
                     else => return false,
                 },
                 else => return false,

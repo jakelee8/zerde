@@ -87,14 +87,61 @@ test "a CBOR string literal reads back as text" {
     try cborRoundTrip([3]u8, .{ 'a', 'b', 'c' }, .{});
 }
 
-test "MessagePack keeps writing a string literal as its u8 array" {
-    var literal: std.Io.Writer.Allocating = .init(allocator);
-    defer literal.deinit();
-    try zerde.serialize(zerde.msgpack, &literal.writer, "abc");
-    var array: std.Io.Writer.Allocating = .init(allocator);
-    defer array.deinit();
-    try zerde.serialize(zerde.msgpack, &array.writer, [3]u8{ 'a', 'b', 'c' });
-    try std.testing.expectEqualSlices(u8, array.written(), literal.written());
+test "a string literal is text in every format" {
+    const Named = struct { name: *const [3:0]u8 };
+    const Slice = struct { name: []const u8 };
+    var same: std.Io.Writer.Allocating = .init(allocator);
+    defer same.deinit();
+    inline for (.{ zerde.msgpack, zerde.bson, zerde.cbor, zerde.toml, zerde.yaml, zerde.zon, zerde.bin }) |Format| {
+        same.clearRetainingCapacity();
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.serialize(Format, &out.writer, Named{ .name = "abc" });
+        try zerde.serialize(Format, &same.writer, Slice{ .name = "abc" });
+        try std.testing.expectEqualSlices(u8, same.written(), out.written());
+        const decoded = try zerde.parseSlice(Format, Named, allocator, out.written());
+        defer zerde.free(allocator, decoded);
+        try std.testing.expectEqualStrings("abc", decoded.name);
+    }
+    // A literal at the root and in a list, which MessagePack writes by a walk of its own.
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const list: []const *const [2:0]u8 = &.{"hi"};
+    try zerde.serialize(zerde.msgpack, &out.writer, list);
+    try zerde.serialize(zerde.msgpack, &out.writer, "hi");
+    try std.testing.expectEqualSlices(u8, "\x91\xa2hi\xa2hi", out.written());
+}
+
+test "a literal's type takes a text of its length and no other spelling" {
+    const Named = struct { name: *const [3:0]u8 };
+    try expectCborError(Named, error.LengthMismatch, "\xa1\x64name\x62ab");
+    try expectCborError(Named, error.LengthMismatch, "\xa1\x64name\x64abcd");
+    try expectCborError(Named, error.UnexpectedType, "\xa1\x64name\x43abc");
+    try expectCborError(Named, error.UnexpectedType, "\xa1\x64name\xf6");
+    try expectJsonError(Named, error.UnexpectedToken, "{\"name\":[97,98,99]}");
+    var diagnostic: zerde.Diagnostic = .{};
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWithDiagnostics(zerde.cbor, Named, allocator, "\xa1\x64name\x01", &diagnostic, .{}, .{}));
+    try std.testing.expect(diagnostic.detail.type_mismatch.expected.contains(.string));
+    // An escaped JSON text is not borrowed from the input.
+    const decoded = try zerde.parseSlice(zerde.json, Named, allocator, "{\"name\":\"a\\nc\"}");
+    defer zerde.free(allocator, decoded);
+    try std.testing.expectEqualStrings("a\nc", decoded.name);
+    try std.testing.expectEqual(@as(u8, 0), decoded.name[3]);
+}
+
+test "a literal's type is the kind string in an untagged union" {
+    const Either = union(enum) {
+        word: *const [2:0]u8,
+        number: u8,
+
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    try std.testing.expectEqual(.text, zerde.reflect.kindOf(*const [2:0]u8));
+    try std.testing.expect(zerde.reflect.variantKinds(zerde.cbor, Either, .{})[0].contains(.string));
+    const decoded = try zerde.parseSlice(zerde.json, Either, allocator, "\"ok\"");
+    defer zerde.free(allocator, decoded);
+    try std.testing.expectEqualStrings("ok", decoded.word);
+    try expectJsonText("\"ok\"", Either{ .word = "ok" }, .{}, .{});
 }
 
 test "ByteString nests in arrays, optionals and unions" {

@@ -317,8 +317,6 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         pub const form = format_form;
         pub const supports_integer_keys = true;
-        /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
-        pub const writes_literals_as_text = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{

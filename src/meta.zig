@@ -272,7 +272,7 @@ pub fn typeBytes(comptime T: type, comptime cfg: anytype) ?BytesEncoding {
 /// The choice of `bytes` that reaches the field or variant `name` of `T`, whose type `Member` holds bytes (`bytesDepth`): the
 /// option of the field by the call, then by the type, then the choice of the type, then the call's.
 pub fn memberBytes(comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) ?BytesEncoding {
-    const depth = bytesDepth(Member, false).?;
+    const depth = bytesDepth(Member).?;
     if (fieldBytes(cfg, name, depth)) |stated| return stated;
     if (comptime @hasDecl(T, "serde")) {
         if (fieldBytes(T.serde, name, depth)) |stated| return stated;
@@ -298,20 +298,20 @@ fn bytesOption(comptime options: anytype, comptime depth: usize) ?BytesEncoding 
 
 /// How many lists and sorted maps lie between a value of type `T` and its bytes, through optionals and pointers, which is
 /// how many `elem` deep the option `bytes` of a field goes: null when `T` holds no bytes before the next struct or union.
-/// With `literals_are_text`, the pointer of a string literal is text.
-pub fn bytesDepth(comptime T: type, comptime literals_are_text: bool) ?usize {
+/// The pointer of a string literal is text (`typed.isTextLiteral`).
+pub fn bytesDepth(comptime T: type) ?usize {
     const Inner = switch (@typeInfo(T)) {
-        .optional => |info| return bytesDepth(info.child, literals_are_text),
+        .optional => |info| return bytesDepth(info.child),
         .array => |info| if (info.child == u8) return 0 else info.child,
         .pointer => |info| switch (info.size) {
-            .one => return if (literals_are_text and typed.isTextLiteral(info.child)) null else bytesDepth(info.child, literals_are_text),
+            .one => return if (typed.isTextLiteral(info.child)) null else bytesDepth(info.child),
             .slice => if (info.child == u8) return null else info.child,
             else => return null,
         },
         .@"struct" => if (T == typed.ByteString) return 0 else if (typed.isSortedMap(T)) T.Value else return null,
         else => return null,
     };
-    return if (bytesDepth(Inner, literals_are_text)) |depth| depth + 1 else null;
+    return if (bytesDepth(Inner)) |depth| depth + 1 else null;
 }
 
 /// Cross-format serde policy. Individual formats can add their own config on top.
@@ -403,7 +403,7 @@ fn checkBytesOption(comptime T: type, comptime name: []const u8, comptime Member
     var Level = Options;
     var depth: usize = 0;
     while (true) {
-        if (hasField(Level, "bytes") and bytesDepth(Member, false) != depth) {
+        if (hasField(Level, "bytes") and bytesDepth(Member) != depth) {
             @compileError("`bytes` applies to `[N]u8`, `ByteString` and an optional of one, and goes in `.elem` for the items of " ++
                 "a list and the values of a sorted map: " ++ @typeName(T) ++ "." ++ name);
         }
