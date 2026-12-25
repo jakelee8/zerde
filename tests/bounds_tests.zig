@@ -24,7 +24,7 @@ fn BoundedOf(comptime R: type) type {
         low: i64 = 0,
         meta: R,
 
-        pub const serde = .{ .fields = .{
+        pub const serde = .{ .bytes = .string, .fields = .{
             .name = .{ .min_len = 1, .max_len = 4 },
             .blob = .{ .max_len = 3 },
             .items = .{ .min_len = 1, .max_len = 3 },

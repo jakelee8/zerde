@@ -27,7 +27,12 @@ const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
 const diagnostic_mod = @import("diagnostic.zig");
+const untagged = @import("untagged.zig");
 const Number = typed.Number;
+
+/// A byte string is a kind of its own, apart from text.
+const format_form: untagged.Form = .{ .byte_strings = true };
+pub const form = format_form;
 const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
@@ -310,8 +315,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         const Self = @This();
 
-        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
-        pub const has_byte_strings = true;
+        pub const form = format_form;
         pub const supports_integer_keys = true;
         /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
         pub const writes_literals_as_text = true;
@@ -616,7 +620,7 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
-        pub const has_byte_strings = true;
+        pub const form = format_form;
         pub const supports_integer_keys = true;
         /// The encoded form of a key, which a type that declares its fields in order is checked against (`typed.assertDeclaredOrder`).
         pub const keyEncoder = encodeKey;

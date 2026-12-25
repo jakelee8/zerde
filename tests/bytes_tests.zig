@@ -1,0 +1,429 @@
+//! The serde option `bytes`: what JSON, which has no byte type, writes and reads for a byte string.
+
+const std = @import("std");
+const zerde = @import("zerde");
+const support = @import("support.zig");
+const allocator = std.testing.allocator;
+
+const Encoding = zerde.BytesEncoding;
+
+/// `value` is written as `text` with `serde_cfg`, and `text` reads back as `value`.
+fn expectBoth(value: anytype, text: []const u8, comptime serde_cfg: anytype) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.json, &out.writer, value, serde_cfg, .{});
+    try std.testing.expectEqualStrings(text, out.written());
+    try expectRead(@TypeOf(value), value, text, serde_cfg);
+}
+
+fn expectRead(comptime T: type, expected: T, text: []const u8, comptime serde_cfg: anytype) !void {
+    const got = try zerde.parseSliceWith(zerde.json, T, allocator, text, serde_cfg, .{});
+    defer zerde.free(allocator, got);
+    try std.testing.expectEqualDeep(expected, got);
+}
+
+fn expectRefused(comptime T: type, expected: anyerror, text: []const u8, comptime serde_cfg: anytype) !void {
+    try std.testing.expectError(expected, zerde.parseSliceWith(zerde.json, T, allocator, text, serde_cfg, .{}));
+}
+
+fn blob(comptime bytes: []const u8) zerde.ByteString {
+    return .{ .bytes = bytes };
+}
+
+// The bytes fb ff: `+/8=` in base64, `-_8` in base64url.
+const two = "\xfb\xff";
+
+// ---- where the choice is stated --------------------------------------------------------------------------------------
+
+const Key = struct {
+    k: zerde.ByteString,
+    pub const serde = .{ .bytes = .base64url };
+};
+
+test "a type that states base64url keeps it inside a message whose call states base64, in the read and in the write" {
+    const Message = struct { key: Key, body: zerde.ByteString };
+    try expectBoth(
+        Message{ .key = .{ .k = blob(two) }, .body = blob(two) },
+        "{\"key\":{\"k\":\"-_8\"},\"body\":\"+/8=\"}",
+        .{ .bytes = .base64 },
+    );
+}
+
+test "a field's choice comes before its type's, and the call's choice of a field before both" {
+    const T = struct {
+        a: zerde.ByteString,
+        b: zerde.ByteString,
+        pub const serde = .{ .bytes = .base64url, .fields = .{ .a = .{ .bytes = .list } } };
+    };
+    const value: T = .{ .a = blob(two), .b = blob(two) };
+    try expectBoth(value, "{\"a\":[251,255],\"b\":\"-_8\"}", .{ .bytes = .base64 });
+    try expectBoth(value, "{\"a\":\"+/8=\",\"b\":\"-_8\"}", .{ .fields = .{ .a = .{ .bytes = .base64 } } });
+    // A field's option of the type holds against the call's choice for every type.
+    try expectBoth(value, "{\"a\":[251,255],\"b\":\"-_8\"}", .{ .bytes = .string });
+}
+
+test "a choice reaches through optionals, arrays, lists, pointers and sorted maps, and an elem option goes to the items" {
+    const Map = zerde.SortedMap([2]u8);
+    const T = struct {
+        optional: ?[2]u8,
+        array: [1]zerde.ByteString,
+        list: []const []const ?[2]u8,
+        pointer: *const [2]u8,
+        map: Map,
+    };
+    const inner = [_]?[2]u8{two.*};
+    const outer = [_][]const ?[2]u8{&inner};
+    const entries = [_]Map.Entry{.{ .key = "k", .value = two.* }};
+    const pointed: [2]u8 = two.*;
+    const value: T = .{ .optional = two.*, .array = .{blob(two)}, .list = &outer, .pointer = &pointed, .map = .{ .entries = &entries } };
+    const WithType = struct {
+        optional: ?[2]u8,
+        array: [1]zerde.ByteString,
+        list: []const []const ?[2]u8,
+        pointer: *const [2]u8,
+        map: Map,
+        pub const serde = .{ .bytes = .base64url };
+    };
+    try expectBoth(
+        WithType{ .optional = value.optional, .array = value.array, .list = value.list, .pointer = value.pointer, .map = value.map },
+        "{\"optional\":\"-_8\",\"array\":[\"-_8\"],\"list\":[[\"-_8\"]],\"pointer\":\"-_8\",\"map\":{\"k\":\"-_8\"}}",
+        .{},
+    );
+    const Items = struct {
+        array: [1]zerde.ByteString,
+        list: []const []const ?[2]u8,
+        map: Map,
+        pub const serde = .{ .fields = .{
+            .array = .{ .elem = .{ .bytes = .list } },
+            .list = .{ .elem = .{ .elem = .{ .bytes = .base64url } } },
+            .map = .{ .elem = .{ .bytes = .base64 } },
+        } };
+    };
+    try expectBoth(
+        Items{ .array = value.array, .list = value.list, .map = value.map },
+        "{\"array\":[[251,255]],\"list\":[[\"-_8\"]],\"map\":{\"k\":\"+/8=\"}}",
+        .{ .bytes = .string },
+    );
+    // The call reaches items too, and the option of one of its fields goes to the elements of that field.
+    try expectBoth(
+        value,
+        "{\"optional\":\"+/8=\",\"array\":[\"+/8=\"],\"list\":[[[251,255]]],\"pointer\":\"+/8=\",\"map\":{\"k\":\"+/8=\"}}",
+        .{ .bytes = .base64, .fields = .{ .list = .{ .elem = .{ .elem = .{ .bytes = .list } } } } },
+    );
+}
+
+test "an elem below an elem that states only bytes reaches items of arrays" {
+    const T = struct {
+        list: []const [1]zerde.ByteString,
+        pub const serde = .{ .fields = .{ .list = .{ .elem = .{ .elem = .{ .bytes = .base64url } } } } };
+    };
+    try expectBoth(T{ .list = &.{.{blob(two)}} }, "{\"list\":[[\"-_8\"]]}", .{});
+}
+
+test "an elem that states only bytes bounds nothing, and one beside bounds keeps them" {
+    const T = struct {
+        list: []const zerde.ByteString,
+        pub const serde = .{ .fields = .{ .list = .{ .elem = .{ .bytes = .base64url, .max_len = 2 } } } };
+    };
+    try expectBoth(T{ .list = &.{blob(two)} }, "{\"list\":[\"-_8\"]}", .{});
+    try expectRefused(T, error.LengthOutOfBounds, "{\"list\":[\"AAAA\"]}", .{});
+}
+
+test "each option of an elem comes from the call, else from the type" {
+    const T = struct {
+        list: []const zerde.ByteString,
+        pub const serde = .{ .bytes = .base64url, .fields = .{ .list = .{ .elem = .{ .min_len = 2, .max_len = 9 } } } };
+    };
+    const one = "{\"list\":[\"AA\"]}";
+    const three = "{\"list\":[\"AAAA\"]}";
+    try expectRefused(T, error.LengthOutOfBounds, one, .{ .fields = .{ .list = .{ .elem = .{ .max_len = 5 } } } });
+    try expectRefused(T, error.LengthOutOfBounds, one, .{ .fields = .{ .list = .{ .elem = .{ .bytes = .base64, .max_len = 5 } } } });
+    try expectRefused(T, error.LengthOutOfBounds, three, .{ .fields = .{ .list = .{ .elem = .{ .max_len = 2 } } } });
+    try expectBoth(T{ .list = &.{blob(two)} }, "{\"list\":[\"-_8\"]}", .{ .fields = .{ .list = .{ .elem = .{ .max_len = 2 } } } });
+}
+
+test "a choice of a type does not reach into a struct or a union inside it" {
+    const Flat = struct { b: zerde.ByteString };
+    const Choice = union(enum) { b: zerde.ByteString };
+    const Outer = struct {
+        own: zerde.ByteString,
+        flat: Flat,
+        choice: []const Choice,
+        pub const serde = .{ .bytes = .base64url };
+    };
+    try expectBoth(
+        Outer{ .own = blob(two), .flat = .{ .b = blob(two) }, .choice = &.{.{ .b = blob(two) }} },
+        "{\"own\":\"-_8\",\"flat\":{\"b\":\"+/8=\"},\"choice\":[{\"b\":\"+/8=\"}]}",
+        .{ .bytes = .base64 },
+    );
+}
+
+test "a union states the choice for its payloads, and a variant's option comes first" {
+    const U = union(enum) {
+        a: zerde.ByteString,
+        b: [2]u8,
+        pub const serde = .{ .bytes = .base64url, .fields = .{ .b = .{ .bytes = .list } } };
+    };
+    try expectBoth(U{ .a = blob(two) }, "{\"a\":\"-_8\"}", .{ .bytes = .base64 });
+    try expectBoth(U{ .b = two.* }, "{\"b\":[251,255]}", .{ .bytes = .base64 });
+}
+
+test "the choice of the call reaches a value that no type holds" {
+    try expectBoth(blob(two), "\"-_8\"", .{ .bytes = .base64url });
+    try expectBoth(two.*, "[251,255]", .{ .bytes = .list });
+    const list: []const zerde.ByteString = &.{blob(two)};
+    try expectBoth(list, "[\"+/8=\"]", .{ .bytes = .base64 });
+    // A SerdeConfig that states none is no choice of its own, on a type or in a call.
+    const T = struct {
+        b: [2]u8,
+        pub const serde: zerde.SerdeConfig = .{};
+    };
+    try expectBoth(T{ .b = two.* }, "{\"b\":\"-_8\"}", zerde.SerdeConfig{ .bytes = .base64url });
+}
+
+// ---- the four choices -------------------------------------------------------------------------------------------------
+
+test "a base64 read takes both alphabets, with and without padding, escaped or not" {
+    inline for (.{ .base64, .base64url }) |choice| {
+        for ([_][]const u8{ "\"+/8=\"", "\"+/8\"", "\"-_8=\"", "\"-_8\"", "\"+_8\"", "\"\\u002b\\/8\\u003d\"", "\"-_8\\u003d\"" }) |text| {
+            try expectRead(zerde.ByteString, blob(two), text, .{ .bytes = choice });
+        }
+        try expectRead(zerde.ByteString, blob("\x00"), "\"AA==\"", .{ .bytes = choice });
+        try expectRead(zerde.ByteString, blob("\x00"), "\"AA\\u003d\\u003d\"", .{ .bytes = choice });
+        try expectRead(zerde.ByteString, blob(""), "\"\"", .{ .bytes = choice });
+        // Padding that does not fill the last group, too much of it, a lone character, and the text of no alphabet.
+        for ([_][]const u8{ "\"AA=\"", "\"+/8==\"", "\"AA===\"", "\"=\"", "\"A\"", "\"AAAAA\"", "\"AA=A\"", "\"A*==\"", "\"AA\\u003d\"", "\"\\u003d\"", "\"+/8\\u003d\\u003d\"", "\"A\\u002aAA\"" }) |text| {
+            try expectRefused(zerde.ByteString, error.InvalidBytes, text, .{ .bytes = choice });
+        }
+    }
+}
+
+test "each choice reads a list too, and list reads nothing else" {
+    inline for (.{ .string, .base64, .base64url, .list }) |choice| {
+        try expectRead(zerde.ByteString, blob(two), "[251,255]", .{ .bytes = choice });
+        try expectRead(zerde.ByteString, blob(""), "null", .{ .bytes = choice });
+        try expectRefused([2]u8, error.UnexpectedType, "null", .{ .bytes = choice });
+    }
+    try expectRefused(zerde.ByteString, error.UnexpectedType, "\"-_8\"", .{ .bytes = .list });
+    try expectRefused(zerde.ByteString, error.UnexpectedType, "7", .{ .bytes = .list });
+    try expectRefused(zerde.ByteString, error.UnexpectedEndOfInput, "", .{ .bytes = .list });
+}
+
+test "a diagnostic names a list as what the list choice reads" {
+    const T = struct { b: zerde.ByteString };
+    var diagnostic: zerde.Diagnostic = .{};
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWithDiagnostics(zerde.json, T, allocator, "{\"b\":\"AA\"}", &diagnostic, .{ .bytes = .list }, .{}));
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try diagnostic.format(&out.writer, error.UnexpectedType);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "expected array, found string") != null);
+}
+
+test "the string choice refuses bytes that are not UTF-8, and the other choices write them" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(error.InvalidUtf8, zerde.serializeWith(zerde.json, &out.writer, blob(two), .{ .bytes = .string }, .{}));
+}
+
+test "a string literal is text in JSON and needs no choice" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.json, &out.writer, "abc");
+    try zerde.serializeWith(zerde.json, &out.writer, "abc", .{ .bytes = .base64 }, .{});
+    const T = struct { name: *const [3:0]u8 };
+    try zerde.serialize(zerde.json, &out.writer, T{ .name = "abc" });
+    try std.testing.expectEqualStrings("\"abc\"\"abc\"{\"name\":\"abc\"}", out.written());
+}
+
+// ---- resumable writes -------------------------------------------------------------------------------------------------
+
+test "a write in windows puts out a list as the whole write does, and counts it for the nesting limit" {
+    const T = struct { a: zerde.ByteString, b: [3]u8, c: zerde.ByteString };
+    var all: [256]u8 = undefined;
+    for (&all, 0..) |*byte, index| byte.* = @intCast(index);
+    const value: T = .{ .a = .{ .bytes = &all }, .b = .{ 0, 10, 100 }, .c = blob("") };
+    try support.expectWindows(zerde.json, T, value, .{ .bytes = .list }, .{});
+    var stored = try support.writeCbor(value, .{}, .{ .deterministic = true });
+    defer stored.deinit();
+    var whole: std.Io.Writer.Allocating = .init(allocator);
+    defer whole.deinit();
+    try zerde.serializeWith(zerde.json, &whole.writer, value, .{ .bytes = .list }, .{});
+    var render = zerde.resumable.Render(.{ .bytes = .list }).init();
+    var window: [zerde.resumable.Render(.{ .bytes = .list }).min_window]u8 = undefined;
+    var rendered: std.ArrayList(u8) = .empty;
+    defer rendered.deinit(allocator);
+    while (true) {
+        const filled = try render.fill(stored.written(), &window);
+        try rendered.appendSlice(allocator, window[0..filled.len]);
+        if (filled.done) break;
+    }
+    // Deterministic CBOR keeps its keys in length-first order, which is that of these names.
+    try std.testing.expectEqualStrings(whole.written(), rendered.items);
+}
+
+// ---- hooks and value writers ------------------------------------------------------------------------------------------
+
+const Hooked = struct {
+    pub fn zerdeEncode(_: Hooked, encoder: anytype) anyerror!void {
+        try encoder.writeBytes(two);
+    }
+    pub const serde = .{ .bytes = .base64url };
+};
+
+const Plain = struct {
+    pub fn zerdeEncode(_: Plain, encoder: anytype) anyerror!void {
+        try encoder.writeBytes(two);
+    }
+};
+
+const Silent = struct {
+    pub fn zerdeEncode(_: Silent, encoder: anytype) anyerror!void {
+        try encoder.writeInt(1);
+    }
+};
+
+test "an encode hook writes bytes as the choice that reaches its type says" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const T = struct {
+        own: Hooked,
+        call: Plain,
+        // A choice of this type does not reach into the hook's type, as into any struct.
+        pub const serde = .{ .bytes = .list };
+    };
+    try zerde.serializeWith(zerde.json, &out.writer, T{ .own = .{}, .call = .{} }, .{ .bytes = .base64 }, .{});
+    try std.testing.expectEqualStrings("{\"own\":\"-_8\",\"call\":\"+/8=\"}", out.written());
+    out.clearRetainingCapacity();
+    try zerde.json.serializeCanonical(allocator, &out.writer, [_]Plain{.{}}, .{ .bytes = .list }, .{});
+    try std.testing.expectEqualStrings("[[251,255]]", out.written());
+    // A hook that writes no bytes needs no choice.
+    out.clearRetainingCapacity();
+    try zerde.serialize(zerde.json, &out.writer, Silent{});
+    try std.testing.expectEqualStrings("1", out.written());
+}
+
+test "a value writer without bytes states no choice" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var writer = zerde.json.valueWriter(allocator, &out.writer, .{});
+    defer writer.deinit();
+    try writer.writeInt(1);
+    try writer.finish();
+    try std.testing.expectEqualStrings("1", out.written());
+}
+
+test "a value writer refuses a list of bytes that passes its container bound" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var writer = zerde.json.valueWriter(allocator, &out.writer, .{ .bytes = .list, .max_container_bytes = 40 });
+    defer writer.deinit();
+    try writer.beginMap();
+    try writer.writeText("k");
+    const many: [20]u8 = @splat(200);
+    try std.testing.expectError(error.ContainerTooLarge, writer.writeBytes(&many));
+}
+
+// ---- dynamic writes ---------------------------------------------------------------------------------------------------
+
+test "a dynamic write to JSON writes bytes as it is told, canonical or not" {
+    const value: zerde.Value = .{ .bytes = .{ .bytes = two, .allocated = false } };
+    inline for (.{ .{ .base64, "\"+/8=\"" }, .{ .base64url, "\"-_8\"" }, .{ .list, "[251,255]" } }) |case| {
+        inline for (.{ false, true }) |canonical| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try zerde.value.serializeWith(allocator, zerde.json, &out.writer, value, .{ .bytes = case[0], .canonical = canonical });
+            try std.testing.expectEqualStrings(case[1], out.written());
+        }
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(error.InvalidUtf8, zerde.value.serializeWith(allocator, zerde.json, &out.writer, value, .{ .bytes = .string }));
+    // Another format takes no option.
+    out.clearRetainingCapacity();
+    try zerde.value.serializeWith(allocator, zerde.cbor, &out.writer, value, .{});
+    try std.testing.expectEqualSlices(u8, &.{ 0x42, 0xfb, 0xff }, out.written());
+}
+
+test "a dynamic list of bytes counts for the nesting limit, and a string does not" {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var value: zerde.Value = .{ .bytes = .{ .bytes = "a", .allocated = false } };
+    for (0..128) |_| {
+        const items = try arena.allocator().dupe(zerde.Value, &.{value});
+        value = .{ .array = items };
+    }
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    inline for (.{ false, true }) |canonical| {
+        try std.testing.expectError(error.JsonNestingTooDeep, zerde.value.serializeWith(allocator, zerde.json, &out.writer, value, .{ .bytes = .list, .canonical = canonical }));
+        try zerde.value.serializeWith(allocator, zerde.json, &out.writer, value, .{ .bytes = .base64, .canonical = canonical });
+    }
+}
+
+// ---- untagged unions and reflection -----------------------------------------------------------------------------------
+
+test "a variant of bytes is an array under list, and a string under another choice" {
+    const AsList = union(enum) {
+        text: []const u8,
+        bytes: zerde.ByteString,
+        pub const serde = .{ .union_repr = .untagged, .bytes = .list };
+    };
+    try expectBoth(AsList{ .bytes = blob(two) }, "[251,255]", .{});
+    try expectBoth(AsList{ .text = "a" }, "\"a\"", .{});
+    const AsText = union(enum) {
+        bytes: zerde.ByteString,
+        list: []const u32,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    // A list goes to the list variant, and not to the bytes, although a byte field reads one.
+    try expectRead(AsText, .{ .list = &.{ 251, 255 } }, "[251,255]", .{ .bytes = .base64 });
+    try expectBoth(AsText{ .bytes = blob(two) }, "\"+/8=\"", .{ .bytes = .base64 });
+    // The choice of the struct around the union does not change the kind of its variants.
+    const Around = struct {
+        u: AsText,
+        pub const serde = .{ .bytes = .list };
+    };
+    try expectBoth(Around{ .u = .{ .bytes = blob(two) } }, "{\"u\":\"-_8\"}", .{ .bytes = .base64url });
+}
+
+test "reflection tells the kinds of a variant as the format reads them" {
+    const Kinds = zerde.DiagnosticKind;
+    const U = union(enum) {
+        bytes: [2]u8,
+        number: u32,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const list = comptime zerde.reflect.variantKinds(zerde.json, U, .{ .bytes = .list });
+    try std.testing.expect(list[0].contains(Kinds.array) and list[0].count() == 1);
+    const text = comptime zerde.reflect.variantKinds(zerde.json, U, .{ .bytes = .base64 });
+    try std.testing.expect(text[0].contains(Kinds.string) and text[0].count() == 1);
+    // A format with byte strings, or with bytes that are always text, does not look at the choice.
+    inline for (.{ zerde.cbor, zerde.bson }) |Format| {
+        const kinds = comptime zerde.reflect.variantKinds(Format, U, .{ .bytes = .list });
+        try std.testing.expect(kinds[0].contains(Kinds.bytes) and kinds[1].count() == 1);
+    }
+    const msgpack = comptime zerde.reflect.variantKinds(zerde.msgpack, U, .{});
+    try std.testing.expect(msgpack[0].contains(Kinds.bytes) and msgpack[1].contains(Kinds.integer) and msgpack[1].count() == 1);
+    // MessagePack writes an enum as its number, so a variant of one takes both there.
+    const Level = union(enum) {
+        level: enum { low, high },
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    try std.testing.expectEqual(@as(usize, 2), comptime zerde.reflect.variantKinds(zerde.msgpack, Level, .{})[0].count());
+    try std.testing.expectEqual(@as(usize, 1), comptime zerde.reflect.variantKinds(zerde.cbor, Level, .{})[0].count());
+    inline for (.{ zerde.toml, zerde.yaml, zerde.zon }) |Format| {
+        const kinds = comptime zerde.reflect.variantKinds(Format, U, .{ .bytes = .list });
+        try std.testing.expect(kinds[0].contains(Kinds.string) and kinds[0].count() == 1);
+    }
+}
+
+test "a format without a choice writes bytes as it did, whatever the type states" {
+    const T = struct {
+        b: zerde.ByteString,
+        pub const serde = .{ .bytes = .list };
+    };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.zon, &out.writer, T{ .b = blob("a") });
+    try std.testing.expectEqualStrings(".{.b=\"a\"}", out.written());
+    try support.cborRoundTrip(T, .{ .b = blob("a") }, .{});
+}

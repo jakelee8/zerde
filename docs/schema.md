@@ -22,6 +22,7 @@ Supported typed-layer options today:
   - A lenient read and every write behave as for any type.
   - For an input with two faults, the reported error can differ from that of a type without the option: a missing field is reported when the next key arrives, not at the end.
 - `enum_repr` of an enum and `union_repr` of a union; see [Unions](#unions) and [Untagged unions](#untagged-unions)
+- `bytes`, of a type, a field or a call: how JSON carries byte strings; see [Byte fields](#byte-fields)
 - `extras`, of a type only; see [Extras](#extras)
 - per-field `rename`
 - per-field `key`: an integer map key, for formats that allow one (CBOR); the binary format writes no keys and ignores it
@@ -65,9 +66,38 @@ pub fn main() !void {
 
 ## Byte fields
 
-A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a length known only at run time) are native byte strings in CBOR, MessagePack, BSON and the binary format. A `[]const u8` field is a text string in every format. Text that is not UTF-8 is `error.InvalidUtf8` in every format, so other bytes go in a byte field, in a format that has byte strings or in ZON. A string literal (`*const [N:0]u8`) is text in CBOR, as a `[]const u8` is. In CBOR, MessagePack and BSON, a byte field never reads a text string, and a text field never reads a byte string. JSON has no byte type, so a byte field reads a string in the configured `bytes` encoding. The `.string` encoding writes the raw bytes, so it refuses bytes that are not UTF-8.
+A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a length known only at run time) are native byte strings in CBOR, MessagePack, BSON and the binary format. A `[]const u8` field is a text string in every format. Text that is not UTF-8 is `error.InvalidUtf8` in every format, so other bytes go in a byte field, in a format that has byte strings or in ZON. A string literal (`*const [N:0]u8`) is text in CBOR and JSON, as a `[]const u8` is. In CBOR, MessagePack and BSON, a byte field never reads a text string, and a text field never reads a byte string. JSON has no byte type and encoders disagree about it, so the serde option `bytes` states how JSON carries byte strings, and there is no default: a byte field, or bytes at the root, without a choice is a compile error that names it. Every other format has one form for bytes and does not look at the option. The choices (`zerde.BytesEncoding`):
 
-A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever the `bytes` encoding says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
+| `bytes` | A write | A read |
+| --- | --- | --- |
+| `.base64` | padded standard base64 (RFC 4648 §4) | a string in either alphabet, with or without padding, or a list of integers |
+| `.base64url` | unpadded URL-safe base64 (RFC 4648 §5) | as `.base64` |
+| `.string` | the raw bytes in a string; bytes that are not UTF-8 are `error.InvalidUtf8` | a string, or a list of integers |
+| `.list` | an array of integers | an array of integers only |
+
+A base64 text that does not decode is `error.InvalidBytes`. The array of a `.list` is a container: it counts for the nesting limit of 128 in a write and in a read (`error.JsonNestingTooDeep`).
+
+The choice is stated in one of four places, and the first one of these wins:
+
+1. the call, for a field: `serde.fields.<name>.bytes`,
+2. the type, for a field or a union's payload: `serde.fields.<name>.bytes`,
+3. the type: `serde.bytes`,
+4. the call: `bytes`.
+
+So the call's `bytes` fills in for the types that state none and never replaces the choice of a type: a key that states `.base64url` keeps it inside a message that states `.base64`. A field option goes on a `[N]u8`, a `ByteString` or an optional of one. For the items of a list and the values of a sorted map it goes in `.elem`, as bounds do, and on another type it is a compile error. A choice that a type states reaches its own fields and payloads, through optionals, arrays, lists, pointers and sorted maps, up to the next struct or union, which has its own `serde`.
+
+```zig
+const Token = struct {
+    key: zerde.ByteString,
+    chain: []const [32]u8,
+
+    pub const serde = .{ .bytes = .base64url, .fields = .{ .chain = .{ .elem = .{ .bytes = .base64 } } } };
+};
+```
+
+An [encode hook](#wire-types-with-hooks) writes bytes as the choice that reaches its type says, and `json.valueWriter`, `resumable.Render` and `value.serializeWith` take `bytes` in their own options, since they have no schema (see [streaming.md](streaming.md)). A hook or a value writer that writes no bytes states nothing.
+
+A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever `bytes` says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
 
 ## Unions
 
@@ -121,7 +151,7 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 | a float | float |
 | an enum with `enum_repr = .name` | string (only: its number form is not a kind here); string and integer where the enum can be written as its number: a non-exhaustive enum, whose values without a name are, and every enum in MessagePack |
 | `[]const u8` | string |
-| `[N]u8`, `ByteString` | bytes; in JSON, TOML, YAML and ZON, which have no byte string, string |
+| `[N]u8`, `ByteString` | bytes; in TOML, YAML and ZON, which have no byte string, string; in JSON, array where the choice of `bytes` is `.list`, and string otherwise |
 | any other slice or array | array |
 | a struct, a `SortedMap` | object |
 | an untagged union | the kinds of its variants |
@@ -135,7 +165,7 @@ A number goes to a variant by its token, never by its value: in JSON a fraction 
 
 A value that no variant takes is `error.UnexpectedType`, and with diagnostics `expected` is the kinds the union takes (plus `integer` when it has a float variant) and `found` is the kind of the value, also when the dispatched payload refuses it (an integer variant given `2.5`). A tagged union reports the kinds of its payload instead. The path has no segment for the variant. A CBOR tag is not a kind: `error.UnexpectedTag`, and tag 55799 is read through as for any typed value. The payload is read by the rules of its type, so strict CBOR, repeated keys, `SortedMap` order, bounds and limits hold inside it.
 
-An untagged union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(T, cfg)` describe it.
+An untagged union opens no container, so it adds no nesting level where the bounds count one (`max_depth`, the region sizes of `wire`, the frames of a resumable read), and its variant names are in no key buffer or window size. `reflect.unionRepr(T)` and `reflect.variantKinds(Format, T, cfg)` describe it.
 
 Two choices differ from what a reader may expect:
 
@@ -170,7 +200,7 @@ A field can carry bounds in `serde.fields` (type or call site). `.min_len` and `
 
 A `Raw` field (or an optional `Raw`, or the elements of an array of them through `.elem`) can also carry `.validate = fn (allocator, bytes) !void`. It runs on the item's own bytes after the read has checked them and their length. Use it for a rule the read cannot know, such as a rule on the item's content (a checksum, a name format). Its error is the read's error. It reads the item with a pull reader of the format (`cbor.pullReader(allocator, bytes, .{})`) and `reader.next()`, so the rule stays in the caller's code. `.validate_bytes` states the most bytes the validator allocates for one item. A read runs the validator on a block of that size, taken from the allocator the read has and given back after the call, so a validator that needs more fails with `error.OutOfMemory`, in a typed read too, where a test finds an understated bound. Without it a typed read passes its own allocator. A wire read (`wire.decode`, `wire.decodeInto`, `wire.Resumable`, `wire.StreamResumable`) requires it for any `validate`, with `0` for a validator that allocates nothing: it is a compile error otherwise, because the validator's memory comes from a region that the size functions reserve and no function can derive what a function pointer allocates. `cbor.validateScratch(n)` is what `cbor.validate` takes for an item of at most `n` bytes, `cbor.pullReaderScratch(cfg, n)` and `json.pullReaderScratch(cfg, n)` what a validator takes that reads the item with `pullReader(allocator, bytes, cfg)` (the reader's own object is some 8 KB), so a field can state `.validate_bytes = zerde.cbor.pullReaderScratch(.{}, 64)` beside `.max_len = 64` without guessing. Like the other bounds, it runs on read only. On a field that is not a `Raw`, it is a compile error. Which tags, map keys and simple values may appear is not such a rule: the read options `allowed_tags`, `allowed_key_kinds` and `allowed_simple_values` (see [Reader modes and limits](formats.md#reader-modes-and-limits)) decide it, with no validator.
 
-`.elem` bounds each element of an array field. `.keys = .{ .max_len = 8, .elem = .{ .min_len = 1, .max_len = 1024 } }` allows at most eight keys of one to 1,024 bytes each. `.spans = .{ .elem = .{ .min = 0, .max = 65535 } }` bounds every integer. An `elem` can have its own `elem` for an array of arrays, and it applies inside an optional element. Each element is checked as it is read, with the same errors, and a chunked CBOR text element stops at its bound. For a rule across fields, a struct declares `pub fn check(self: T) !void`. It runs once the struct is read, and its error is returned unchanged. Both are read-side checks: the writer does not repeat them, since a sender does not re-validate its own output. Other bounds apply to the field's own value, not to the elements of an array.
+`.elem` bounds each element of an array field. Each option of an `elem` comes from the call, else from the type, as the options of a field do, at every depth. `.keys = .{ .max_len = 8, .elem = .{ .min_len = 1, .max_len = 1024 } }` allows at most eight keys of one to 1,024 bytes each. `.spans = .{ .elem = .{ .min = 0, .max = 65535 } }` bounds every integer. An `elem` can have its own `elem` for an array of arrays, and it applies inside an optional element. Each element is checked as it is read, with the same errors, and a chunked CBOR text element stops at its bound. For a rule across fields, a struct declares `pub fn check(self: T) !void`. It runs once the struct is read, and its error is returned unchanged. Both are read-side checks: the writer does not repeat them, since a sender does not re-validate its own output. Other bounds apply to the field's own value, not to the elements of an array.
 
 ```zig
 const Revision = struct {
@@ -203,7 +233,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 - `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it).
 - `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
-- `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(T, cfg)` gives the kinds each variant takes. `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
+- `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(Format, T, cfg)` gives the kinds each variant takes in `Format` (a format module such as `zerde.json`). `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
 
 A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/fields_tests.zig` builds a small declaration generator from it.
 

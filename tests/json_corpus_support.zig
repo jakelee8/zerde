@@ -89,6 +89,7 @@ const RoleField = struct {
 
 const FixedBytes = struct {
     code: [4]u8,
+    pub const serde = .{ .bytes = .string };
 };
 
 const FixedSamples = struct {
@@ -134,6 +135,7 @@ const DeepMix = struct {
 const ByteStringDoc = struct {
     id: u8,
     data: zerde.ByteString,
+    pub const serde = .{ .bytes = .string };
 };
 
 const UntaggedScalar = union(enum) {

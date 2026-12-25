@@ -31,7 +31,11 @@ test "a typed value written in windows is the bytes of the whole write, in JSON 
     // A union whose payload ends exactly where the window leaves less room than its closing tokens need: padding moves the
     // end of the payload through every position of a window.
     const Tail = struct { ok: bool };
-    const Choice = union(enum) { put: Tail, gone: zerde.ByteString };
+    const Choice = union(enum) {
+        put: Tail,
+        gone: zerde.ByteString,
+        pub const serde = .{ .bytes = .string };
+    };
     const Padded = struct { pad: []const u8, choice: Choice };
     const padding = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789";
     inline for (.{ zerde.json, zerde.cbor }) |Format| {
@@ -54,7 +58,7 @@ test "a typed value written in windows is the bytes of the whole write, in JSON 
 
 test "a resumable write refuses what the whole write refuses, before the byte it concerns, and needs a window of one token" {
     const bad: Resumed = .{ .text = "a\xff", .blob = .{ .bytes = "x" }, .raw = .{ .bytes = "1" }, .numbers = &.{} };
-    const Json = zerde.resumable.Writer(zerde.json, Resumed, .{}, .{});
+    const Json = zerde.resumable.Writer(zerde.json, Resumed, .{ .bytes = .string }, .{});
     var window: [256]u8 = undefined;
     var resumed = Json.init();
     try std.testing.expectError(error.InvalidUtf8, resumed.fill(bad, &window));
@@ -295,11 +299,11 @@ test "a resumable read and write size their buffers by a union's names on the wi
 
 test "a render refuses a simple value that JSON does not have" {
     for ([_][]const u8{ "\xf7", "\xf0", "\xf8\xff", "\x81\xf7", "\xa1\x61a\xe0" }) |stored| {
-        var render = zerde.resumable.Render(.{}).init();
+        var render = zerde.resumable.Render(.{ .bytes = .string }).init();
         var window: [256]u8 = undefined;
         try std.testing.expectError(error.UnexpectedToken, render.fill(stored, &window));
     }
-    var render = zerde.resumable.Render(.{}).init();
+    var render = zerde.resumable.Render(.{ .bytes = .string }).init();
     var window: [256]u8 = undefined;
     const filled = try render.fill("\x83\xf4\xf5\xf6", &window);
     try std.testing.expectEqualStrings("[false,true,null]", window[0..filled.len]);

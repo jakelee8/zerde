@@ -22,9 +22,9 @@ const nestedCbor = support.nestedCbor;
 const Op = support.Op;
 const Level = support.Level;
 
-/// `format_cfg` is the config of the read; the write takes its `bytes`.
+/// `format_cfg` is the config of the read.
 fn jsonRoundTrip(comptime T: type, value: T, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
-    var out = try writeJson(value, serde_cfg, .{ .bytes = comptime zerde.json.bytesEncoding(@TypeOf(format_cfg), format_cfg) });
+    var out = try writeJson(value, serde_cfg, .{});
     defer out.deinit();
     const decoded = try zerde.parseSliceWith(zerde.json, T, allocator, out.written(), serde_cfg, format_cfg);
     defer zerde.free(allocator, decoded);
@@ -106,18 +106,18 @@ test "ByteString nests in arrays, optionals and unions" {
 
 test "ByteString in JSON follows the configured encoding" {
     const blob = Blob{ .id = 1, .data = .{ .bytes = "\xff\x00" } };
-    try expectJsonText("{\"id\":1,\"data\":\"/wA=\"}", blob, .{}, .{ .bytes = .base64 });
-    try jsonRoundTrip(Blob, blob, .{}, zerde.json.ReadConfig{ .bytes = .base64 });
-    try expectJsonText("{\"id\":1,\"data\":\"_wA\"}", blob, .{}, .{ .bytes = .base64url });
-    try jsonRoundTrip(Blob, blob, .{}, zerde.json.ReadConfig{ .bytes = .base64url });
+    try expectJsonText("{\"id\":1,\"data\":\"/wA=\"}", blob, .{ .bytes = .base64 }, .{});
+    try jsonRoundTrip(Blob, blob, .{ .bytes = .base64 }, .{});
+    try expectJsonText("{\"id\":1,\"data\":\"_wA\"}", blob, .{ .bytes = .base64url }, .{});
+    try jsonRoundTrip(Blob, blob, .{ .bytes = .base64url }, .{});
 }
 
 test "the raw-string JSON encoding refuses bytes that are not UTF-8" {
     const blob = Blob{ .id = 1, .data = .{ .bytes = "\xff\x00" } };
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    try std.testing.expectError(error.InvalidUtf8, zerde.serializeWith(zerde.json, &out.writer, blob, .{}, .{}));
-    try jsonRoundTrip(Blob, .{ .id = 2, .data = .{ .bytes = "plain" } }, .{}, .{});
+    try std.testing.expectError(error.InvalidUtf8, zerde.serializeWith(zerde.json, &out.writer, blob, .{ .bytes = .string }, .{}));
+    try jsonRoundTrip(Blob, .{ .id = 2, .data = .{ .bytes = "plain" } }, .{ .bytes = .string }, .{});
 }
 
 test "ByteString parsed with an aliased slice borrows the input" {
@@ -151,7 +151,7 @@ test "every union variant round-trips in CBOR and JSON" {
         try cborRoundTrip(Shape, shape, .{});
     }
     // A byte string has no JSON type; it needs an encoding.
-    for (shapes) |shape| try jsonRoundTrip(Shape, shape, .{}, zerde.json.ReadConfig{ .bytes = .base64 });
+    for (shapes) |shape| try jsonRoundTrip(Shape, shape, .{ .bytes = .base64 }, .{});
 }
 
 test "a union inside a struct and an array" {

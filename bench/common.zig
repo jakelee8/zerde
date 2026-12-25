@@ -168,6 +168,7 @@ const Metadata = struct {
 
     pub const serde = .{
         .rename_all = .snake_case,
+        .bytes = .string,
         .fields = .{
             .publicUrl = .{ .rename = "publicURL" },
         },
@@ -217,6 +218,7 @@ const Event = struct {
 
     pub const serde = .{
         .rename_all = .snake_case,
+        .bytes = .string,
     };
 };
 
@@ -236,6 +238,7 @@ const Payload = struct {
 
     pub const serde = .{
         .rename_all = .snake_case,
+        .bytes = .string,
         .fields = .{
             .serviceName = .{ .rename = "serviceName" },
         },

@@ -22,6 +22,7 @@ const WdItem = struct {
     tags: []const []const u8 = &.{ "a", "bb" },
     inner: WdInner = .{ .label = "deep", .nums = &.{9} },
     blob: zerde.ByteString = .{ .bytes = "xyz" },
+    pub const serde = .{ .bytes = .string };
 };
 
 const WdMsg = struct {

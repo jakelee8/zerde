@@ -7,14 +7,14 @@ What each format writes, what its reader accepts and refuses, and the limits a r
 Pass the options of a format as the last argument:
 
 - CBOR `WriteConfig.deterministic` writes the core deterministic encoding of RFC 8949 §4.2.1: definite-length maps, fields in the bytewise order of their encoded keys, and the shortest exact float width. The field order is `field_order` `.encoded_key`, which gives the §4.2.1 order for any mix of text and integer keys. Equal values produce equal bytes, so the output can be hashed or signed. A deterministic write with another `field_order` is a compile error. The default write uses indefinite-length maps in declaration order. `serialize` is this default write, not the deterministic one; pass `.{ .deterministic = true }` to `serializeWith` for bytes that can be hashed or signed.
-- JSON `WriteConfig.bytes` and `ReadConfig.bytes` choose how a `[N]u8` field is carried: `.string` (the default; raw bytes in a string), `.base64` (padded, RFC 4648 §4) or `.base64url` (unpadded, RFC 4648 §5). Reader and writer must agree.
+- JSON has no byte type: the serde option `bytes` chooses how byte strings are carried, and there is no default; see [Byte fields](schema.md#byte-fields). A `zerde.Value` can hold bytes, so it is written to JSON by `zerde.value.serializeWith(allocator, zerde.json, writer, value, .{ .bytes = .list })`, or with another choice; `zerde.value.serialize(zerde.json, ...)` does not compile.
 
 ```zig
 // The same value always encodes to the same bytes.
 try zerde.serializeWith(zerde.cbor, &out.writer, spec, .{}, zerde.cbor.WriteConfig{ .deterministic = true });
 
 // A digest as base64 in JSON.
-try zerde.serializeWith(zerde.json, &out.writer, record, .{}, .{ .bytes = .base64 });
+try zerde.serializeWith(zerde.json, &out.writer, record, .{ .bytes = .base64 }, .{});
 ```
 
 ## What the CBOR and JSON readers accept
@@ -111,7 +111,7 @@ JSON writes a float as the shortest digits that read back to the same value, lai
 
 `WriteConfig.canonical` writes the one JSON form of a value that RFC 8785 (JCS) defines, so that a hash or a signature over it is stable. There are three ways in:
 
-- A typed or `zerde.value` write from Zig data: `zerde.json.serializeWith(&writer, value, .{}, .{ .canonical = true })` streams and takes no allocator; `zerde.json.serializeCanonical(allocator, &writer, value, serde_cfg, format_cfg)` has one; `zerde.value.serializeJsonCanonical(allocator, &writer, value)` writes a `Value`; `json.valueWriter` with `.canonical = true` is the writer for a shape known at run time.
+- A typed or `zerde.value` write from Zig data: `zerde.json.serializeWith(&writer, value, .{}, .{ .canonical = true })` streams and takes no allocator; `zerde.json.serializeCanonical(allocator, &writer, value, serde_cfg, format_cfg)` has one; `zerde.value.serializeWith(allocator, zerde.json, &writer, value, .{ .canonical = true, .bytes = .list })` writes a `Value`; `json.valueWriter` with `.canonical = true` is the writer for a shape known at run time.
 - `zerde.json.canonicalize(allocator, bytes)` (and `canonicalizeWith`, which takes the read limits) turns JSON text into its canonical form.
 - `zerde.json.verifyCanonical(bytes)` and `isCanonical(bytes)` check that text is canonical already. They allocate nothing and keep a stack of 128 levels, so a host with no heap can run them, such as a Durable Object that only verifies what a Worker canonicalized. They accept exactly what a canonical write and `canonicalize` put out. A text that is not JSON gets the reader's errors, JSON that is not canonical is `error.NonCanonicalJson`, and a repeated key is `error.DuplicateField`.
 

@@ -135,19 +135,19 @@ fn sampleRenderDoc(blob: []const u8) RenderDoc {
 }
 
 test "stored CBOR is rendered as JSON in windows as it is rendered whole, for every window" {
-    // By default bytes are written as JSON strings, so they must be text; base64 takes any.
+    // `.string` writes bytes as JSON strings, so they must be text; base64 takes any.
     var stored = try writeCbor(sampleRenderDoc(long_key), .{}, .{ .deterministic = true });
     defer stored.deinit();
-    try expectRenderWindows(.{}, stored.written());
+    try expectRenderWindows(.{ .bytes = .string }, stored.written());
     var binary = try writeCbor(sampleRenderDoc(&render_bytes_data), .{}, .{ .deterministic = true });
     defer binary.deinit();
-    try expectRenderWindows(.{ .bytes = zerde.json.BytesEncoding.base64 }, binary.written());
-    try expectRenderWindows(.{ .bytes = zerde.json.BytesEncoding.base64url, .trusted_text = true }, binary.written());
-    try std.testing.expectError(error.InvalidUtf8, renderWhole(binary.written(), .{}));
-    var render = zerde.resumable.Render(.{}).init();
+    try expectRenderWindows(.{ .bytes = zerde.BytesEncoding.base64 }, binary.written());
+    try expectRenderWindows(.{ .bytes = zerde.BytesEncoding.base64url, .trusted_text = true }, binary.written());
+    try std.testing.expectError(error.InvalidUtf8, renderWhole(binary.written(), .{ .bytes = .string }));
+    var render = zerde.resumable.Render(.{ .bytes = .string }).init();
     var window: [128]u8 = undefined;
     try std.testing.expectError(error.InvalidUtf8, render.fill(binary.written(), &window));
-    try expectRenderWindows(.{ .bytes = zerde.json.BytesEncoding.base64url, .trusted_text = true }, stored.written());
+    try expectRenderWindows(.{ .bytes = zerde.BytesEncoding.base64url, .trusted_text = true }, stored.written());
     // The pieces of a document: a scalar, an empty container, nested empty ones, a string longer than the window.
     inline for (.{
         &[_]u8{0x05},
@@ -163,11 +163,11 @@ test "stored CBOR is rendered as JSON in windows as it is rendered whole, for ev
         &[_]u8{0x40},
         &[_]u8{ 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
         &[_]u8{ 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
-    }) |item| try expectRenderWindows(.{}, item);
+    }) |item| try expectRenderWindows(.{ .bytes = .string }, item);
     // Containers 128 deep, which is as deep as there is room for.
     const deep = try nestedCbor(127, 0x81);
     defer allocator.free(deep);
-    try expectRenderWindows(.{}, deep);
+    try expectRenderWindows(.{ .bytes = .string }, deep);
 }
 
 test "the first window of a render refuses what cannot be rendered, with the error of the whole render, and writes nothing" {
@@ -205,14 +205,14 @@ test "the first window of a render refuses what cannot be rendered, with the err
     };
     for (cases, 0..) |case, number| {
         errdefer std.debug.print("render case {d}\n", .{number});
-        try std.testing.expectError(case.err, renderWhole(case.stored, .{}));
-        var render = zerde.resumable.Render(.{}).init();
+        try std.testing.expectError(case.err, renderWhole(case.stored, .{ .bytes = .string }));
+        var render = zerde.resumable.Render(.{ .bytes = .string }).init();
         var window: [128]u8 = undefined;
         try std.testing.expectError(case.err, render.fill(case.stored, &window));
     }
     // A window smaller than one token is refused, and the item is not touched.
-    var render = zerde.resumable.Render(.{}).init();
-    var small: [zerde.resumable.Render(.{}).min_window - 1]u8 = undefined;
+    var render = zerde.resumable.Render(.{ .bytes = .string }).init();
+    var small: [zerde.resumable.Render(.{ .bytes = .string }).min_window - 1]u8 = undefined;
     try std.testing.expectError(error.WindowTooSmall, render.fill(&.{0x05}, &small));
 }
 

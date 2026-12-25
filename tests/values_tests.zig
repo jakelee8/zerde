@@ -341,7 +341,7 @@ fn writeHookMap(gpa: std.mem.Allocator) !void {
 fn writeValues(comptime Format: type, gpa: std.mem.Allocator) !void {
     var buffer: [2048]u8 = undefined;
     var out = std.Io.Writer.fixed(&buffer);
-    var writer = Format.valueWriter(gpa, &out, .{});
+    var writer = Format.valueWriter(gpa, &out, if (Format == zerde.json) .{ .bytes = .string } else .{});
     defer writer.deinit();
     const text: [300]u8 = @splat('x');
     try writer.beginArray();
@@ -537,9 +537,9 @@ fn expectMostLevels(comptime Format: type, err: anyerror, value: zerde.Value, li
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var out: std.Io.Writer.Allocating = .init(arena);
-    try zerde.value.serialize(Format, &out.writer, try wrapped(arena, value, most, lists, tables, rooted));
+    try support.writeValue(Format, &out.writer, try wrapped(arena, value, most, lists, tables, rooted));
     _ = try zerde.value.parseSlice(Format, arena, out.written());
-    try std.testing.expectError(err, zerde.value.serialize(Format, &out.writer, try wrapped(arena, value, most + 1, lists, tables, rooted)));
+    try std.testing.expectError(err, support.writeValue(Format, &out.writer, try wrapped(arena, value, most + 1, lists, tables, rooted)));
 }
 
 test "a write of a dynamic value counts every container that its read opens" {
@@ -575,16 +575,16 @@ test "a dynamic value's keys, text and numbers are refused where the format cann
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     for ([_]f64{ std.math.inf(f64), std.math.nan(f64) }) |n| {
-        try std.testing.expectError(error.NonFiniteFloat, zerde.value.serialize(zerde.json, &out.writer, .{ .float = n }));
+        try std.testing.expectError(error.NonFiniteFloat, support.writeValue(zerde.json, &out.writer, .{ .float = n }));
     }
     const text: zerde.Value = .{ .string = .{ .bytes = "\xff", .allocated = false } };
     var in_value = [_]zerde.value.Entry{.{ .key = .{ .bytes = "k", .allocated = false }, .value = text }};
     var in_key = [_]zerde.value.Entry{.{ .key = .{ .bytes = "\xff", .allocated = false }, .value = .null }};
     var in_table = [_]zerde.value.Entry{.{ .key = .{ .bytes = "\xff", .allocated = false }, .value = .{ .object = &.{} } }};
     inline for (.{ zerde.json, zerde.toml, zerde.yaml, zerde.zon, zerde.cbor, zerde.bson, zerde.msgpack }) |Format| {
-        try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_value }));
-        try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_table }));
-        if (Format != zerde.toml) try std.testing.expectError(error.InvalidUtf8, zerde.value.serialize(Format, &out.writer, .{ .object = &in_key }));
+        try std.testing.expectError(error.InvalidUtf8, support.writeValue(Format, &out.writer, .{ .object = &in_value }));
+        try std.testing.expectError(error.InvalidUtf8, support.writeValue(Format, &out.writer, .{ .object = &in_table }));
+        if (Format != zerde.toml) try std.testing.expectError(error.InvalidUtf8, support.writeValue(Format, &out.writer, .{ .object = &in_key }));
     }
 }
 
@@ -655,7 +655,7 @@ test "a dynamic value keeps a float a float" {
         for ([_]f64{ 2.0, -0.0, 1e39, 5e-324 }) |n| {
             var out: std.Io.Writer.Allocating = .init(allocator);
             defer out.deinit();
-            try zerde.value.serialize(Format, &out.writer, .{ .float = n });
+            try support.writeValue(Format, &out.writer, .{ .float = n });
             const back = try zerde.value.parseSlice(Format, allocator, out.written());
             try std.testing.expectEqual(@as(u64, @bitCast(n)), @as(u64, @bitCast(back.float)));
         }
@@ -741,7 +741,7 @@ test "a random dynamic value is refused by a write or reads back equal, in every
         const value = try builder.object(3);
         inline for (.{ zerde.json, zerde.toml, zerde.yaml, zerde.zon, zerde.cbor, zerde.bson, zerde.msgpack }, 0..) |Format, index| {
             var out: std.Io.Writer.Allocating = .init(arena);
-            if (zerde.value.serialize(Format, &out.writer, value)) |_| {
+            if (support.writeValue(Format, &out.writer, value)) |_| {
                 written[index] += 1;
                 const back = try zerde.value.parseSlice(Format, arena, out.written());
                 if (!(try withoutForm(Format, arena, value)).eql(try withoutForm(Format, arena, back))) {

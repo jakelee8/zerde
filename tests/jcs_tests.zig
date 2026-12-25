@@ -580,14 +580,14 @@ test "a Value is written canonically" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     // 1e30 is held by an f64 reader as a float token, so it reads as a float here.
-    try zerde.value.serializeJsonCanonical(allocator, &out.writer, value);
+    try zerde.value.serializeWith(allocator, zerde.json, &out.writer, value, .{ .canonical = true, .bytes = .list });
     try std.testing.expectEqualStrings("{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002],\"string\":\"\u{20ac}$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}", out.written());
 
     var big = try zerde.value.parseSlice(json, allocator, "[9007199254740993]");
     defer big.deinit(allocator);
     var sink: std.Io.Writer.Allocating = .init(allocator);
     defer sink.deinit();
-    try std.testing.expectError(error.InexactNumber, zerde.value.serializeJsonCanonical(allocator, &sink.writer, big));
+    try std.testing.expectError(error.InexactNumber, zerde.value.serializeWith(allocator, zerde.json, &sink.writer, big, .{ .canonical = true, .bytes = .list }));
 }
 
 // ---- canonicalize -------------------------------------------------------------------------------------------

@@ -222,7 +222,12 @@ test "a pull reader releases each joined string before the next, and finish need
 
 // ---- value writer -----------------------------------------------------------------------------------------------
 
-fn valueBytes(comptime Format: type, comptime cfg: anytype, build: *const fn (w: *Format.ValueWriter) anyerror!void) ![]u8 {
+/// The type of the value writer of `Format` with `cfg`.
+fn WriterOf(comptime Format: type, comptime cfg: anytype) type {
+    return @TypeOf(Format.valueWriter(allocator, @as(*std.Io.Writer, undefined), cfg));
+}
+
+fn valueBytes(comptime Format: type, comptime cfg: anytype, build: *const fn (w: *WriterOf(Format, cfg)) anyerror!void) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
     var w = Format.valueWriter(allocator, &out.writer, cfg);
@@ -232,9 +237,9 @@ fn valueBytes(comptime Format: type, comptime cfg: anytype, build: *const fn (w:
     return out.toOwnedSlice();
 }
 
-fn buildMixed(comptime Format: type) *const fn (w: *Format.ValueWriter) anyerror!void {
+fn buildMixed(comptime Format: type) *const fn (w: *WriterOf(Format, .{})) anyerror!void {
     return struct {
-        fn run(w: *Format.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(Format, .{})) anyerror!void {
             try w.beginMap();
             try w.writeText("b");
             try w.beginArray();
@@ -394,7 +399,7 @@ test "a JSON value writer sorts keys like deterministic CBOR, and writes arrays 
     try std.testing.expectEqualStrings("{\"b\":[1,2.5,\"x\"],\"a\":null,\"cc\":{\"z\":true,\"y\":false}}", kept);
     // Keys escape, an array of maps nests, bytes follow the config.
     const Build = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{ .bytes = .base64 })) anyerror!void {
             try w.beginArray();
             try w.beginMap();
             try w.writeText("k\"q");
@@ -413,7 +418,7 @@ test "a JSON value writer sorts keys like deterministic CBOR, and writes arrays 
 
 test "a JSON value writer refuses what JSON cannot say" {
     const Dup = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{})) anyerror!void {
             try w.beginMap();
             try w.writeText("a");
             try w.writeNull();
@@ -424,26 +429,26 @@ test "a JSON value writer refuses what JSON cannot say" {
     };
     try std.testing.expectError(error.DuplicateField, valueBytes(zerde.json, .{}, Dup.run));
     const NumberKey = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{})) anyerror!void {
             try w.beginMap();
             try w.writeInt(1);
         }
     };
     try std.testing.expectError(error.UnexpectedType, valueBytes(zerde.json, .{}, NumberKey.run));
     const Nan = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{})) anyerror!void {
             try w.writeFloat(std.math.nan(f64));
         }
     };
     try std.testing.expectError(error.NonFiniteFloat, valueBytes(zerde.json, .{}, Nan.run));
     const Bad = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{ .bytes = .string })) anyerror!void {
             try w.writeBytes("\xff");
         }
     };
-    try std.testing.expectError(error.InvalidUtf8, valueBytes(zerde.json, .{}, Bad.run));
+    try std.testing.expectError(error.InvalidUtf8, valueBytes(zerde.json, .{ .bytes = .string }, Bad.run));
     const Unclosed = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{})) anyerror!void {
             try w.beginMap();
         }
     };
@@ -472,7 +477,7 @@ test "a reader copied into a writer canonicalizes, and moves between formats" {
     defer again.deinit();
     var json_out: std.Io.Writer.Allocating = .init(allocator);
     defer json_out.deinit();
-    var json_writer = zerde.json.valueWriter(allocator, &json_out.writer, .{});
+    var json_writer = zerde.json.valueWriter(allocator, &json_out.writer, .{ .bytes = .string });
     defer json_writer.deinit();
     while (try again.next()) |event| try json_writer.writeEvent(event);
     try json_writer.finish();
@@ -502,7 +507,7 @@ test "a value writer's nesting is bounded" {
 
 test "a JSON value writer puts shorter keys first, as deterministic CBOR does" {
     const Build = struct {
-        fn run(w: *zerde.json.ValueWriter) anyerror!void {
+        fn run(w: *WriterOf(zerde.json, .{})) anyerror!void {
             try w.beginMap();
             try w.writeText("aa");
             try w.writeInt(1);
@@ -903,7 +908,7 @@ test "a validator checks a kept item after the read has, and its error is the re
 fn scriptedMap(comptime Format: type, limit: usize, text: []const u8, allocator_in: std.mem.Allocator) !usize {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    var writer = Format.valueWriter(allocator_in, &out.writer, .{});
+    var writer = Format.valueWriter(allocator_in, &out.writer, if (Format == zerde.json) .{ .bytes = .string } else .{});
     defer writer.deinit();
     writer.max_container_bytes = limit;
     try writer.beginMap();
@@ -990,7 +995,7 @@ test "max_container_bytes is an error before an allocation, in the JSON and the 
 test "max_container_bytes counts base64 bytes as the characters they become" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    var w = zerde.json.valueWriter(allocator, &out.writer, .{ .bytes = zerde.json.BytesEncoding.base64, .max_container_bytes = 40 });
+    var w = zerde.json.valueWriter(allocator, &out.writer, .{ .bytes = zerde.BytesEncoding.base64, .max_container_bytes = 40 });
     defer w.deinit();
     try w.beginMap();
     try w.writeText("k");

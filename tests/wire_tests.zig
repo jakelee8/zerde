@@ -383,11 +383,32 @@ test "a json.Raw read keeps the names of its objects in the scratch region, as m
 
 const QuotaKey = struct { name: []const u8, ver: u32, tags: []const u16 };
 
-const QuotaSpan = union(enum) { point: zerde.ByteString, range: struct { start: zerde.ByteString, end: ?zerde.ByteString } };
+const QuotaSpan = union(enum) {
+    point: zerde.ByteString,
+    range: struct {
+        start: zerde.ByteString,
+        end: ?zerde.ByteString,
+        pub const serde = .{ .bytes = .string };
+    },
+    pub const serde = .{ .bytes = .string };
+};
 
-const QuotaGuard = struct { span: QuotaSpan, shard: [16]u8, generation: u64, key: QuotaKey };
+const QuotaGuard = struct {
+    span: QuotaSpan,
+    shard: [16]u8,
+    generation: u64,
+    key: QuotaKey,
+    pub const serde = .{ .bytes = .string };
+};
 
-const QuotaRecord = struct { key: QuotaKey, payload: zerde.ByteString, meta: []const u8, guards: []const QuotaGuard, rev: ?u64 };
+const QuotaRecord = struct {
+    key: QuotaKey,
+    payload: zerde.ByteString,
+    meta: []const u8,
+    guards: []const QuotaGuard,
+    rev: ?u64,
+    pub const serde = .{ .bytes = .string };
+};
 
 const QuotaEffect = union(enum) { put: QuotaRecord, delete: QuotaKey, touch: struct { key: QuotaKey, at: u64 } };
 

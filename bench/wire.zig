@@ -16,7 +16,7 @@ const Put = struct {
     key: zerde.ByteString,
     payload: zerde.ByteString,
     note: []const u8,
-    pub const serde = .{ .deny_unknown_fields = true, .fields = .{
+    pub const serde = .{ .deny_unknown_fields = true, .bytes = .base64, .fields = .{
         .key = .{ .max_len = 16 },
         .payload = .{ .max_len = 1 << 20 },
         .note = .{ .max_len = 1 << 20 },
@@ -26,7 +26,7 @@ const Put = struct {
 const Effect = union(enum) {
     put: Put,
     delete: zerde.ByteString,
-    pub const serde = .{ .fields = .{ .delete = .{ .max_len = 16 } } };
+    pub const serde = .{ .bytes = .base64, .fields = .{ .delete = .{ .max_len = 16 } } };
 };
 
 const Commit = struct {
@@ -35,7 +35,7 @@ const Commit = struct {
 };
 
 const read_cbor = .{ .mode = zerde.cbor.Mode.strict, .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 };
-const read_json = .{ .bytes = zerde.json.BytesEncoding.base64, .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 };
+const read_json = .{ .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 };
 
 const corpora = [_][]const u8{ @embedFile("wire_corpus_code"), @embedFile("wire_corpus_more_code"), @embedFile("wire_corpus_prose") };
 
@@ -74,11 +74,11 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator) !void {
     const commit: Commit = .{ .effects = list };
 
     try measure(io, out, allocator, zerde.cbor, "cbor strict", false, commit, .{ .deterministic = true }, read_cbor);
-    try measure(io, out, allocator, zerde.json, "json", false, commit, .{ .bytes = zerde.json.BytesEncoding.base64 }, read_json);
+    try measure(io, out, allocator, zerde.json, "json", false, commit, .{}, read_json);
     // The same JSON with every slash written as `\/`, as some producers do: the base64 and the text are all rewritten.
-    try measure(io, out, allocator, zerde.json, "json escaped", true, commit, .{ .bytes = zerde.json.BytesEncoding.base64 }, read_json);
+    try measure(io, out, allocator, zerde.json, "json escaped", true, commit, .{}, read_json);
     try measureWindows(io, out, allocator, zerde.cbor, "cbor", commit, .{ .deterministic = true });
-    try measureWindows(io, out, allocator, zerde.json, "json", commit, .{ .bytes = zerde.json.BytesEncoding.base64 });
+    try measureWindows(io, out, allocator, zerde.json, "json", commit, .{});
     try measureStreams(io, out, allocator, commit);
     try out.flush();
 }
@@ -219,7 +219,7 @@ fn measureStreams(io: std.Io, out: *std.Io.Writer, allocator: std.mem.Allocator,
         });
     }
 
-    const json_cfg = .{ .bytes = zerde.json.BytesEncoding.base64 };
+    const json_cfg = .{ .bytes = zerde.BytesEncoding.base64 };
     var rendered_len: usize = 0;
     start = std.Io.Clock.Timestamp.now(io, .awake);
     for (0..iterations) |_| {
