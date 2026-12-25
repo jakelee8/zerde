@@ -28,18 +28,18 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
-## 2026-12-25 - 8b8c794
+## 2026-12-25 - 61dd8cb
 
-Changes since previous run: the reader takes YAML scalars over more than one line, block scalars, flow mappings and flow collections over more than one line. A parse takes about 10% longer, and a write the same. The parser reads each line when it reaches it, since only the node that reads a line knows whether it belongs to a scalar, and after a plain scalar that ends its line it looks at the indentation of the next one. `TOML` parses through the same tree and counts the same instructions.
+Changes since previous run: the reader takes YAML scalars over more than one line, block scalars, flow mappings and flow collections over more than one line, and tells most text apart from the other scalars by its first character. A parse takes the time it took, and a write, which asks the same question of each string before it writes it plain, takes about a tenth less. The steps of the parse that each line of a block takes are inline, without which the parse counted 12% more instructions. `TOML` parses through the same tree and counts the same instructions.
 
-Base is `ea30111`; tip is `8b8c794`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zig build bench-yaml -Doptimize=ReleaseFast`, base and tip in turn, at a load average below 2. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, and the iterations were cut to 20,000 and 60. The large case needs more memory than the host gives a run, so it is not measured. Compare the figures only with each other.
+Base is `ea30111`; tip is `61dd8cb`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zig build bench-yaml -Doptimize=ReleaseFast`, base and tip in turn, at a load average between 5 and 12. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, and the iterations were cut to 20,000 and 60. The large case needs more memory than the host gives a run, so it is not measured. Compare the figures only with each other.
 
 | Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
 | --- | --- | ---: | ---: | ---: |
-| small | parse zerde | 10,550 | 11,631 | 1.10 |
-| small | write zerde | 3,620 | 3,630 | 1.00 |
-| medium | parse zerde | 3,295,421 | 3,652,745 | 1.11 |
-| medium | write zerde | 927,417 | 948,538 | 1.02 |
+| small | parse zerde | 10,660 | 10,690 | 1.00 |
+| small | write zerde | 3,750 | 3,300 | 0.88 |
+| medium | parse zerde | 3,352,993 | 3,367,402 | 1.00 |
+| medium | write zerde | 944,757 | 853,986 | 0.90 |
 
 ## 2026-12-25 - 75ae4ff
 
