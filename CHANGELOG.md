@@ -24,6 +24,8 @@
 - A string literal's type (`*const [N:0]u8`) is text in every format, in a write and in a read. MessagePack, BSON and the binary format wrote it as bytes and now write text, which in the binary format is the same bytes. So in MessagePack, BSON, the binary format, YAML, TOML and ZON a literal that is not UTF-8 is `error.InvalidUtf8` (ZON and the binary format wrote it). A read of the type takes a text of exactly N bytes (`error.LengthMismatch` otherwise) and no longer bytes or a list. `reflect.kindOf` gives `.text` for it, and it works as a variant of an untagged union and in a wire layout, where it was a compile error. `wire.Error` gets `LengthMismatch`.
 
 - Requires Zig 0.17.0 (`minimum_zig_version`). The `toml`, `zbor` and `zbench` dependencies and the vendored benchmark baselines are updated to match.
+- A BSON datetime read into a field that is no time is `error.UnexpectedType` where the field's type names what it reads (it was `error.UnsupportedBsonType`).
+- A field option of a call that names a member of a `Raw`, a `ByteString` or a packed struct (`.fields = .{ .bytes = ... }`) is a compile error; no read or write looked at it.
 - A BSON integer field takes a double that holds a whole number at most 2^53 from zero, as JavaScript sends a number beyond 32 bits; it was `error.UnexpectedType`.
 - An integer field rejects a float (`1.0`, CBOR `0xf93c00`) in CBOR, MessagePack, YAML and TOML with `error.UnexpectedType`: those formats have a float type of their own. A JSON integer field takes a whole number in any spelling (`1.0`, `1e2`, `12300e-2`), decided on the digits of the text and never on a binary64 value; ZON does the same for a float literal. `2.5` is `error.UnexpectedType`.
 - A float field rejects a finite number too large for its type (JSON `1e999`, a CBOR or MessagePack double read into `f32`) with `error.FloatOutOfRange`. It no longer rounds to infinity.
@@ -100,6 +102,7 @@
 
 ### Added
 
+- `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
 #### Canonical JSON (RFC 8785)
 
 - `json.WriteConfig.canonical`, `json.serializeCanonical`, `json.canonicalize` (`canonicalizeWith` takes the read limits), `json.verifyCanonical`, `json.isCanonical`, `value.serializeWith` with `.canonical` and the transcoder flag `--canonical` write, make and check JCS text: no whitespace, strings escaped as the RFC says, keys in UTF-16 order (`serde.field_order` `.utf16`, `meta.utf16Order`), numbers as ECMAScript writes them. A number keeps its exact value or is refused with `error.InexactNumber`: an integer is written only when an `f64` holds it exactly and its canonical text names it, and an `f80` or `f128` only when its text reads back as the same value. `verifyCanonical` allocates nothing and keeps a stack of 128 levels. Non-canonical JSON is `error.NonCanonicalJson`, and an encode-hook key longer than 1024 bytes in a canonical write is `error.KeyTooLong`. A streaming canonical write refuses a `SortedMap` (compile error), `resumable.Render` with `canonical` is a compile error, and a `Raw`, extras object or hook `writeRaw` text must be canonical already; `serializeCanonical` sorts and canonicalizes them. See `docs/`.
@@ -196,6 +199,7 @@
 
 ### Fixed
 
+- `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.
 - YAML reads `.inf` and `.nan` as floats, and a hex integer with an `e` or `E` digit (`0x1E`) as an integer. A string such as `.nan` or `0x1E` is written quoted.
 - A float field refuses a number too large for a double in YAML, TOML and ZON (`1e999`: `error.FloatOutOfRange`), as JSON does; they read infinity.

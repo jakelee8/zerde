@@ -119,6 +119,7 @@ It holds more than any form does. So two functions are the only way between it a
 | Binary format, wire layout | seconds as `i64`, nanoseconds as `u32` | seconds in an `i64` | |
 
 - **Text** is RFC 3339, written as `2026-12-24T19:26:20.5Z`: UTC, `T` and `Z` in capitals, no zeros at the end of the fraction, and no fraction when it is zero. So one instant has one text. A read takes any offset, `t` and `z`, and a space for the `T`. A strict read takes only the written form, and any other is `error.NonDeterministicEncoding`.
+- **A read takes a text of at most 64 bytes,** counted after unescaping, and refuses a longer one (`error.InvalidTimestamp`). The digits of a fraction have no bound of their own, so without one a read would need memory for a text of any length.
 - **A deterministic CBOR write puts out no tag.** The strict encoding of the library has none, and `verifyStrict`, `canonicalize`, `Raw`, `Render` and a strict read by an older schema all rest on that. The type of the field says that the text is a time.
 - **A number without a tag is refused**, because it can be seconds or milliseconds.
 - **Nothing is rounded on a write.** A time with a part below a millisecond is `error.InexactTimestamp` in BSON. `Timestamp.floor(.millisecond)` is the caller's way to state the loss.

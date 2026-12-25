@@ -17,6 +17,7 @@ const bulk = @import("bulk.zig");
 const resume_read = @import("typed_resume.zig");
 const untagged = @import("untagged.zig");
 const sizing = @import("sizing.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 
 pub const Error = Allocator.Error || error{
     UnsupportedType,
@@ -638,6 +639,17 @@ fn serializeValue(
             else => @compileError("zerde cannot serialize pointer type " ++ @typeName(T)),
         },
         .@"struct" => |info| {
+            if (T == Timestamp) {
+                // Whole in a window of any size: its longest form, a tagged or quoted text, is well below `atomic_room`.
+                try reserveRoom(rc, atomic_room);
+                if (comptime @hasDecl(SerializerType, "emitTimestamp")) {
+                    try serializer.emitTimestamp(value);
+                } else {
+                    var buffer: [Timestamp.max_text]u8 = undefined;
+                    try serializer.emitString(try value.format(&buffer));
+                }
+                return;
+            }
             if (T == ByteString) {
                 try emitText(serializer, rc, .bytes, value.bytes, choice);
                 return;
@@ -1311,7 +1323,9 @@ pub fn deserializeValue(
         .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc),
         .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
-            if (T == ByteString) {
+            if (T == Timestamp) {
+                dest.* = try s.scalar(T, try readTimestamp(allocator, deserializer, rc));
+            } else if (T == ByteString) {
                 try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, .{}, rc));
@@ -1350,7 +1364,7 @@ fn deserializeOptional(
     defer leaveRead(rc);
     const first = level.phase == 0;
     if (first) {
-        if (try readNullIfPresent(deserializer)) {
+        if (try readNullIfPresent(info.child, deserializer)) {
             try s.none(T, dest);
             level.* = .{};
             return;
@@ -1650,6 +1664,33 @@ pub fn readVoidVariant(
         }
     }
     return error.InvalidEnumTag;
+}
+
+/// A time: the format's native form where it has one (`readTimestamp`), else the RFC 3339 text.
+fn readTimestamp(allocator: Allocator, deserializer: anytype, rc: anytype) anyerror!Timestamp {
+    if (comptime @TypeOf(rc) != NoRead) return resume_read.timestamp(deserializer, rc);
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "readTimestamp")) return deserializer.readTimestamp(allocator);
+    return readTimestampText(allocator, deserializer);
+}
+
+/// A time written as a text (`Timestamp.parse`).
+pub fn readTimestampText(allocator: Allocator, deserializer: anytype) anyerror!Timestamp {
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "readStringShort")) {
+        var buffer: [Timestamp.max_read_text]u8 = undefined;
+        return switch (try deserializer.readStringShort(buffer.len, &buffer)) {
+            .text => |bytes| Timestamp.parse(bytes),
+            // Longer than any text that `parse` takes.
+            .long => error.InvalidTimestamp,
+        };
+    }
+    const token = try deserializer.readString(allocator);
+    defer token.deinit(allocator);
+    return Timestamp.parse(token.bytes);
+}
+
+/// Whether a format may hold a `T` as an item of its own, which `peekKind` does not name: a `Timestamp` or a `Raw`.
+fn isNative(comptime T: type) bool {
+    return T == Timestamp or isRaw(T);
 }
 
 /// An integer of type `T` from the deserializer, by its own `readInt` or through the common number token.
@@ -2255,7 +2296,7 @@ fn deserializeStruct(
                 try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
             } else {
                 const at = startOf(deserializer, track_diagnostics);
-                const absent = readNullIfPresent(deserializer) catch |err| {
+                const absent = readNullIfPresent(field_type, deserializer) catch |err| {
                     if (track_diagnostics) noteFieldFailure(field_type, cfg, null, .{}, deserializer, diagnostics.?, at, err, field_name);
                     return err;
                 };
@@ -2744,9 +2785,11 @@ fn deserializeBounded(
     }
 }
 
-/// Consumes a null and returns true, or returns false and leaves the input alone.
-fn readNullIfPresent(deserializer: anytype) anyerror!bool {
+/// Consumes a null before a `T` and returns true, or returns false and leaves the input alone.
+fn readNullIfPresent(comptime T: type, deserializer: anytype) anyerror!bool {
     const DeserializerType = @TypeOf(deserializer.*);
+    // An item of the format's own is a value, and has no kind.
+    if (comptime isNative(T) and @hasDecl(DeserializerType, "atNative")) if (try deserializer.atNative()) return false;
     if (@hasDecl(DeserializerType, "readOptionalPresent")) return !try deserializer.readOptionalPresent();
     if (try deserializer.peekKind() == .null) {
         try deserializer.readNull();
@@ -2866,7 +2909,10 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comp
             .one => if (isTextLiteral(info.child)) Set.initOne(.string) else expectedKinds(info.child, cfg, D, choice),
             else => .full,
         },
-        .@"struct" => |info| if (T == ByteString)
+        .@"struct" => |info| if (T == Timestamp)
+            // A text, or a tag where the format has items of its own.
+            Set.initMany(if (@hasDecl(D, "atNative")) &.{ .string, .tag } else &.{.string})
+        else if (T == ByteString)
             bytesKinds(D, choice)
         else if (isRaw(T) or info.is_tuple)
             .full

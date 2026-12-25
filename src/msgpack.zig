@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const untagged = @import("untagged.zig");
@@ -121,6 +122,10 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
             try writeFloat(self.writer, value);
+        }
+
+        pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
+            try writeTimestamp(self.writer, value);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -365,6 +370,49 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             defer self.index = at;
             const tag = try self.readByte();
             return classify(tag) == .integer and std.math.cast(T, try self.decodeInteger(tag)) != null;
+        }
+
+        /// Whether the next value is an extension, which has no kind.
+        pub fn atNative(self: *Self) !bool {
+            return classify(try self.peekByte()) == .extension;
+        }
+
+        /// A time: the extension -1 in any of its three lengths, or a text.
+        pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
+            const tag = try self.peekByte();
+            switch (classify(tag)) {
+                .extension => {},
+                .string => return typed.readTimestampText(allocator, self),
+                .invalid => return error.UnexpectedToken,
+                else => return error.UnexpectedType,
+            }
+            self.index += 1;
+            const len = try self.extensionLen(tag);
+            if (try self.readByte() != timestamp_type) return error.UnexpectedType;
+            switch (len) {
+                4 => return Timestamp.join(try self.readBig(u32), 0),
+                8 => {
+                    // 30 bits of nanoseconds above 34 bits of seconds.
+                    const both = try self.readBig(u64);
+                    return Timestamp.join(@intCast(both & std.math.maxInt(u34)), @intCast(both >> 34));
+                },
+                12 => {
+                    const nanoseconds = try self.readBig(u32);
+                    return Timestamp.join(@bitCast(try self.readBig(u64)), nanoseconds);
+                },
+                else => return error.InvalidTimestamp,
+            }
+        }
+
+        /// The length of the data of the extension whose head byte is `tag`; its type byte comes next.
+        fn extensionLen(self: *Self, tag: u8) !usize {
+            return switch (tag) {
+                0xc7 => try self.readByte(),
+                0xc8 => try self.readBig(u16),
+                0xc9 => try self.readBig(u32),
+                // fixext 1, 2, 4, 8 and 16
+                else => @as(usize, 1) << @intCast(tag - 0xd4),
+            };
         }
 
         pub fn readNull(self: *Self) !void {
@@ -674,13 +722,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                     try self.repeats.close(first);
                 },
                 .extension => {
-                    const len: usize = switch (tag) {
-                        0xc7 => try self.readByte(),
-                        0xc8 => try self.readBig(u16),
-                        0xc9 => try self.readBig(u32),
-                        // fixext 1, 2, 4, 8 and 16
-                        else => @as(usize, 1) << @intCast(tag - 0xd4),
-                    };
+                    const len = try self.extensionLen(tag);
                     // the type byte, then the data
                     try self.skipBytes(1);
                     try self.skipBytes(len);
@@ -991,6 +1033,28 @@ fn writeStrHeader(writer: *std.Io.Writer, len: usize) !void {
             try writeBigEndian(writer, @as(u32, @intCast(std.math.cast(u32, len) orelse return error.LengthMismatch)));
         },
     }
+}
+
+/// The type byte of the timestamp extension, -1.
+const timestamp_type = 0xff;
+
+/// Writes `value` as the timestamp extension, in the shortest of its three forms that holds it.
+pub fn writeTimestamp(writer: *std.Io.Writer, value: Timestamp) !void {
+    const parts = try value.split();
+    if (parts.seconds >= 0 and parts.seconds <= std.math.maxInt(u34)) {
+        const both = @as(u64, parts.nanoseconds) << 34 | @as(u64, @intCast(parts.seconds));
+        if (both <= std.math.maxInt(u32)) {
+            try writer.writeAll(&.{ 0xd6, timestamp_type });
+            try writeBigEndian(writer, @as(u32, @intCast(both)));
+        } else {
+            try writer.writeAll(&.{ 0xd7, timestamp_type });
+            try writeBigEndian(writer, both);
+        }
+        return;
+    }
+    try writer.writeAll(&.{ 0xc7, 12, timestamp_type });
+    try writeBigEndian(writer, @as(u32, parts.nanoseconds));
+    try writeBigEndian(writer, @as(u64, @bitCast(parts.seconds)));
 }
 
 pub fn writeBinHeader(writer: *std.Io.Writer, len: usize) !void {

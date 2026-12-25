@@ -12,6 +12,7 @@ const std = @import("std");
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const untagged = @import("untagged.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const diagnostic = @import("diagnostic.zig");
 
 /// What a type is on the wire, at the level a generator branches on.
@@ -30,6 +31,8 @@ pub const Kind = enum {
     byte_array,
     /// a `Raw`: an item kept as its bytes.
     raw,
+    /// `zerde.Timestamp`: an instant, in the format's form for a time or as RFC 3339 text.
+    timestamp,
     /// `?T`, and `??T` as a struct field (see `FieldInfo.nested_optional`).
     optional,
     /// `[N]T`.
@@ -70,7 +73,7 @@ pub fn kindOf(comptime T: type) Kind {
             .one => if (typed.isTextLiteral(info.child)) .text else .pointer,
             else => .pointer,
         },
-        .@"struct" => if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else .@"struct",
+        .@"struct" => if (T == Timestamp) .timestamp else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else .@"struct",
         else => @compileError("zerde has no wire form for " ++ @typeName(T)),
     };
 }

@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
 const untagged = @import("untagged.zig");
@@ -70,6 +71,7 @@ pub const BsonType = enum(u8) {
     array = 0x04,
     binary = 0x05,
     bool = 0x08,
+    datetime = 0x09,
     null = 0x0A,
     int32 = 0x10,
     int64 = 0x12,
@@ -141,6 +143,13 @@ pub fn BsonSerializer(comptime Config: type) type {
                 else => return error.UnsupportedType,
             }))));
             try self.appendScalar(.double, &payload);
+        }
+
+        /// A time as a datetime, which counts milliseconds; a part below one is not rounded away (`Timestamp.floor`).
+        pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
+            var payload: [8]u8 = undefined;
+            appendLittleEndian(&payload, @as(u64, @bitCast(try milliseconds(value))));
+            try self.appendScalar(.datetime, &payload);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -362,7 +371,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .binary => .bytes,
                 .document => .object,
                 .array => .array,
-                _ => error.UnsupportedBsonType,
+                // A datetime has no kind (`atNative`).
+                .datetime, _ => error.UnsupportedBsonType,
             };
         }
 
@@ -378,6 +388,18 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .integer => |value| std.math.cast(T, value) != null,
                 .float => false,
             };
+        }
+
+        /// Whether the next value is a datetime, which has no kind.
+        pub fn atNative(self: *Self) !bool {
+            return self.pending_type == .datetime;
+        }
+
+        /// A time: a datetime, or a text.
+        pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
+            if (self.pending_type == .string) return typed.readTimestampText(allocator, self);
+            try self.expectType(.datetime);
+            return .{ .nanoseconds = @as(i96, try self.readInt64()) * std.time.ns_per_ms };
         }
 
         pub fn readNull(self: *Self) !void {
@@ -757,6 +779,12 @@ pub fn BsonDeserializer(comptime Config: type) type {
             return &self.stack[self.stack_len - 1];
         }
     };
+}
+
+/// The milliseconds of a datetime.
+pub fn milliseconds(value: Timestamp) error{ InexactTimestamp, TimestampOutOfRange }!i64 {
+    if (@mod(value.nanoseconds, std.time.ns_per_ms) != 0) return error.InexactTimestamp;
+    return std.math.cast(i64, @divExact(value.nanoseconds, std.time.ns_per_ms)) orelse error.TimestampOutOfRange;
 }
 
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {

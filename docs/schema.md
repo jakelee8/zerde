@@ -99,6 +99,26 @@ An [encode hook](#wire-types-with-hooks) writes bytes as the choice that reaches
 
 A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever `bytes` says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
 
+## Times
+
+`zerde.Timestamp` (`struct { nanoseconds: i96 }`) is an instant: the nanoseconds since 1970-01-01T00:00:00Z without leap seconds. `split` gives the seconds, rounded down, and the nanoseconds after them, `join` is its inverse, and `floor(.second)`, `floor(.millisecond)` and `floor(.microsecond)` drop what a form of that unit cannot hold.
+
+| Format | Writes | A write refuses | Also reads |
+| --- | --- | --- | --- |
+| CBOR | tag 0 around the text | years outside 0000 to 9999 (`error.TimestampOutOfRange`) | the text without a tag, tag 1 with an integer or a float of seconds |
+| CBOR, deterministic | the text without a tag | the same | a strict read takes nothing else |
+| MessagePack | extension -1, the shortest of its three lengths | seconds outside an `i64` | the other two lengths, the text |
+| BSON | a datetime | a part below a millisecond (`error.InexactTimestamp`), milliseconds outside an `i64` | the text |
+| JSON, YAML, TOML, ZON | the text | years outside 0000 to 9999 | |
+| Binary format | the seconds as an `i64`, the nanoseconds as a `u32` | seconds outside an `i64` | |
+| Wire layout | `wire.Timestamp` (`extern struct { seconds: i64, nanoseconds: u32 }`) | seconds outside an `i64` | |
+
+- The text is RFC 3339: a write puts out `2026-12-24T19:26:20.5Z`, in UTC with `T` and `Z` in capitals, without zeros at the end of the fraction and without a fraction when it is zero. A read takes any offset, `t` and `z`, and a space for the `T`. A strict CBOR read takes only the written form (`error.NonDeterministicEncoding`).
+- A read takes a text of at most 64 bytes, counted after unescaping (`Timestamp.max_read_text`). The digits of a fraction have no bound of their own, and no writer puts out 38 of them.
+- A date that does not exist, a leap second (`:60`), a text of another form or a longer one, a MessagePack extension of another length and a CBOR tag 1 float that is NaN or infinite are `error.InvalidTimestamp`. A digit other than zero after the ninth of a fraction is `error.InexactTimestamp`, and in a strict read the long text is `error.NonDeterministicEncoding`.
+- A number without a tag is refused, because it can be seconds or milliseconds. A tag 1 number whose seconds do not fit an `i64` is `error.TimestampOutOfRange`; a float gives the nearest nanosecond.
+- As a variant of an untagged union the type is a compile error.
+
 ## Unions
 
 A tagged union (`union(enum)`) is written as its variant name when the variant has no payload. Otherwise it is written as a map with one entry: the name and the payload. The name follows `rename_all` and per-field `rename`, as for a struct field. A read accepts only those two forms: one entry with a known name, or a bare name for a variant without a payload. This is the form of serde's externally tagged enums and of `std.zon`.

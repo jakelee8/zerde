@@ -130,7 +130,6 @@ test "bson skips an unknown member of any type, and refuses it in a field" {
     const T = struct { a: i32 };
     const members = [_][]const u8{
         "\x07_id\x00" ++ &@as([12]u8, @splat(1)), // ObjectId
-        "\x09at\x00" ++ &@as([8]u8, @splat(2)), // datetime
         "\x0bre\x00a+\x00i\x00", // regular expression
         "\x13dec\x00" ++ &@as([16]u8, @splat(3)), // decimal128
         "\x06u\x00", // undefined

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const typed = @import("typed.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 
 /// Global rename strategies understood by the typed layer.
 pub const FieldCase = enum {
@@ -441,6 +442,12 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
     }
 }
 
+/// Whether the walk treats the struct `T` as one value and not by its fields: a packed struct, a `Raw`, a `ByteString` or a
+/// `Timestamp`.
+fn isOneValue(comptime T: type) bool {
+    return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp;
+}
+
 /// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with the
 /// hook `hook`, a `Raw`, a `ByteString` or a packed struct.
 fn reachable(comptime T: type, comptime hook: []const u8) []const type {
@@ -453,7 +460,7 @@ fn reachable(comptime T: type, comptime hook: []const u8) []const type {
             .optional => |info| &.{info.child},
             .array => |info| &.{info.child},
             .pointer => |info| &.{info.child},
-            .@"struct" => |info| if (isPacked(Reached) or typed.isRaw(Reached) or Reached == typed.ByteString) &.{} else info.field_types,
+            .@"struct" => |info| if (isOneValue(Reached)) &.{} else info.field_types,
             .@"union" => |info| info.field_types,
             else => &.{},
         };
@@ -476,7 +483,7 @@ fn hasSerde(comptime T: type) bool {
 /// The type of the field or variant `name` of `T`, or null when it has none.
 fn memberType(comptime T: type, comptime name: []const u8) ?type {
     switch (@typeInfo(T)) {
-        .@"struct" => |info| if (!info.is_tuple and hasField(T, name)) return @FieldType(T, name),
+        .@"struct" => |info| if (!isOneValue(T) and !info.is_tuple and hasField(T, name)) return @FieldType(T, name),
         .@"union" => |info| if (contains(info.field_names, name)) return @FieldType(T, name),
         else => {},
     }

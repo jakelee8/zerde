@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const StringToken = typed.StringToken;
@@ -103,6 +104,13 @@ pub fn BinSerializer(comptime Config: type) type {
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
             try self.emitInteger(@backingInt(value));
+        }
+
+        /// The seconds as an `i64` and the nanoseconds as a `u32`.
+        pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
+            const parts = try value.split();
+            try self.emitInteger(parts.seconds);
+            try self.emitInteger(@as(u32, parts.nanoseconds));
         }
 
         pub fn beginStruct(self: *Self, comptime T: type) !void {
@@ -305,6 +313,12 @@ pub fn BinDeserializer(comptime Config: type) type {
             const tag_type = @typeInfo(T).@"enum".tag_type;
             const raw = try self.readInt(tag_type);
             return std.enums.fromInt(T, raw) orelse error.InvalidEnumTag;
+        }
+
+        pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
+            _ = allocator;
+            const seconds = try self.readInt(i64);
+            return Timestamp.join(seconds, try self.readInt(u32));
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {

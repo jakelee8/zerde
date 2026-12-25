@@ -25,6 +25,7 @@
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const diagnostic = @import("diagnostic.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 
 pub const Kind = diagnostic.Kind;
 pub const KindSet = diagnostic.KindSet;
@@ -206,6 +207,7 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         .@"struct" => |s| blk: {
             if (Payload == typed.ByteString) break :blk KindSet.initOne(bytesKind(Union, variant, Payload, cfg, form));
             if (typed.isRaw(Payload)) refuse(Union, variant, "a Raw item may be of any kind");
+            if (Payload == Timestamp) refuse(Union, variant, "a Timestamp is a text in some formats and an item of its own in others");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
             break :blk KindSet.initOne(.object);
         },

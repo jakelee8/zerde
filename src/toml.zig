@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Format = @This();
 const typed = @import("typed.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
 const json_format = @import("json.zig");
@@ -355,7 +356,7 @@ pub fn serializeWith(
 /// Whether a value of `T` is written as a table. A `ByteString` is text.
 fn isStructType(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => |info| T != typed.ByteString and !info.is_tuple and info.layout != .@"packed",
+        .@"struct" => |info| T != typed.ByteString and T != Timestamp and !info.is_tuple and info.layout != .@"packed",
         .pointer => |info| info.size == .one and isStructType(info.child),
         .optional => |info| isStructType(info.child),
         else => false,
