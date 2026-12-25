@@ -424,6 +424,20 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return try self.readStringLike(allocator, len);
         }
 
+        /// The head of a byte field (`typed.ByteItem`): a byte string, an array of integers or nil.
+        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+            _ = max;
+            const tag = try self.readByte();
+            return switch (classify(tag)) {
+                .binary => .{ .bytes = try self.readStringLike(allocator, try decodeRawLen(self, tag, .binary)) },
+                .array => .{ .list = try self.openArray(tag) },
+                .nil => .none,
+                .extension => error.UnsupportedExtensionType,
+                .invalid => error.UnexpectedToken,
+                else => error.UnexpectedType,
+            };
+        }
+
         /// The bytes not read yet, and the containers open: what bounds the memory a stated length gets (`sizing.firstItems`).
         pub fn bytesLeft(self: *Self) usize {
             return self.input.len - self.index;
@@ -458,12 +472,17 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 if (tag != 0xc0) return error.UnexpectedType;
                 return .none;
             }
+            return .{ .items = try self.openArray(tag) };
+        }
+
+        /// Begins the array whose head byte is `tag`, and gives its length.
+        fn openArray(self: *Self, tag: u8) !usize {
             const len = try self.boundedLen(tag, .array, 1);
             try self.push(.{
                 .kind = .array,
                 .remaining = len,
             });
-            return .{ .items = len };
+            return len;
         }
 
         pub fn nextArrayItem(self: *Self) !bool {

@@ -356,6 +356,18 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.handOut(allocator, try self.currentText());
         }
 
+        /// The head of a byte field (`typed.ByteItem`): a string, an array of integers or a null.
+        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+            _ = max;
+            return switch (self.currentNode().*) {
+                .array, .null => switch (try self.beginList()) {
+                    .items => |len| .{ .list = len },
+                    .none => .none,
+                },
+                else => .{ .bytes = try self.readString(allocator) },
+            };
+        }
+
         /// A name that is only compared, from the document.
         pub fn readStringShort(self: *Self, comptime cap: usize, _: *[cap]u8) !typed.ShortText {
             const token = try self.currentText();

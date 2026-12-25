@@ -128,6 +128,14 @@ pub const ListStart = union(enum) {
     items: ?usize,
 };
 
+/// What a deserializer's `readByteItem` found at a byte field: the byte string (the text of a format without byte strings), a
+/// list that has begun, with its length when the format states it, or a null, which is taken.
+pub const ByteItem = union(enum) {
+    bytes: StringToken,
+    list: ?usize,
+    none,
+};
+
 pub const ObjectFieldLookup = union(enum) {
     end,
     field_index: usize,
@@ -1233,7 +1241,7 @@ pub fn deserializeValue(
         .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, .{}, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, .{}, rc));
             } else if (comptime isSortedMap(T)) {
@@ -1695,20 +1703,26 @@ fn deserializeArray(
 
     if (comptime @TypeOf(s).Of(T) == T) setSentinel(T, dest);
 
-    if (info.child == u8) {
-        // A byte array is read from the format's byte-string token, never from a text string.
-        const token = try readByteToken(allocator, deserializer);
-        defer token.deinit(allocator);
+    // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers, whose
+    // items are then read as those of any array are.
+    const known_len = if (info.child != u8) try beginArrayWithKnownLen(deserializer) else switch (try deserializer.readByteItem(allocator, std.math.maxInt(usize))) {
+        .bytes => |token| {
+            defer token.deinit(allocator);
 
-        if (token.bytes.len != info.len) return error.LengthMismatch;
-        var result: T = undefined;
-        @memcpy(result[0..], token.bytes);
-        setSentinel(T, &result);
-        dest.* = try s.scalar(T, result);
-        return;
-    }
-
-    const known_len = try beginArrayWithKnownLen(deserializer);
+            if (token.bytes.len != info.len) return error.LengthMismatch;
+            var result: T = undefined;
+            @memcpy(result[0..], token.bytes);
+            setSentinel(T, &result);
+            dest.* = try s.scalar(T, result);
+            return;
+        },
+        .none => return error.UnexpectedType,
+        .list => |len| blk: {
+            // A list is held to the length that a byte string may have.
+            if (info.len > stringLimit(deserializer)) return error.StringTooLong;
+            break :blk len;
+        },
+    };
     if (known_len) |len| {
         if (len != info.len) return error.LengthMismatch;
     }
@@ -1933,41 +1947,103 @@ fn beginArrayWithKnownLen(deserializer: anytype) anyerror!?usize {
     return null;
 }
 
-/// Reads one byte-string token. A format with a `readBytes` has a distinct byte-string kind, and
-/// only that kind is a byte string: text is not bytes, whatever its content.
-fn readByteToken(allocator: Allocator, deserializer: anytype) anyerror!StringToken {
-    const DeserializerType = @TypeOf(deserializer.*);
-    if (@hasDecl(DeserializerType, "readByteToken")) {
-        return try deserializer.readByteToken(allocator);
-    }
-    if (@hasDecl(DeserializerType, "readBytes")) {
-        return switch (try deserializer.peekKind()) {
-            .bytes => try deserializer.readBytes(allocator),
-            else => error.UnexpectedType,
-        };
-    }
-    return try deserializer.readString(allocator);
+/// The reader's `max_string_len`, which a format without one does not bound.
+fn stringLimit(deserializer: anytype) usize {
+    if (@hasDecl(@TypeOf(deserializer.*), "maxStringLen")) return deserializer.maxStringLen();
+    return std.math.maxInt(usize);
 }
 
-/// A `ByteString` into `dest`: as the format reads a byte string, or for a resumable read as it arrives (`typed_resume.textInto`).
-fn readByteString(s: anytype, comptime T: type, dest: *@TypeOf(s).Of(T), allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds, rc: anytype) anyerror!void {
+/// A `ByteString` into `dest`: as the format reads a byte string or a list of integers, or for a resumable read as it arrives
+/// (`typed_resume.textInto`).
+fn readByteString(
+    s: anytype,
+    comptime T: type,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    comptime bounds: meta.Bounds,
+    rc: anytype,
+) anyerror!void {
     if (comptime @TypeOf(rc) != NoRead) return resume_read.textInto(s, T, dest, 2, allocator, deserializer, bounds, rc);
-    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, bounds));
+    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds));
 }
 
 /// Reads a variable-length byte string into memory the caller owns, or into the input when the
-/// parse aliases it.
-fn readByteSlice(allocator: Allocator, deserializer: anytype, comptime bounds: meta.Bounds) anyerror![]const u8 {
+/// parse aliases it. A null is empty.
+fn readByteSlice(
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    comptime bounds: meta.Bounds,
+) anyerror![]const u8 {
+    switch (try deserializer.readByteItem(allocator, bounds.max_len)) {
+        .bytes => |token| {
+            errdefer token.deinit(allocator);
+            try checkLength(bounds, token.bytes.len);
+            if (borrowsStrings(deserializer)) return token.bytes;
+            if (token.allocated) return token.bytes;
+            return allocator.dupe(u8, token.bytes);
+        },
+        .list => |len| return readByteList(allocator, deserializer, len, cfg, diagnostics, track_diagnostics, bounds),
+        .none => {
+            try checkLength(bounds, 0);
+            return allocator.alloc(u8, 0);
+        },
+    }
+}
+
+/// The bytes of a list of integers that has begun, each read as a `u8` field is, in one allocation of their exact number. The
+/// number is held to what a byte string's length is: `bounds.max_len` and the reader's `max_string_len`. A list whose length the
+/// format does not state is counted first, on a copy of the reader, which holds no memory of its own, since a list of numbers
+/// records no key.
+fn readByteList(
+    allocator: Allocator,
+    deserializer: anytype,
+    known_len: ?usize,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    comptime bounds: meta.Bounds,
+) anyerror![]const u8 {
     const DeserializerType = @TypeOf(deserializer.*);
-    const token = if (comptime hasMax(bounds) and @hasDecl(DeserializerType, "readByteTokenMax"))
-        try deserializer.readByteTokenMax(allocator, bounds.max_len)
-    else
-        try readByteToken(allocator, deserializer);
-    errdefer token.deinit(allocator);
-    try checkLength(bounds, token.bytes.len);
-    if (borrowsStrings(deserializer)) return token.bytes;
-    if (token.allocated) return token.bytes;
-    return allocator.dupe(u8, token.bytes);
+    const len = known_len orelse blk: {
+        var probe = deserializer.*;
+        var count: usize = 0;
+        var item: u8 = undefined;
+        // A failure is the read's, so the reader stands where it happened.
+        errdefer deserializer.* = probe;
+        while (try probe.nextArrayItem()) {
+            count += 1;
+            try checkByteCount(bounds, stringLimit(deserializer), count);
+            try deserializeIndexedValue(TypedSink{}, u8, &item, allocator, &probe, cfg, diagnostics, track_diagnostics, count - 1, NoRead{});
+        }
+        break :blk count;
+    };
+    try checkByteCount(bounds, stringLimit(deserializer), len);
+    const bytes = try allocator.alloc(u8, len);
+    errdefer allocator.free(bytes);
+    const stated = known_len != null and @hasDecl(DeserializerType, "finishKnownLenArray");
+    for (bytes, 0..) |*byte, index| {
+        // The input is the one that stated or gave the count.
+        if (!stated) std.debug.assert(try deserializer.nextArrayItem());
+        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, diagnostics, track_diagnostics, index, NoRead{});
+    }
+    if (stated) {
+        if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
+    } else std.debug.assert(!try deserializer.nextArrayItem());
+    try checkLength(bounds, len);
+    return bytes;
+}
+
+/// Refuses a list of `count` bytes that no byte string of the field could hold.
+fn checkByteCount(comptime bounds: meta.Bounds, string_limit: usize, count: usize) error{ LengthOutOfBounds, StringTooLong }!void {
+    if (count > bounds.max_len and bounds.max_len < string_limit) return error.LengthOutOfBounds;
+    if (count > string_limit) return error.StringTooLong;
 }
 
 /// Reads the next item as raw bytes into memory the caller owns, or into the input when the parse aliases it.
@@ -2525,7 +2601,7 @@ fn deserializeBounded(
             comptime assertNoRange(T, bounds);
             if (comptime !isSortedMap(T)) comptime assertElem(T, bounds);
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, bounds, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, bounds, rc));
             } else if (comptime isSortedMap(T)) {

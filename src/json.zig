@@ -582,8 +582,27 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return .{ .offset = start, .kind = kind };
         }
 
-        /// Reads a `[N]u8` field in the configured `ReadConfig.bytes` encoding.
-        pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
+        /// The head of a byte field (`typed.ByteItem`): a string in the configured `ReadConfig.bytes` encoding, a list of integers,
+        /// whatever the encoding, or a null. `max` is the field's `max_len`, to which the string is held as it is read: the text
+        /// that `max` bytes take in the encoding.
+        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+            self.parser.skipWhitespace();
+            switch (self.parser.peek() orelse 0) {
+                '[' => return .{ .list = (try self.beginList()).items },
+                'n' => {
+                    try self.readNull();
+                    return .none;
+                },
+                else => {},
+            }
+            const text_max = switch (bytesEncoding(Config, self.cfg)) {
+                .string => max,
+                .base64, .base64url => (max / 3) *| 4 +| 8,
+            };
+            return .{ .bytes = try self.readWithin(allocator, text_max, readEncodedBytes) };
+        }
+
+        fn readEncodedBytes(self: *Self, allocator: Allocator) !StringToken {
             const codec = switch (bytesEncoding(Config, self.cfg)) {
                 .string => return self.readString(allocator),
                 .base64 => &std.base64.standard.Decoder,
@@ -592,6 +611,10 @@ pub fn JsonDeserializer(comptime Config: type) type {
             try self.count();
             self.parser.skipWhitespace();
             return self.parser.parseBytesToken(allocator, codec);
+        }
+
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.parser.max_string_len;
         }
 
         // The typed layer uses this to branch for optionals, enums, and skipping.
@@ -671,16 +694,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
         /// built, so an escaped string is not joined into memory the bound exists to deny.
         pub fn readStringMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
             return self.readWithin(allocator, max, readString);
-        }
-
-        /// `readByteToken` for a field with a `max_len` on the decoded bytes: the token it is read from
-        /// is at most as long as `max` bytes take in the config's encoding.
-        pub fn readByteTokenMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
-            const text_max = switch (bytesEncoding(Config, self.cfg)) {
-                .string => max,
-                .base64, .base64url => std.math.add(usize, max / 3 * 4, 8) catch std.math.maxInt(usize),
-            };
-            return self.readWithin(allocator, text_max, readByteToken);
         }
 
         fn readWithin(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {

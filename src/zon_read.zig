@@ -293,17 +293,32 @@ pub fn ZonDeserializer(comptime Config: type) type {
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
-            const token = try self.readByteToken(allocator);
+            _ = allocator;
+            try self.ensureParsed();
+            const token = try self.readLiteralBytes();
             errdefer token.deinit(self.allocator);
             // The input is UTF-8 (`ensureParsed`), but an escape can make a byte that is not.
             if (!bulk.validUtf8(token.bytes)) return self.failCurrent(error.InvalidUtf8);
             return token;
         }
 
-        /// The bytes of a string literal, which a byte field takes as they are: `"\xff"` is one byte.
-        pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
+        /// The head of a byte field (`typed.ByteItem`): a string literal, whose bytes the field takes as they are (`"\xff"` is
+        /// one byte), a tuple of integers or `null`.
+        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
             _ = allocator;
+            _ = max;
             try self.ensureParsed();
+            return switch (self.currentItem()) {
+                .array, .empty, .null => switch (try self.beginList()) {
+                    .items => |len| .{ .list = len },
+                    .none => .none,
+                },
+                else => .{ .bytes = try self.readLiteralBytes() },
+            };
+        }
+
+        /// The bytes of a string literal or of a name, on a parsed document.
+        fn readLiteralBytes(self: *Self) !StringToken {
             return switch (self.currentItem()) {
                 .string => try self.parseStringToken(self.currentNode()),
                 .name => .{ .bytes = self.currentName(), .allocated = false },

@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- A byte field (`[N]u8`, `zerde.ByteString`) reads a list of integers, a `ByteString` reads `null` as empty, and CBOR reads tag 64 around a byte string. Each was an error. A strict CBOR read takes none of them.
 - A `null` for a list or a `SortedMap` that is not optional is read as empty, except in a strict CBOR read; it was `error.UnexpectedType` or `error.UnexpectedToken`.
 - The YAML writer puts out `{}` for a struct without written fields at the root; it wrote nothing, which reads as null. A read takes both for such a struct.
 - A struct skips a MessagePack member whose key is no text; it was `error.UnexpectedType`. A JSON read skips one byte order mark before the text; it was `error.UnexpectedToken`.
@@ -11,7 +12,7 @@
 - Requires Zig 0.17.0 (`minimum_zig_version`). The `toml`, `zbor` and `zbench` dependencies and the vendored benchmark baselines are updated to match.
 - An integer field rejects a float (`1.0`, CBOR `0xf93c00`) in CBOR, MessagePack, BSON, YAML and TOML with `error.UnexpectedType`: those formats have a float type of their own. A JSON integer field takes a whole number in any spelling (`1.0`, `1e2`, `12300e-2`), decided on the digits of the text and never on a binary64 value; ZON does the same for a float literal. `2.5` is `error.UnexpectedType`.
 - A float field rejects a finite number too large for its type (JSON `1e999`, a CBOR or MessagePack double read into `f32`) with `error.FloatOutOfRange`. It no longer rounds to infinity.
-- CBOR, MessagePack and BSON read a byte field (`[N]u8`, `zerde.ByteString`) only from a byte string, and a text field only from text. Other types give `error.UnexpectedType`.
+- CBOR, MessagePack and BSON never read a byte field (`[N]u8`, `zerde.ByteString`) from a text string, nor a text field from a byte string (`error.UnexpectedType`).
 - CBOR writes a `[N]u8` field as a byte string, as MessagePack, BSON and the binary format do. It was a text string. A string literal (`*const [N:0]u8`) is still written as text.
 - The CBOR reader rejects:
   - text that is not UTF-8 (`error.InvalidUtf8`);

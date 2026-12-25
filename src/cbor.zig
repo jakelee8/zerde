@@ -39,6 +39,8 @@ pub const max_nesting = 128;
 
 /// The tag of self-described CBOR (RFC 8949 §3.4.6), which has no meaning to a reader.
 const self_described_tag = 55799;
+/// RFC 8746: the byte string under it is an array of `uint8`, which cbor-x writes for a JavaScript `Uint8Array`.
+const uint8_array_tag = 64;
 
 /// One CBOR data item kept as its bytes; see `typed.RawOf`.
 pub const Raw = typed.RawOf(.cbor);
@@ -760,27 +762,44 @@ pub fn CborDeserializer(comptime Config: type) type {
             return self.finishString(allocator, header);
         }
 
-        pub fn readByteToken(self: *Self, allocator: Allocator) !StringToken {
-            return self.readBytes(allocator);
+        /// The head of a byte field (`typed.ByteItem`): a byte string, also under tag 64 (RFC 8746), or a list of integers or a
+        /// null. `max` is the field's `max_len`, to which a byte string is held as it is read, as by `readStringMax`. A strict
+        /// read takes a byte string alone.
+        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+            const saved = self.max_string_len;
+            defer self.max_string_len = saved;
+            if (max < saved) self.max_string_len = max;
+            return self.byteItem(allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
+        }
+
+        fn byteItem(self: *Self, allocator: Allocator) !typed.ByteItem {
+            var header = try self.nextHead();
+            while (header.major == 6) {
+                if (header.value == uint8_array_tag) {
+                    header = try self.readHeader();
+                    if (header.major != 2) return error.UnexpectedType;
+                    break;
+                }
+                if (header.value != self_described_tag) return error.UnexpectedTag;
+                header = try self.nextHead();
+            }
+            if (header.major == 2) return .{ .bytes = try self.finishString(allocator, header) };
+            if (header.major == 4 and !self.isStrict()) return .{ .list = try self.openArray(header) };
+            try self.checkEmptyNull(header);
+            return .none;
+        }
+
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.max_string_len;
         }
 
         /// `readString` for a field with a `max_len`: a string longer than `max` is refused as it
         /// is read, so chunks are not joined into memory the bound exists to deny.
         pub fn readStringMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
-            return self.readMax(allocator, max, Self.readString);
-        }
-
-        /// `readByteToken` for a field with a `max_len`; see `readStringMax`.
-        pub fn readByteTokenMax(self: *Self, allocator: Allocator, max: usize) !StringToken {
-            return self.readMax(allocator, max, Self.readBytes);
-        }
-
-        /// `read` with `max_string_len` lowered to `max` when that is lower: the field's bound is `error.LengthOutOfBounds`.
-        fn readMax(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {
             const saved = self.max_string_len;
             defer self.max_string_len = saved;
             if (max < saved) self.max_string_len = max;
-            return read(self, allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
+            return self.readString(allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
         }
 
         pub const raw_format: typed.RawFormat = .cbor;
@@ -822,13 +841,18 @@ pub fn CborDeserializer(comptime Config: type) type {
                 try self.checkEmptyNull(header);
                 return .none;
             }
+            return .{ .items = try self.openArray(header) };
+        }
+
+        /// Begins the array whose head is `header`, and gives the length it states.
+        fn openArray(self: *Self, header: Header) !?usize {
             const len: ?usize = if (header.indefinite) null else try self.boundedCount(header.value, 1);
             try self.push(.{
                 .kind = .array,
                 .indefinite = header.indefinite,
                 .remaining = len orelse 0,
             });
-            return .{ .items = len };
+            return len;
         }
 
         /// A null stands for an empty list or map, except in a strict read, which has one encoding for each value.
@@ -1154,8 +1178,18 @@ pub fn CborDeserializer(comptime Config: type) type {
             while (true) {
                 const header = try parseHeader(self.input, &cursor);
                 if (header.major != 6) return header;
-                if (header.value != self_described_tag) return error.UnexpectedTag;
+                if (header.value != self_described_tag) return self.taggedBytes(header, cursor);
             }
+        }
+
+        /// The byte string that tag 64 at `cursor` is around, which is a byte string to a byte field, except in a strict read;
+        /// any other tag is refused.
+        fn taggedBytes(self: *Self, tag: Header, cursor: usize) !Header {
+            if (tag.value != uint8_array_tag or self.isStrict()) return error.UnexpectedTag;
+            var at = cursor;
+            const header = try parseHeader(self.input, &at);
+            if (header.major != 2) return error.UnexpectedTag;
+            return header;
         }
 
         fn readHeader(self: *Self) !Header {

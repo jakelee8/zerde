@@ -4,6 +4,7 @@
 const std = @import("std");
 const zerde = @import("zerde");
 const allocator = std.testing.allocator;
+const support = @import("support.zig");
 
 fn expectRead(comptime Format: type, comptime T: type, expected: T, input: []const u8) !void {
     const got = try zerde.parseSlice(Format, T, allocator, input);
@@ -78,9 +79,10 @@ test "a diagnostic's offset counts the byte order mark" {
 const Nils = struct {
     list: []const u32 = &.{ 1, 2 },
     map: zerde.SortedMap(u32),
-    bytes: ?[]const u32 = null,
+    bytes: zerde.ByteString,
+    kept: ?[]const u32 = null,
 };
-const nils: Nils = .{ .list = &.{}, .map = .{ .entries = &.{} } };
+const nils: Nils = .{ .list = &.{}, .map = .{ .entries = &.{} }, .bytes = .{ .bytes = "" } };
 
 fn hex(comptime text: []const u8) [text.len / 2]u8 {
     var bytes: [text.len / 2]u8 = undefined;
@@ -156,4 +158,186 @@ test "a layout takes a null for a list and for a map as empty" {
     const wire_value = try zerde.wire.decode(zerde.json, T, &arena, @intFromPtr(&region), region[0..input.len], .{}, .{});
     try std.testing.expectEqual(@as(u32, 0), wire_value.list.len);
     try std.testing.expectEqual(@as(u32, 0), wire_value.map.entries.len);
+}
+
+// ---- bytes as a list of integers, and CBOR tag 64 ---------------------------------------------------------------------
+
+const Blobs = struct { fixed: [3]u8, blob: zerde.ByteString };
+const blobs: Blobs = .{ .fixed = .{ 0, 24, 255 }, .blob = .{ .bytes = "\x01\xc8" } };
+
+test "a byte field reads the list of integers that other encoders write for bytes" {
+    // serde_json 1.0.157 (Rust): serde_json::to_string of struct { fixed: [u8; 3], blob: Vec<u8> }
+    try expectRead(zerde.json, Blobs, blobs, "{\"fixed\":[0,24,255],\"blob\":[1,200]}");
+    // ciborium 0.2.2: ciborium::into_writer of the same struct
+    try expectRead(zerde.cbor, Blobs, blobs, &hex("a26566697865648300181818ff64626c6f62820118c8"));
+    // rmp-serde 1.3.1: rmp_serde::to_vec_named
+    try expectRead(zerde.msgpack, Blobs, blobs, &hex("82a56669786564930018ccffa4626c6f629201ccc8"));
+    // bson 3.1.0: bson::serialize_to_vec
+    try expectRead(zerde.bson, Blobs, blobs, &hex("3f000000046669786564001a0000001030000000000010310018000000103200ff0000000004626c6f62001300000010300001000000103100c80000000000"));
+    // toml 1.2.3 (Rust): toml::to_string
+    try expectRead(zerde.toml, Blobs, blobs, "fixed = [0, 24, 255]\nblob = [1, 200]\n");
+    // PyYAML 6.0.5: yaml.safe_dump({"fixed": [0, 24, 255], "blob": [1, 200]})
+    try expectRead(zerde.yaml, Blobs, blobs, "blob:\n- 1\n- 200\nfixed:\n- 0\n- 24\n- 255\n");
+    // Zig 0.17.1: std.zon.stringify.serialize(.{ .fixed = @as([3]u8, ...), .blob = @as([]const u8, &.{ 1, 200 }) }, ...),
+    // which writes the array as a tuple and the slice as a string
+    try expectRead(zerde.zon, Blobs, blobs, ".{.fixed=.{0,24,255},.blob=\"\\x01\\xc8\"}");
+    try expectRead(zerde.zon, Blobs, blobs, ".{.fixed=.{0,24,255},.blob=.{1,200}}");
+}
+
+test "a byte field reads CBOR tag 64 as cbor-x writes a Uint8Array" {
+    // cbor-x 1.6.11 (npm): encode({ fixed: new Uint8Array([0, 24, 255]), blob: new Uint8Array([1, 200]) })
+    const input = hex("b90002656669786564d840430018ff64626c6f62d8404201c8");
+    try expectRead(zerde.cbor, Blobs, blobs, &input);
+    // The same bytes to an optional field and to the bytes variant of an untagged union.
+    const Choice = union(enum) {
+        blob: zerde.ByteString,
+        list: []const u32,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    // cbor-x 1.6.11: encode([new Uint8Array([7])])
+    try expectRead(zerde.cbor, []const ?zerde.ByteString, &.{.{ .bytes = "\x07" }}, &hex("81d8404107"));
+    try expectRead(zerde.cbor, []const ?[1]u8, &.{.{7}}, &hex("81d8404107"));
+    try expectRead(zerde.cbor, []const Choice, &.{.{ .blob = .{ .bytes = "\x07" } }}, &hex("81d8404107"));
+    // Behind tag 55799, and with a longer spelling of the tag.
+    try expectRead(zerde.cbor, zerde.ByteString, .{ .bytes = "\x07" }, &hex("d9d9f7d9d9f7d8404107"));
+    try expectRead(zerde.cbor, zerde.ByteString, .{ .bytes = "\x07" }, &hex("d900404107"));
+    // Tag 64 around anything but a byte string, any other tag, and a text field are refused.
+    try expectRefused(zerde.cbor, zerde.ByteString, error.UnexpectedType, &hex("d8408107"));
+    try expectRefused(zerde.cbor, ?zerde.ByteString, error.UnexpectedTag, &hex("d8406107"));
+    try expectRefused(zerde.cbor, zerde.ByteString, error.UnexpectedTag, &hex("d8414107"));
+    try expectRefused(zerde.cbor, ?zerde.ByteString, error.UnexpectedTag, &hex("d8414107"));
+    try expectRefused(zerde.cbor, []const u8, error.UnexpectedTag, &hex("d8404107"));
+}
+
+test "a strict CBOR read takes a byte string alone" {
+    const strict = .{ .mode = zerde.cbor.Mode.strict };
+    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith([1]u8, allocator, &hex("8107"), .{}, strict));
+    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &hex("8107"), .{}, strict));
+    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &hex("f6"), .{}, strict));
+    try std.testing.expectError(error.UnexpectedTag, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &hex("d8404107"), .{}, strict));
+    try std.testing.expectError(error.UnexpectedTag, zerde.cbor.parseSliceWith(?zerde.ByteString, allocator, &hex("d8404107"), .{}, strict));
+    const restricted = .{ .allowed_tags = &.{1} };
+    try std.testing.expectError(error.UnexpectedTag, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &hex("d8404107"), .{}, restricted));
+}
+
+test "a tag is not a kind to a union that takes no bytes, and a strict read refuses tag 64 as any tag" {
+    const Choice = union(enum) {
+        int: u32,
+        text: []const u8,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    try expectRefused(zerde.cbor, Choice, error.UnexpectedTag, &hex("d8414107"));
+    const strict = .{ .mode = zerde.cbor.Mode.strict };
+    try std.testing.expectError(error.UnexpectedTag, zerde.cbor.parseSliceWith(Choice, allocator, &hex("d8404107"), .{}, strict));
+}
+
+test "each item of a byte list is a u8, and the list has the field's length" {
+    inline for (.{ [2]u8, zerde.ByteString }) |T| {
+        try expectRefused(zerde.json, T, error.IntegerOverflow, "[1,256]");
+        try expectRefused(zerde.json, T, error.InvalidNumber, "[1,\"x\"]");
+        try expectRefused(zerde.cbor, T, error.IntegerOverflow, &hex("8201190100"));
+        try expectRefused(zerde.cbor, T, error.IntegerOverflow, &hex("9f01190100ff"));
+        try expectRefused(zerde.msgpack, T, error.UnexpectedType, &hex("9201a178"));
+        try expectRefused(zerde.zon, T, error.IntegerOverflow, ".{1,256}");
+        try expectRefused(zerde.yaml, T, error.UnexpectedType, "[1, x]");
+    }
+    try expectRead(zerde.cbor, zerde.ByteString, .{ .bytes = "\x01\x02" }, &hex("9f0102ff"));
+    try expectRead(zerde.cbor, [2]u8, .{ 1, 2 }, &hex("9f0102ff"));
+    try expectRead(zerde.json, zerde.ByteString, .{ .bytes = "" }, "[]");
+    try expectRefused(zerde.json, [2]u8, error.LengthMismatch, "[1]");
+    try expectRefused(zerde.json, [2]u8, error.LengthMismatch, "[1,2,3]");
+    try expectRefused(zerde.msgpack, [2]u8, error.LengthMismatch, &hex("9101"));
+    try expectRefused(zerde.json, [2]u8, error.UnexpectedType, "null");
+    try expectRefused(zerde.cbor, [2]u8, error.UnexpectedType, &hex("f6"));
+    try expectRefused(zerde.cbor, [2]u8, error.UnexpectedType, &hex("a0"));
+    try expectRefused(zerde.cbor, zerde.ByteString, error.UnexpectedType, &hex("a0"));
+    try expectRefused(zerde.msgpack, zerde.ByteString, error.UnexpectedType, &hex("80"));
+    try expectRefused(zerde.msgpack, zerde.ByteString, error.UnsupportedExtensionType, &hex("d40100"));
+    try expectRefused(zerde.msgpack, zerde.ByteString, error.UnexpectedToken, &hex("c1"));
+    // pymongo 4.20.3: bson.encode({"a": {}})
+    try expectRefused(zerde.bson, struct { a: zerde.ByteString }, error.UnexpectedType, &hex("0d000000036100050000000000"));
+    try expectRefused(zerde.bin, [2]u8, error.UnexpectedEndOfInput, "\x01");
+    // A list that ends too soon.
+    try expectRefused(zerde.json, zerde.ByteString, error.UnexpectedEndOfInput, "[1,");
+    try expectRefused(zerde.cbor, zerde.ByteString, error.UnexpectedEndOfInput, &hex("8301"));
+}
+
+test "a byte list reads a JSON field whatever its encoding" {
+    const T = struct { fixed: [2]u8, blob: zerde.ByteString };
+    const value: T = .{ .fixed = .{ 1, 2 }, .blob = .{ .bytes = "\x03" } };
+    const got = try zerde.json.parseSliceWith(T, allocator, "{\"fixed\":[1,2],\"blob\":[3]}", .{}, .{ .bytes = .base64 });
+    defer zerde.free(allocator, got);
+    try std.testing.expectEqualDeep(value, got);
+    // An untagged union goes by the kinds of its variants: a list is not its bytes variant.
+    const Choice = union(enum) {
+        blob: zerde.ByteString,
+        int: u32,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    try expectRefused(zerde.json, Choice, error.UnexpectedType, "[1]");
+}
+
+test "a byte list is held to max_len and max_string_len as a byte string is" {
+    const Capped = struct {
+        b: zerde.ByteString,
+        pub const serde = .{ .fields = .{ .b = .{ .min_len = 2, .max_len = 3 } } };
+    };
+    try expectRefused(zerde.json, Capped, error.LengthOutOfBounds, "{\"b\":[1]}");
+    try expectRefused(zerde.json, Capped, error.LengthOutOfBounds, "{\"b\":null}");
+    try expectRefused(zerde.json, Capped, error.LengthOutOfBounds, "{\"b\":[1,2,3,4]}");
+    try expectRefused(zerde.msgpack, Capped, error.LengthOutOfBounds, &hex("81a1629401020304"));
+    try expectRefused(zerde.cbor, Capped, error.LengthOutOfBounds, &hex("a161629f01020304ff"));
+    inline for (.{ zerde.json, zerde.cbor }) |Format| {
+        const input = if (Format == zerde.json) "[1,2,3]" else "\x83\x01\x02\x03";
+        inline for (.{ zerde.ByteString, [3]u8 }) |T| {
+            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, .{}, .{ .max_string_len = 2 }));
+        }
+    }
+    // The count stops at the limit, before a later item is read.
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", .{}, .{ .max_string_len = 2 }));
+    // The smaller limit names the error.
+    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .max_string_len = 2 });
+    try std.testing.expectError(error.StringTooLong, read);
+    // A list whose length is stated and passes both is named as a byte string of that length is.
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, .{ .max_string_len = 2 }));
+}
+
+test "a diagnostic names the item of a byte list" {
+    var diagnostic: zerde.Diagnostic = .{};
+    const T = struct { b: zerde.ByteString };
+    try std.testing.expectError(error.IntegerOverflow, zerde.parseSliceWithDiagnostics(zerde.json, T, allocator, "{\"b\":[1,256]}", &diagnostic, .{}, .{}));
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try diagnostic.format(&out.writer, error.IntegerOverflow);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "b[1]") != null);
+    try std.testing.expectEqual(@as(?usize, 8), diagnostic.location.offset);
+    // A list that ends too soon is reported where it ends.
+    try std.testing.expectError(error.UnexpectedEndOfInput, zerde.parseSliceWithDiagnostics(zerde.json, T, allocator, "{\"b\":[1,", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?usize, 8), diagnostic.location.offset);
+}
+
+test "a wire read of the largest list of bytes fits the size of a byte string, whichever limit holds it" {
+    const Bounded = struct {
+        b: zerde.ByteString,
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .b = .{ .max_len = 1000 } } };
+    };
+    const Free = struct {
+        b: zerde.ByteString,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    const items = comptime blk: {
+        @setEvalBranchQuota(10_000);
+        var text: [4 * 1000 - 1]u8 = undefined;
+        for (&text, 0..) |*c, i| c.* = "255,"[i % 4];
+        break :blk text;
+    };
+    const json = "{\"b\":[" ++ items ++ "]}";
+    // A size needs a bound of the field or of the config (`max_len` or `max_string_len`); in the last case that bound is far
+    // above what the input can hold, so `max_input_bytes` is what the size is computed from.
+    inline for (.{ .{ Bounded, .{} }, .{ Free, .{ .max_string_len = 1000 } }, .{ Free, .{ .max_string_len = 1 << 30, .max_input_bytes = json.len } } }) |case| {
+        const bound = comptime zerde.wire.maxArenaSize(zerde.json, case[0], .{}, case[1]);
+        const used = try support.decodeWithin(zerde.json, case[0], bound, json, case[1]);
+        try std.testing.expect(used >= 1000 and used <= bound);
+    }
 }

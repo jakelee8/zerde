@@ -418,6 +418,22 @@ pub fn BsonDeserializer(comptime Config: type) type {
             };
         }
 
+        /// The head of a byte field (`typed.ByteItem`): a binary, an array of integers or null.
+        pub fn readByteItem(self: *Self, allocator: Allocator, max: usize) !typed.ByteItem {
+            _ = allocator;
+            _ = max;
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            switch (tag) {
+                .binary => return .{ .bytes = .{ .bytes = try self.readBinaryBytes(), .allocated = false } },
+                .array => {
+                    try self.openArray();
+                    return .{ .list = null };
+                },
+                .null => return .none,
+                else => return mismatch(tag),
+            }
+        }
+
         pub fn beginArray(self: *Self) !void {
             _ = try self.beginArrayLen();
         }
@@ -442,11 +458,15 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 return error.UnexpectedType;
             }
 
+            try self.openArray();
+            return .{ .items = null };
+        }
+
+        fn openArray(self: *Self) !void {
             try self.push(.{
                 .kind = .array,
                 .end = try self.readDocumentEnd(),
             });
-            return .{ .items = null };
         }
 
         pub fn nextArrayItem(self: *Self) !bool {
