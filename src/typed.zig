@@ -575,7 +575,7 @@ fn serializeValue(
                     if (comptime untagged.formOf(SerializerType).by_number) {
                         // A format without names writes the number of the tag, as of an enum, and then the payload.
                         try serializer.emitEnum(std.meta.Tag(T), tag);
-                        if (Payload != void) try serializeValue(serializer, payload, cfg, memberChoice(SerializerType, T, @tagName(tag), Payload, cfg), Format, order_policy, rc);
+                        if (Payload != void) try serializeValue(serializer, payload, cfg, null, Format, order_policy, rc);
                     } else if (Payload == void) {
                         try reserveRoom(rc, keyRoom(key));
                         switch (comptime key) {

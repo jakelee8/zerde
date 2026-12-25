@@ -2233,11 +2233,8 @@ fn paddingOf(len: usize, tail: [2]u8) error{InvalidBytes}!usize {
 
 /// `text` without its padding.
 fn unpadded(text: []const u8) error{InvalidBytes}![]const u8 {
-    if (text.len < 2) {
-        // One character alone is no base64.
-        if (text.len == 1) return error.InvalidBytes;
-        return text;
-    }
+    // A shorter text has no padding, and the decoder refuses a character alone.
+    if (text.len < 2) return text;
     return text[0 .. text.len - try paddingOf(text.len, text[text.len - 2 ..][0..2].*)];
 }
 

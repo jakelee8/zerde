@@ -112,6 +112,14 @@ test "a choice reaches through optionals, arrays, lists, pointers and sorted map
     );
 }
 
+test "an elem below an elem that states only bytes reaches items of arrays" {
+    const T = struct {
+        list: []const [1]zerde.ByteString,
+        pub const serde = .{ .fields = .{ .list = .{ .elem = .{ .elem = .{ .bytes = .base64url } } } } };
+    };
+    try expectBoth(T{ .list = &.{.{blob(two)}} }, "{\"list\":[[\"-_8\"]]}", .{});
+}
+
 test "an elem that states only bytes bounds nothing, and one beside bounds keeps them" {
     const T = struct {
         list: []const zerde.ByteString,
