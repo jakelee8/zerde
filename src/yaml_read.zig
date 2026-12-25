@@ -31,6 +31,8 @@ const Line = struct {
     indent: usize,
     /// The line without its indentation and trailing white space.
     content: []const u8,
+    /// False where what is at hand is the rest of a line behind an indicator that no block collection may follow.
+    opens_block: bool = true,
 };
 
 pub const YamlDeserializer = document.Deserializer(struct {
@@ -161,8 +163,6 @@ const Parser = struct {
     next: usize,
     /// Where the one document is: before its first line or marker, in it, or behind its `...`.
     state: enum { before, started, ended } = .before,
-    /// Whether the first line at hand is what follows `---` on its line.
-    on_marker: bool = false,
     /// The collections open around the node being read.
     depth: usize = 0,
     /// Input offset of a failure that is not at the line at hand.
@@ -201,12 +201,7 @@ const Parser = struct {
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
-        // Behind `---` on its line stands a scalar or a flow collection: a block collection starts on a line of its own.
-        const root = if (self.on_marker) blk: {
-            const value = try self.parseInlineValue(self.current.?.content, 0);
-            try self.advance();
-            break :blk value;
-        } else try self.parseNode(0);
+        const root = try self.parseNode(0);
         // A line that no node took is misplaced, or continues a scalar of more than one line.
         if (self.current != null) return error.InvalidYamlIndentation;
         return .{ .root = root };
@@ -250,8 +245,14 @@ const Parser = struct {
         self.depth += 1;
     }
 
-    fn parseMap(self: *Parser, indent: usize, first: Start) Error!*Table {
+    /// Counts a block collection, which starts at the line at hand.
+    fn enterBlock(self: *Parser) Error!void {
+        if (!self.current.?.opens_block) return error.InvalidYamlIndentation;
         try self.enter();
+    }
+
+    fn parseMap(self: *Parser, indent: usize, first: Start) Error!*Table {
+        try self.enterBlock();
         defer self.depth -= 1;
         const table = try self.storage.newTable();
 
@@ -347,7 +348,7 @@ const Parser = struct {
     }
 
     fn parseSequence(self: *Parser, indent: usize) Error!*Array {
-        try self.enter();
+        try self.enterBlock();
         defer self.depth -= 1;
         const array = try self.storage.newArray();
 
@@ -850,8 +851,8 @@ const Parser = struct {
                     if (self.state != .before) return error.UnsupportedYamlFeature;
                     self.state = .started;
                     if (isComment(content[3..])) continue;
-                    self.on_marker = true;
-                    self.current = .{ .indent = indent, .content = trimStart(content[3..]) };
+                    // The document's node starts on the marker's line. A block collection starts on a line of its own.
+                    self.current = .{ .indent = indent, .content = trimStart(content[3..]), .opens_block = false };
                     return;
                 }
                 if (isMarker(content, "...")) {

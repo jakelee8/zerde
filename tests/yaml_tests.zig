@@ -293,8 +293,18 @@ test "a YAML scalar or flow collection may follow `---` on its line" {
         .{ "--- \"a\nb\" # c\n", "\"a b\"" },
         .{ "--- [1,\n2]\n", "[1,2]" },
         .{ "# c\n--- {a: 1}\n", "{\"a\":1}" },
+        .{ "--- # c\na: 1\n", "{\"a\":1}" },
     });
-    try expectRefusedAll(error.UnexpectedToken, &.{ "--- a: 1\n", "--- \"a\": 1\n", "--- [a]: 1\n", "--- - a\n" });
-    try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "--- ? a\n", "--- !!str a\n", "--- &x a\n", "--- 1\n--- 2\n", "a\n--- b\n" });
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{ "--- a: 1\n", "--- \"a\": 1\n", "--- - a\n", "--- ? a\n" });
+    try expectRefusedAll(error.UnexpectedToken, &.{"--- [a]: 1\n"});
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "--- !!str a\n", "--- &x a\n", "--- 1\n--- 2\n", "a\n--- b\n" });
     try expectRefusedAll(error.InvalidYamlIndentation, &.{"--- [a]\nb: 1\n"});
+}
+
+test "a YAML !!binary scalar may follow `---` on its line" {
+    for ([_][]const u8{ "--- !!binary \"aGk=\"\n", "--- !!binary aGk=\n", "--- !!binary |\n  aGk=\n", "--- !!binary\naGk=\n" }) |input| {
+        const got = try zerde.parseSlice(zerde.yaml, zerde.ByteString, allocator, input);
+        defer zerde.free(allocator, got);
+        try std.testing.expectEqualStrings("hi", got.bytes);
+    }
 }

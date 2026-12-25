@@ -179,6 +179,8 @@ pub const Native = union(enum) {
 
 **Adds** plain and quoted scalars over more than one line, the block scalars `|` and `>` with their indentation and chomping indicators, flow mappings, flow collections over more than one line, a scalar key after `? `, and the tag `!!binary` before a scalar. Anchors, aliases, every other tag, directives, a second document, a pair inside a flow sequence and a collection as a key stay refused.
 
+A scalar or a flow collection may stand on the line of `---`, where PyYAML puts a root one with `explicit_start=True`. A block collection starts on a line of its own.
+
 **Structure.** `loadLines` splits the whole input before the parse. It drops blank lines and comments, and refuses tabs, before it is known whether a line is part of a scalar. Those rules are wrong inside a scalar. So the list of lines goes, and a cursor with one line of lookahead takes its place:
 
 - `current: ?Line` is the line at hand. `advance()` finds the next line with content, and applies the rules for comments, tabs and markers.

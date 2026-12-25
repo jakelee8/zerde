@@ -353,3 +353,17 @@ test "a byte order mark is before a whole text: a pull reader takes it, and a Ra
     try std.testing.expectError(error.UnexpectedToken, zerde.json.serializeCanonical(allocator, &out.writer, value, .{}, .{}));
     try std.testing.expectError(error.InvalidNumber, zerde.serialize(zerde.json, &out.writer, value));
 }
+
+// ---- the YAML document marker -----------------------------------------------------------------------------------------
+
+test "a YAML root value on the line of `---` is read" {
+    // PyYAML 6.0.5: yaml.safe_dump(V, explicit_start=True) for V = 7, "plain text", "two\nlines", b"hello" and, with
+    // default_flow_style=True, [1, 2] and {"a": 1}; then "x\ny" with default_style='|'
+    try expectRead(zerde.yaml, u8, 7, "--- 7\n...\n");
+    try expectRead(zerde.yaml, []const u8, "plain text", "--- plain text\n...\n");
+    try expectRead(zerde.yaml, []const u8, "two\nlines", "--- 'two\n\n  lines'\n");
+    try expectRead(zerde.yaml, zerde.ByteString, .{ .bytes = "hello" }, "--- !!binary |\n  aGVsbG8=\n");
+    try expectRead(zerde.yaml, []const u32, &.{ 1, 2 }, "--- [1, 2]\n");
+    try expectRead(zerde.yaml, struct { a: u8 }, .{ .a = 1 }, "--- {a: 1}\n");
+    try expectRead(zerde.yaml, []const u8, "x\ny", "--- |-\n  x\n  y\n");
+}

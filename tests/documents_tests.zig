@@ -211,8 +211,8 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnsupportedYamlFeature, "a: 1\n---\nb: 2\n" },
         .{ error.UnsupportedYamlFeature, "---\n---\n" },
         // A block collection does not start on the marker's line.
-        .{ error.UnexpectedToken, "--- a: 1\n" },
-        .{ error.UnexpectedToken, "--- - 1\n" },
+        .{ error.InvalidYamlIndentation, "--- a: 1\n" },
+        .{ error.InvalidYamlIndentation, "--- - 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n---\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n...\nb: 2\n" },
         .{ error.UnsupportedYamlFeature, "[1]\n%x\n" },
