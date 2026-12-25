@@ -188,16 +188,13 @@ test "a YAML bool word is text that a bool field reads" {
 test "YAML refuses what its subset does not have" {
     const Case = struct { anyerror, []const u8 };
     const cases = [_]Case{
-        // Anchors, aliases, tags, block scalars, flow mappings, complex keys, reserved indicators.
+        // Anchors, aliases, tags, block scalars, complex keys, reserved indicators.
         .{ error.UnsupportedYamlFeature, "a: &x 1\n" },
         .{ error.UnsupportedYamlFeature, "b: *x\n" },
         .{ error.UnsupportedYamlFeature, "a: !!str 1\n" },
         .{ error.UnsupportedYamlFeature, "a: %x\n" },
         .{ error.UnsupportedYamlFeature, "a: @x\n" },
         .{ error.UnsupportedYamlFeature, "a: `x\n" },
-        .{ error.UnsupportedYamlFeature, "a: {b: 1}\n" },
-        .{ error.UnsupportedYamlFeature, "a: { }\n" },
-        .{ error.UnsupportedYamlFeature, "{\"a\": 1}\n" },
         .{ error.UnsupportedYamlFeature, "&x a: 1\n" },
         .{ error.UnsupportedYamlFeature, "a: 1\n*x : 2\n" },
         .{ error.UnsupportedYamlFeature, "- &x 1\n" },
@@ -209,7 +206,6 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnsupportedYamlFeature, "a: [?, b]\n" },
         .{ error.UnsupportedYamlFeature, "a: [b, ?[c]]\n" },
         .{ error.UnsupportedYamlFeature, "a: [:]\n" },
-        .{ error.UnsupportedYamlFeature, "a: [{b: 1}]\n" },
         .{ error.UnsupportedYamlFeature, "? a\n: b\n" },
         .{ error.UnsupportedYamlFeature, "?\ta\n" },
         .{ error.UnsupportedYamlFeature, "?\n  a\n" },

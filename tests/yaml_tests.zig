@@ -139,3 +139,44 @@ test "a YAML folded block scalar joins its lines, but those that are indented mo
         .{ "a: >+\n  one\n\n", "{\"a\":\"one\\n\\n\"}" },
     });
 }
+
+// ---- flow collections ---------------------------------------------------------------------------------------------
+
+test "a YAML flow mapping is read" {
+    try expectAll(&.{
+        .{ "a: {b: 1, c: [2, {d: e}], f: {}, g: { }}\n", "{\"a\":{\"b\":1,\"c\":[2,{\"d\":\"e\"}],\"f\":{},\"g\":{}}}" },
+        .{ "{\"a\":1, 'b' :[true], \"c\":{\"d\":null}}\n", "{\"a\":1,\"b\":[true],\"c\":{\"d\":null}}" },
+        // A key without a value is null, a comma may end the list, and `? ` changes nothing.
+        .{ "{a, b: , \"c\", ? d, ? e: 1,}\n", "{\"a\":null,\"b\":null,\"c\":null,\"d\":null,\"e\":1}" },
+        .{ "{a:b: c, d e: f g, 1: 2}\n", "{\"a:b\":\"c\",\"d e\":\"f g\",\"1\":2}" },
+        .{ "- {a: 1}\n- {b: \"}\"} # c\n", "[{\"a\":1},{\"b\":\"}\"}]" },
+    });
+    try expectRefusedAll(error.InvalidYamlFlowMapping, &.{ "a: {,}\n", "a: {b,,c}\n", "a: {b: 1\n", "a: {b: 1]\n", "a: {\"b\" c}\n", "a: {#b}\n", "a: {? \n" });
+    try expectRefusedAll(error.ExpectedMappingKey, &.{ "a: {: 1}\n", "a: {? : 1}\n" });
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "a: {[b]: 1}\n", "a: {{}: 1}\n", "a: {? [b]: 1}\n", "a: {!!str b: 1}\n", "a: {&x b: 1}\n", "a: {b: *x}\n", "a: {!!binary aGk=: 1}\n" });
+    try expectRefusedAll(error.DuplicateField, &.{"a: {b: 1, \"b\": 2}\n"});
+    try expectRefusedAll(error.UnexpectedToken, &.{ "{a: 1}: 2\n", "a: {b: 1} c\n" });
+}
+
+test "a YAML flow collection goes over lines that are indented more than its parent" {
+    try expectAll(&.{
+        .{ "a: [1,\n  2, 3\n  ]\nb: {c: d,\n\n    e: [\n      ]\n }\n", "{\"a\":[1,2,3],\"b\":{\"c\":\"d\",\"e\":[]}}" },
+        .{ "[\n# c\n1, # c\n  # c\n2\n# c\n]\n", "[1,2]" },
+        .{ "a: [b,\n# c\n  d]\n", "{\"a\":[\"b\",\"d\"]}" },
+        .{ "- [one\n  two, \"three\n  four\", 'five\n\n  six']\n", "[[\"one two\",\"three four\",\"five\\nsix\"]]" },
+        .{ "{one\n  two\n  : three\n  four}\n", "{\"one two\":\"three four\"}" },
+        .{ "{\"a\"\n:\n1\n}\n", "{\"a\":1}" },
+        .{ "a:\n  [\n  b\n  ]\n", "{\"a\":[\"b\"]}" },
+        .{ "a: [b\n \t, c]\n", "{\"a\":[\"b\",\"c\"]}" },
+    });
+    try expectRefusedAll(error.InvalidYamlFlowSequence, &.{
+        "a: [b,\nc]\n",
+        "a: [b\n]\n",
+        "- [b,\nc]\n",
+        "[b,\n---\nc]\n",
+        "a: [b # c\n  d]\n",
+        "a: [b\n  # c\n  d]\n",
+    });
+    try expectRefusedAll(error.InvalidYamlFlowMapping, &.{"a: {b: c,\nd: e}\n"});
+    try expectRefusedAll(error.DuplicateField, &.{"{a: 1,\n a: 2}\n"});
+}

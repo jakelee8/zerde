@@ -1280,7 +1280,6 @@ MUTANTS = [
     ("yaml_read.zig", "'&', '*', '!', '|', '>', '%', '@', '`' => return error.UnsupportedYamlFeature,", ""),
     ("yaml_read.zig", "'?' => if (endsIndicator(text, 1, context)) return error.UnsupportedYamlFeature,", "'?' => {},"),
     ("yaml_read.zig", "'?' => if (endsIndicator(text, 1, context))", "'?' => if (endsToken(text, 1))"),
-    ("yaml_read.zig", "'{' => if (text.len < 2 or text[1] != '}') return error.UnsupportedYamlFeature,", "'{' => {},"),
     ("yaml_read.zig", "',', ']', '}' => return error.UnexpectedToken,", ""),
     ("yaml_read.zig", "'-' => if (endsIndicator(text, 1, context)) return error.UnexpectedToken,", "'-' => {},"),
     ("yaml_read.zig", "'-' => if (endsIndicator(text, 1, context))", "'-' => if (endsToken(text, 1))"),

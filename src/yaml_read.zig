@@ -169,6 +169,7 @@ const Parser = struct {
         InvalidYamlString,
         InvalidYamlEscape,
         InvalidYamlFlowSequence,
+        InvalidYamlFlowMapping,
         UnsupportedYamlFeature,
         YamlNestingTooDeep,
         InvalidNumber,
@@ -337,14 +338,10 @@ const Parser = struct {
                 const quoted = try self.parseQuoted(text, min_indent);
                 return .{ .node = .{ .string = quoted.token }, .rest = quoted.rest };
             },
-            '[' => return self.parseFlowSequence(text),
-            // `checkStart` leaves `{}`, a container like any other.
-            '{' => {
-                try self.enter();
-                self.depth -= 1;
-                return .{ .node = .{ .table = try self.storage.newTable() }, .rest = text[2..] };
-            },
-            // A comment: only an item of a flow sequence can start with one here.
+            '[' => return self.parseFlowSequence(text, min_indent orelse unreachable),
+            '{' => return self.parseFlowMapping(text, min_indent orelse unreachable),
+            // Not a comment, since no white space stands before it: only an item of a flow sequence or a value of a flow
+            // mapping can start with one here.
             '#' => return error.InvalidYamlFlowSequence,
             else => {},
         }
@@ -505,30 +502,109 @@ const Parser = struct {
         return .{ .bytes = try self.storage.keep(&out), .allocated = true };
     }
 
-    fn parseFlowSequence(self: *Parser, text: []const u8) Error!Scanned {
+    fn parseFlowSequence(self: *Parser, text: []const u8, min_indent: usize) Error!Scanned {
         try self.enter();
         defer self.depth -= 1;
         const array = try self.storage.newArray();
 
-        var rest = trimStart(text[1..]);
+        var rest = try self.flowSpace(text[1..], min_indent);
         while (true) {
             if (rest.len == 0) return error.InvalidYamlFlowSequence;
             if (rest[0] == ']') return .{ .node = .{ .array = array }, .rest = rest[1..] };
             if (rest[0] == ',') return error.InvalidYamlFlowSequence;
 
-            const item = try self.scanValue(rest, .flow, null);
+            const item = try self.scanValue(rest, .flow, min_indent);
             try self.storage.addItem(array, item.node);
 
-            rest = trimStart(item.rest);
+            rest = try self.flowSpace(item.rest, min_indent);
             if (rest.len == 0) return error.InvalidYamlFlowSequence;
             switch (rest[0]) {
-                ',' => rest = trimStart(rest[1..]),
+                ',' => rest = try self.flowSpace(rest[1..], min_indent),
                 ']' => {},
                 // A pair, as in `[a: 1]`.
                 ':' => return error.UnsupportedYamlFeature,
                 else => return error.InvalidYamlFlowSequence,
             }
         }
+    }
+
+    fn parseFlowMapping(self: *Parser, text: []const u8, min_indent: usize) Error!Scanned {
+        try self.enter();
+        defer self.depth -= 1;
+        const table = try self.storage.newTable();
+
+        var rest = try self.flowSpace(text[1..], min_indent);
+        while (true) {
+            if (rest.len == 0) return error.InvalidYamlFlowMapping;
+            if (rest[0] == '}') return .{ .node = .{ .table = table }, .rest = rest[1..] };
+            if (rest[0] == ',') return error.InvalidYamlFlowMapping;
+            // `? ` before a key says no more than the key itself does here.
+            if (rest[0] == '?' and endsIndicator(rest, 1, .flow)) {
+                rest = try self.flowSpace(rest[1..], min_indent);
+                if (rest.len == 0) return error.InvalidYamlFlowMapping;
+            }
+
+            const key_at = self.offsetOf(rest);
+            const quoted = rest[0] == '"' or rest[0] == '\'';
+            const key = try self.parseFlowKey(rest, min_indent);
+            rest = try self.flowSpace(key.rest, min_indent);
+
+            var value: Node = .null;
+            // The colon after a quoted key needs no space, as in JSON.
+            if (rest.len != 0 and rest[0] == ':' and (quoted or endsIndicator(rest, 1, .flow))) {
+                rest = try self.flowSpace(rest[1..], min_indent);
+                if (rest.len != 0 and rest[0] != ',' and rest[0] != '}') {
+                    const scanned = try self.scanValue(rest, .flow, min_indent);
+                    value = scanned.node;
+                    rest = try self.flowSpace(scanned.rest, min_indent);
+                }
+            }
+            self.storage.addEntry(table, key.token, value) catch |err| {
+                self.failure_offset = key_at;
+                return err;
+            };
+
+            if (rest.len == 0) return error.InvalidYamlFlowMapping;
+            switch (rest[0]) {
+                ',' => rest = try self.flowSpace(rest[1..], min_indent),
+                '}' => {},
+                else => return error.InvalidYamlFlowMapping,
+            }
+        }
+    }
+
+    fn parseFlowKey(self: *Parser, text: []const u8, min_indent: usize) Error!ScannedText {
+        switch (text[0]) {
+            '"', '\'' => return self.parseQuoted(text, min_indent),
+            // A collection as a key.
+            '[', '{' => return error.UnsupportedYamlFeature,
+            '#' => return error.InvalidYamlFlowMapping,
+            ':' => if (endsIndicator(text, 1, .flow)) return error.ExpectedMappingKey,
+            else => {},
+        }
+        try checkStart(text, .flow);
+        return self.parsePlain(text, .flow, min_indent);
+    }
+
+    /// What follows the white space, the comments and the line breaks at the start of `text`, in a flow collection whose
+    /// further lines are indented by at least `min_indent`. Its line is the line at hand then. It is empty when no line
+    /// that may hold it follows.
+    fn flowSpace(self: *Parser, text: []const u8, min_indent: usize) Error![]const u8 {
+        var rest = trimStart(text);
+        while (rest.len == 0 or (rest[0] == '#' and self.startsComment(rest))) {
+            // A comment line may be at any column.
+            const next = try self.peekLine(0) orelse return "";
+            if (next.line.indent < min_indent and next.line.content[0] != '#') return "";
+            self.take(next);
+            rest = next.line.content;
+        }
+        return rest;
+    }
+
+    /// Whether white space or a line break stands before the `#` that starts `text`.
+    fn startsComment(self: *const Parser, text: []const u8) bool {
+        const at = self.offsetOf(text);
+        return at == 0 or std.ascii.isWhitespace(self.input[at - 1]);
     }
 
     /// The quoted string at the start of `first`, borrowed from the input unless it has an escape or goes over more than one
@@ -723,7 +799,7 @@ fn findControl(bytes: []const u8, from: usize) usize {
 const Context = enum { block, flow };
 
 /// Where the plain scalar that starts `text` ends on its line: at a comment, at what ends it in a flow collection, or at the end.
-fn plainEnd(text: []const u8, comptime context: Context) error{ UnexpectedToken, UnsupportedYamlFeature }!usize {
+fn plainEnd(text: []const u8, comptime context: Context) error{UnexpectedToken}!usize {
     var end: usize = 0;
     while (end < text.len) : (end += 1) {
         const char = text[end];
@@ -732,9 +808,7 @@ fn plainEnd(text: []const u8, comptime context: Context) error{ UnexpectedToken,
         if (char != ':') continue;
         if (context == .block) {
             if (endsToken(text, end + 1)) return error.UnexpectedToken;
-        } else if (endsIndicator(text, end + 1, .flow)) {
-            return error.UnsupportedYamlFeature;
-        }
+        } else if (endsIndicator(text, end + 1, .flow)) break;
     }
     return end;
 }
@@ -759,7 +833,6 @@ fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYam
     switch (text[0]) {
         '&', '*', '!', '|', '>', '%', '@', '`' => return error.UnsupportedYamlFeature,
         '?' => if (endsIndicator(text, 1, context)) return error.UnsupportedYamlFeature,
-        '{' => if (text.len < 2 or text[1] != '}') return error.UnsupportedYamlFeature,
         ',', ']', '}' => return error.UnexpectedToken,
         '-' => if (endsIndicator(text, 1, context)) return error.UnexpectedToken,
         else => {},
