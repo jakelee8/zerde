@@ -12,12 +12,10 @@ const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 
 const document = @import("document.zig");
-const float_text = @import("float_text.zig");
 const StringToken = typed.StringToken;
 const Node = document.Node;
 const Array = document.Array;
 const Table = document.Table;
-const Float = document.Float;
 
 pub const ParseError = anyerror;
 
@@ -333,8 +331,8 @@ const Parser = struct {
     /// A number: a decimal integer, a `0x`, `0o` or `0b` integer, a float, or `inf` and `nan` with an optional sign.
     /// `_` may stand between two digits, and nowhere else. A decimal integer part has no leading zero (`0123`, `00.5`), a
     /// fraction or an exponent needs a digit (`1.`, `1e`), and a prefixed integer has no sign. The text is never rounded to
-    /// decide what a number is: an integer and a float are each parsed from the text (`parseInt` skips the `_` that
-    /// `scanDigits` accepted, `parseDecimal` takes them).
+    /// decide what a number is: an integer is parsed from the text (`parseInt` skips the `_` that `scanDigits` accepted),
+    /// and a float is its text, which the read converts.
     fn parseNumber(self: *Parser) Error!Node {
         const start = self.index;
         const negative = self.peek() == '-';
@@ -384,7 +382,7 @@ const Parser = struct {
         }
 
         const text = self.input[start..self.index];
-        if (is_float) return .{ .float = try parseFloatText(text) };
+        if (is_float) return .{ .float = text };
         return .{ .integer = try parseInteger(text, 10) };
     }
 
@@ -398,7 +396,7 @@ const Parser = struct {
         else
             return error.UnexpectedToken;
         self.index += 3;
-        return .{ .float = .{ .value = value } };
+        return .{ .float_word = value };
     }
 
     /// One digit of `base` and then digits, each of them alone or after one `_`: `1_000`, not `1__0`, `_1`, `1_`.
@@ -826,10 +824,4 @@ fn isDigitOf(c: u8, base: u8) bool {
 /// digits). A value that does not fit `i128` is not a number this reader holds: `error.InvalidNumber`.
 fn parseInteger(text: []const u8, base: u8) error{InvalidNumber}!i128 {
     return std.fmt.parseInt(i128, text, base) catch error.InvalidNumber;
-}
-
-/// The float of a decimal text whose `_` stand between digits, in place: no copy, so no number is refused for its length.
-fn parseFloatText(text: []const u8) error{InvalidNumber}!Float {
-    const value = float_text.parseDecimal(f64, text) catch return error.InvalidNumber;
-    return .{ .value = value, .text = text };
 }

@@ -69,6 +69,12 @@ pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!
     return if (std.mem.indexOfScalar(u8, text, '_') == null) parsePlain(T, text) else nearest(T, text);
 }
 
+/// Whether `parseDecimal` takes `text` as a number, a word aside: the check of a parser that converts no number.
+pub fn isDecimal(text: []const u8) bool {
+    _, const unsigned = splitSign(text);
+    return Decimal.of(unsigned) != null;
+}
+
 /// `parseDecimal` for a text whose grammar has no `_`, which std then reads right as an `f32` or an `f64`.
 pub fn parsePlain(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
     const F = Fixed(T);
@@ -233,7 +239,9 @@ fn exact(comptime T: type, decimal: Decimal) ?T {
     return if (decimal.exponent < 0) whole / power else whole * power;
 }
 
-fn convert(comptime T: type, decimal: Decimal) T {
+/// Not inline: its arrays of limbs are some 40 KiB, which a caller that recurses, such as a read of a `Value`, would hold once
+/// for each level.
+noinline fn convert(comptime T: type, decimal: Decimal) T {
     var digit_limbs: [max_limbs]Limb = undefined;
     const kept = @min(decimal.count, max_digits);
     const marked = decimal.count > max_digits;
