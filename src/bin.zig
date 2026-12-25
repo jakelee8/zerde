@@ -25,6 +25,11 @@ pub const WriteConfig = struct {
 };
 pub const ParseError = anyerror;
 
+/// The bytes state no member's name: they are read by position, against the reader's type. So the typed layer writes every
+/// member of a struct, in declaration order, whatever the options that leave one out or order them by name say, and the
+/// serializer and deserializer types say the same.
+pub const has_no_names = true;
+
 const ArrayFrame = struct {
     remaining: usize,
 };
@@ -48,8 +53,8 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
 
 pub fn BinSerializer(comptime Config: type) type {
     return struct {
-        /// A union is the number of its tag and its payload, since the format has no names.
-        pub const unions_by_number = true;
+        /// A union is the number of its tag and its payload, and no member is left out (the module's `has_no_names`).
+        pub const has_no_names = true;
 
         writer: *std.Io.Writer,
         cfg: Config,
@@ -164,8 +169,8 @@ pub fn BinSerializer(comptime Config: type) type {
 
 pub fn BinDeserializer(comptime Config: type) type {
     return struct {
-        /// A union is the number of its tag and its payload, since the format has no names.
-        pub const unions_by_number = true;
+        /// A union is the number of its tag and its payload, and no member is left out (the module's `has_no_names`).
+        pub const has_no_names = true;
 
         input: []const u8,
         cfg: Config,
@@ -497,7 +502,7 @@ fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
 
 fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
-        .comptime_float => try writeLittle(writer, @as(u64, @bitCast(@as(f64, value)))),
+        .comptime_float => try writeLittle(writer, @as(u64, @bitCast(typed.comptimeF64(value)))),
         .float => |info| switch (info.bits) {
             16 => try writeLittle(writer, @as(u16, @bitCast(value))),
             32 => try writeLittle(writer, @as(u32, @bitCast(value))),

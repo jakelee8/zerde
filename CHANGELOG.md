@@ -4,6 +4,10 @@
 
 ### Breaking
 
+- The binary format writes every field of a struct, in declaration order. A null with `omit_null_fields` or `.optional = .absent` is the byte `00`; it was left out. A `??T` field has a presence byte for each of its two levels (`00`, `01 00`, `01 01 v`); it was left out, `00` or `01 v`, which no read of the type took. `field_order` no longer reorders the fields; the reordered bytes read back wrong. A struct or union with an integer `key` is written, and such a union read; each was a compile error.
+- A `resumable.Writer` of a format other than JSON and CBOR is a compile error. The binary format repeated a presence byte or a union's tag behind a full window, BSON gave `error.WriteFailed` for a document longer than the window, and MessagePack, YAML and TOML compiled for some types.
+- ZON writes an `f80` or `f128` whose digits do not fit 347 bytes in full, up to some 5,000 bytes; it wrote the text `(float)` without an error.
+- A `comptime_float` is written in every format; JSON, CBOR, TOML and YAML did not compile one. One that `f64` turns into infinity or zero is a compile error, except in ZON, which writes it with the digits an `f128` holds, and in canonical JSON, which gives `error.InexactNumber` as before; MessagePack, the binary format, BSON and `cbor.writeFloat` wrote infinity or zero.
 - The default CBOR write of a tagged union is a definite map of one entry (`a1`, no break byte), which serde reads over ciborium; it was an indefinite map.
 - A byte field (`[N]u8`, `zerde.ByteString`) reads a list of integers, a `ByteString` reads `null` as empty, and CBOR reads tag 64 around a byte string. Each was an error. A strict CBOR read takes none of them.
 - A `null` for a list or a `SortedMap` that is not optional is read as empty, except in a strict CBOR read; it was `error.UnexpectedType` or `error.UnexpectedToken`.

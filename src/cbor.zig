@@ -337,7 +337,8 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         }
 
         pub fn emitFloat(self: *Self, value: anytype) !void {
-            const written = if (self.normalizesZero()) unsignedZero(value) else value;
+            const held = if (@TypeOf(value) == comptime_float) typed.comptimeF64(value) else value;
+            const written = if (self.normalizesZero()) unsignedZero(held) else held;
             if (deterministic) return writePreferredFloat(self.writer, written);
             try writeFloat(self.writer, written);
         }
@@ -3154,7 +3155,7 @@ pub fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
 
 pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
     switch (@typeInfo(@TypeOf(value))) {
-        .comptime_float => try writeFloat(writer, @as(f64, value)),
+        .comptime_float => try writeFloat(writer, typed.comptimeF64(value)),
         .float => |info| switch (info.bits) {
             16 => {
                 try writer.writeByte(0xf9);
@@ -3178,7 +3179,7 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
 /// keeps the value exactly, and the canonical quiet NaN `0xf97e00` for every NaN.
 fn writePreferredFloat(writer: *std.Io.Writer, value: anytype) !void {
     const wide: f64 = switch (@typeInfo(@TypeOf(value))) {
-        .comptime_float => value,
+        .comptime_float => typed.comptimeF64(value),
         .float => |info| if (info.bits <= 64) @floatCast(value) else return error.UnsupportedType,
         else => return error.UnsupportedType,
     };
