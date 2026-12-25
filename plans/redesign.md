@@ -10,7 +10,7 @@ This plan covers two goals. zerde reads what the common encoders of each format 
 - The kind of the next token selects the spelling. There is no second try. The new branch sits where the read fails today, so the usual spelling pays nothing.
 - What a format cannot do is a compile error at the call and not a run-time error.
 - What a value means is a serde option, for every format. One that the type states holds for its reads and its writes alike. The config of a format holds its syntax and its limits.
-- A serde option about lists, maps or bytes that a type states (`deny_null_lists`, `bytes`) reaches the type's own fields or payloads, through optionals, arrays, lists and sorted maps, up to the next struct or union. That one has its own `serde`. So the rule of a type is read in one place, and nothing around the type changes it.
+- A serde option about lists, maps or bytes that a type states (`deny_null_lists`, `bytes`) reaches the type's own fields or payloads, through optionals, arrays, lists and sorted maps, up to the next struct or union. That one has its own `serde`. So the rule of a type is read in one place, and no type around it changes it.
 - Breaking changes are entries under `### Breaking` in `CHANGELOG.md`. Old names go in the same change.
 
 ## Decisions
