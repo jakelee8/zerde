@@ -125,10 +125,25 @@ const KeyedRest = struct {
     rest: []const u8,
 };
 
-/// A value at the start of a text, and the text after it.
+/// A value at the start of a text, and the text after it on the line where the value ends, which is the line at hand then.
 const Scanned = struct {
     node: Node,
     rest: []const u8,
+};
+
+/// A quoted or plain scalar as text, and the text after it, as in `Scanned`.
+const ScannedText = struct {
+    token: StringToken,
+    rest: []const u8,
+};
+
+/// A further line of a scalar that goes over more than one line, not yet taken.
+const Continuation = struct {
+    line: Line,
+    /// The input offset at which the line after it starts.
+    next: usize,
+    /// The blank lines before it.
+    blank: usize,
 };
 
 const Parser = struct {
@@ -176,21 +191,34 @@ const Parser = struct {
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
-        const root = try self.parseNode();
+        const root = try self.parseNode(0);
         // A line that no node took is misplaced, or continues a scalar of more than one line.
         if (self.current != null) return error.InvalidYamlIndentation;
         return .{ .root = root };
     }
 
-    /// The node that starts on the current line.
-    fn parseNode(self: *Parser) Error!Node {
+    /// The node that starts on the line at hand. A scalar that goes over more than one line has its further lines indented by
+    /// at least `min_indent`.
+    fn parseNode(self: *Parser, min_indent: usize) Error!Node {
         const line = self.current.?;
         if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
 
         try checkStart(line.content, .block);
-        if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, first) };
-
-        const value = try self.parseInlineValue(line.content);
+        const value = switch (line.content[0]) {
+            // A quoted scalar is a key when its colon follows on the line where it starts, and a value otherwise.
+            '"', '\'' => blk: {
+                const quoted = try self.parseQuoted(line.content, min_indent);
+                if (self.current.?.content.ptr == line.content.ptr) {
+                    if (entryRest(quoted.rest)) |rest| return .{ .table = try self.parseMap(line.indent, .{ .key = quoted.token, .rest = rest }) };
+                }
+                try checkTrailing(quoted.rest);
+                break :blk Node{ .string = quoted.token };
+            },
+            else => blk: {
+                if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, first) };
+                break :blk try self.parseInlineValue(line.content, min_indent);
+            },
+        };
         try self.advance();
         return value;
     }
@@ -227,7 +255,7 @@ const Parser = struct {
     /// The value of the entry of a mapping at `indent`, whose colon is followed by `rest`.
     fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!Node {
         if (rest.len != 0 and rest[0] != '#') {
-            const value = try self.parseInlineValue(rest);
+            const value = try self.parseInlineValue(rest, indent + 1);
             try self.advance();
             return value;
         }
@@ -235,7 +263,7 @@ const Parser = struct {
         // The block below: more indented, or a sequence at the key's own column.
         try self.advance();
         if (self.current) |next| {
-            if (next.indent > indent or (next.indent == indent and isSequenceLine(next.content))) return self.parseNode();
+            if (next.indent > indent or (next.indent == indent and isSequenceLine(next.content))) return self.parseNode(indent + 1);
         }
         return .null;
     }
@@ -253,12 +281,12 @@ const Parser = struct {
             if (rest.len == 0 or rest[0] == '#') {
                 try self.advance();
                 if (self.current) |next| {
-                    if (next.indent > indent) value = try self.parseNode();
+                    if (next.indent > indent) value = try self.parseNode(indent + 1);
                 }
             } else {
                 // The item's content is a node at its own column, so this line becomes the first line of that node.
                 self.current = .{ .indent = indent + line.content.len - rest.len, .content = rest };
-                value = try self.parseNode();
+                value = try self.parseNode(indent + 1);
             }
             try self.storage.addItem(array, value);
         }
@@ -270,10 +298,8 @@ const Parser = struct {
     fn splitEntry(self: *Parser, content: []const u8) Error!?KeyedRest {
         switch (content[0]) {
             '"', '\'' => {
-                const quoted = try self.parseQuoted(content);
-                const after = trimStart(quoted.rest);
-                if (after.len == 0 or after[0] != ':' or !endsToken(after, 1)) return null;
-                return .{ .key = quoted.token, .rest = trimStart(after[1..]) };
+                const quoted = try self.parseQuoted(content, null);
+                return .{ .key = quoted.token, .rest = entryRest(quoted.rest) orelse return null };
             },
             '[', '{' => return null,
             else => {},
@@ -289,21 +315,19 @@ const Parser = struct {
     }
 
     /// The value that the rest of a line is, with nothing but a comment after it.
-    fn parseInlineValue(self: *Parser, text: []const u8) Error!Node {
-        const scanned = try self.scanValue(text, .block);
-        if (scanned.rest.len != 0) {
-            const after = trimStart(scanned.rest);
-            if (after.len == scanned.rest.len or after[0] != '#') return error.UnexpectedToken;
-        }
+    fn parseInlineValue(self: *Parser, text: []const u8, min_indent: usize) Error!Node {
+        const scanned = try self.scanValue(text, .block, min_indent);
+        try checkTrailing(scanned.rest);
         return scanned.node;
     }
 
-    /// The value at the start of `text`, which is not empty.
-    fn scanValue(self: *Parser, text: []const u8, comptime context: Context) Error!Scanned {
+    /// The value at the start of `text`, which is not empty. A scalar may go on over further lines that are indented by at
+    /// least `min_indent`, and stays on its line when that is null.
+    fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: ?usize) Error!Scanned {
         try checkStart(text, context);
         switch (text[0]) {
             '"', '\'' => {
-                const quoted = try self.parseQuoted(text);
+                const quoted = try self.parseQuoted(text, min_indent);
                 return .{ .node = .{ .string = quoted.token }, .rest = quoted.rest };
             },
             '[' => return self.parseFlowSequence(text),
@@ -318,29 +342,81 @@ const Parser = struct {
             else => {},
         }
 
-        var end: usize = 0;
-        while (end < text.len) : (end += 1) {
-            const char = text[end];
-            if (char == '#' and end != 0 and isSpace(text[end - 1])) break;
-            if (context == .flow and isFlowIndicator(char)) break;
-            if (char != ':') continue;
-            if (context == .block) {
-                if (endsToken(text, end + 1)) return error.UnexpectedToken;
-            } else if (endsIndicator(text, end + 1, .flow)) {
-                return error.UnsupportedYamlFeature;
-            }
-        }
-        const plain = std.mem.trimEnd(u8, text[0..end], " \t");
-        const node: Node = switch (classifyScalar(plain)) {
+        const plain = try self.parsePlain(text, context, min_indent);
+        const node: Node = switch (classifyScalar(plain.token.bytes)) {
             .null => .null,
             .bool => |value| .{ .bool = value },
-            .bool_word => |value| .{ .bool_word = .{ .text = plain, .value = value } },
+            .bool_word => |value| .{ .bool_word = .{ .text = plain.token.bytes, .value = value } },
             .integer => |value| .{ .integer = value },
             .float => |float| .{ .float = float },
             .integer_overflow => return error.InvalidNumber,
-            .string => .{ .string = .{ .bytes = plain, .allocated = false } },
+            .string => .{ .string = plain.token },
         };
-        return .{ .node = node, .rest = text[plain.len..] };
+        return .{ .node = node, .rest = plain.rest };
+    }
+
+    /// The plain scalar at the start of `first`, borrowed from the input unless it goes over more than one line. It goes on
+    /// while a further line is indented by at least `min_indent` and no comment ended it; the line breaks are folded.
+    fn parsePlain(self: *Parser, first: []const u8, comptime context: Context, min_indent: ?usize) Error!ScannedText {
+        const head = std.mem.trimEnd(u8, first[0..try plainEnd(first, context)], " \t");
+        var rest = first[head.len..];
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(self.storage.allocator);
+        if (min_indent) |min| {
+            while (rest.len == 0) {
+                const next = try self.peekLine(min) orelse break;
+                const content = next.line.content;
+                if (content[0] == '#') break;
+                const piece = std.mem.trimEnd(u8, content[0..try plainEnd(content, context)], " \t");
+                // In a flow collection, a line may start with what ends the scalar.
+                if (piece.len == 0) break;
+                if (out.items.len == 0) try out.appendSlice(self.storage.allocator, head);
+                self.take(next);
+                try self.fold(&out, next.blank);
+                try out.appendSlice(self.storage.allocator, piece);
+                rest = content[piece.len..];
+            }
+        }
+        const token: StringToken = if (out.items.len == 0) .{ .bytes = head, .allocated = false } else .{ .bytes = try self.storage.keep(&out), .allocated = true };
+        return .{ .token = token, .rest = rest };
+    }
+
+    /// A line break inside a plain or quoted scalar is a space, and the blank lines behind it are as many line breaks.
+    fn fold(self: *Parser, out: *std.ArrayList(u8), blank: usize) Allocator.Error!void {
+        if (blank == 0) return out.append(self.storage.allocator, ' ');
+        try out.appendNTimes(self.storage.allocator, '\n', blank);
+    }
+
+    /// The next line that has more than white space, when it is indented by at least `min_indent` spaces and is no document
+    /// marker; null otherwise. It is only looked at: `take` makes it the line at hand.
+    fn peekLine(self: *Parser, min_indent: usize) Error!?Continuation {
+        const input = self.input;
+        var start = self.next;
+        var blank: usize = 0;
+        while (start < input.len) : (blank += 1) {
+            var indent: usize = 0;
+            while (start + indent < input.len and input[start + indent] == ' ') : (indent += 1) {}
+            // Most lines that end a scalar are seen here, before they are scanned to their end.
+            if (indent < min_indent and start + indent < input.len) switch (input[start + indent]) {
+                '\t', '\r', '\n' => {},
+                else => return null,
+            };
+            const end = try self.lineEnd(start);
+            const next = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+            const content = std.mem.trim(u8, input[start + indent .. end], " \t");
+            if (content.len != 0) {
+                if (indent < min_indent) return null;
+                if (indent == 0 and (isMarker(input[start..end], "---") or isMarker(input[start..end], "..."))) return null;
+                return .{ .line = .{ .indent = indent, .content = content }, .next = next, .blank = blank };
+            }
+            start = next;
+        }
+        return null;
+    }
+
+    fn take(self: *Parser, continuation: Continuation) void {
+        self.current = continuation.line;
+        self.next = continuation.next;
     }
 
     fn parseFlowSequence(self: *Parser, text: []const u8) Error!Scanned {
@@ -354,7 +430,7 @@ const Parser = struct {
             if (rest[0] == ']') return .{ .node = .{ .array = array }, .rest = rest[1..] };
             if (rest[0] == ',') return error.InvalidYamlFlowSequence;
 
-            const item = try self.scanValue(rest, .flow);
+            const item = try self.scanValue(rest, .flow, null);
             try self.storage.addItem(array, item.node);
 
             rest = trimStart(item.rest);
@@ -369,35 +445,67 @@ const Parser = struct {
         }
     }
 
-    /// The quoted string at the start of `text`, borrowed from the input unless it has an escape.
-    fn parseQuoted(self: *Parser, text: []const u8) Error!struct { token: StringToken, rest: []const u8 } {
-        const quote = text[0];
+    /// The quoted string at the start of `first`, borrowed from the input unless it has an escape or goes over more than one
+    /// line. Its further lines are indented by at least `min_indent`; with null it has to close on its line.
+    fn parseQuoted(self: *Parser, first: []const u8, min_indent: ?usize) Error!ScannedText {
+        const quote = first[0];
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(self.storage.allocator);
+        var text = first;
         var index: usize = 1;
         var chunk_start: usize = 1;
-        while (index < text.len) {
-            const char = text[index];
-            if (quote == '\'' and char == '\'' and index + 1 < text.len and text[index + 1] == '\'') {
-                try out.appendSlice(self.storage.allocator, text[chunk_start .. index + 1]);
-                index += 2;
-                chunk_start = index;
-            } else if (char == quote) {
-                var token: StringToken = .{ .bytes = text[1..index], .allocated = false };
-                if (chunk_start != 1) {
+        while (true) {
+            // A `\` that ends a line in double quotes joins the lines.
+            var joined = false;
+            while (index < text.len) {
+                const char = text[index];
+                if (quote == '\'' and char == '\'' and index + 1 < text.len and text[index + 1] == '\'') {
+                    try out.appendSlice(self.storage.allocator, text[chunk_start .. index + 1]);
+                    index += 2;
+                    chunk_start = index;
+                } else if (char == quote) {
+                    var token: StringToken = undefined;
+                    if (text.ptr == first.ptr and chunk_start == 1) {
+                        token = .{ .bytes = text[1..index], .allocated = false };
+                    } else {
+                        try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
+                        token = .{ .bytes = try self.storage.keep(&out), .allocated = true };
+                    }
+                    return .{ .token = token, .rest = text[index + 1 ..] };
+                } else if (quote == '"' and char == '\\') {
                     try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
-                    token = .{ .bytes = try self.storage.keep(&out), .allocated = true };
+                    chunk_start = index;
+                    if (index + 1 < text.len) {
+                        index = try self.appendEscape(&out, text, index + 1);
+                    } else {
+                        // The line was trimmed: a space or tab that the input has here is what the `\` escapes.
+                        const after = self.offsetOf(text) + text.len;
+                        index = text.len;
+                        if (after < self.input.len and isSpace(self.input[after])) {
+                            try out.append(self.storage.allocator, self.input[after]);
+                        } else {
+                            joined = true;
+                            break;
+                        }
+                    }
+                    chunk_start = index;
+                } else {
+                    index += 1;
                 }
-                return .{ .token = token, .rest = text[index + 1 ..] };
-            } else if (quote == '"' and char == '\\') {
-                try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
-                index = try self.appendEscape(&out, text, index + 1);
-                chunk_start = index;
-            } else {
-                index += 1;
             }
+
+            const next = try self.peekLine(min_indent orelse return error.InvalidYamlString) orelse return error.InvalidYamlString;
+            self.take(next);
+            if (joined) {
+                try out.appendNTimes(self.storage.allocator, '\n', next.blank);
+            } else {
+                try out.appendSlice(self.storage.allocator, text[chunk_start..]);
+                try self.fold(&out, next.blank);
+            }
+            text = next.line.content;
+            index = 0;
+            chunk_start = 0;
         }
-        return error.InvalidYamlString;
     }
 
     /// Appends what the escape at `text[start]`, after the backslash, stands for, and returns the index after it.
@@ -490,6 +598,16 @@ const Parser = struct {
         const input = self.input;
         const start = self.next;
         if (start >= input.len) return null;
+        const end = try self.lineEnd(start);
+        // CRLF is one break.
+        self.next = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+        return input[start..end];
+    }
+
+    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A control character other than a
+    /// tab is refused.
+    fn lineEnd(self: *Parser, start: usize) Error!usize {
+        const input = self.input;
         var end = findControl(input, start);
         while (end < input.len and input[end] != '\n' and input[end] != '\r') : (end = findControl(input, end + 1)) {
             if (input[end] != '\t') {
@@ -497,9 +615,7 @@ const Parser = struct {
                 return error.InvalidYamlCharacter;
             }
         }
-        // CRLF is one break.
-        self.next = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
-        return input[start..end];
+        return end;
     }
 };
 
@@ -519,6 +635,37 @@ fn findControl(bytes: []const u8, from: usize) usize {
 }
 
 const Context = enum { block, flow };
+
+/// Where the plain scalar that starts `text` ends on its line: at a comment, at what ends it in a flow collection, or at the end.
+fn plainEnd(text: []const u8, comptime context: Context) error{ UnexpectedToken, UnsupportedYamlFeature }!usize {
+    var end: usize = 0;
+    while (end < text.len) : (end += 1) {
+        const char = text[end];
+        if (char == '#' and end != 0 and isSpace(text[end - 1])) break;
+        if (context == .flow and isFlowIndicator(char)) break;
+        if (char != ':') continue;
+        if (context == .block) {
+            if (endsToken(text, end + 1)) return error.UnexpectedToken;
+        } else if (endsIndicator(text, end + 1, .flow)) {
+            return error.UnsupportedYamlFeature;
+        }
+    }
+    return end;
+}
+
+/// What follows the colon of an entry whose quoted key `rest` follows, or null when no colon is there.
+fn entryRest(rest: []const u8) ?[]const u8 {
+    const after = trimStart(rest);
+    if (after.len == 0 or after[0] != ':' or !endsToken(after, 1)) return null;
+    return trimStart(after[1..]);
+}
+
+/// Refuses anything but a comment, apart from white space, in `rest`, which follows a value on its line.
+fn checkTrailing(rest: []const u8) error{UnexpectedToken}!void {
+    if (rest.len == 0) return;
+    const after = trimStart(rest);
+    if (after.len == rest.len or after[0] != '#') return error.UnexpectedToken;
+}
 
 /// Refuses a node that starts with an indicator of YAML that this reader does not take. A plain scalar starts with none of
 /// them, apart from a `-`, `?` or `:` for which `endsIndicator` is false.

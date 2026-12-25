@@ -227,12 +227,12 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnsupportedYamlFeature, "... x\n" },
         .{ error.UnsupportedYamlFeature, "...\tx\n" },
         .{ error.UnsupportedYamlFeature, "...\n---\n" },
-        // Lines that no node takes, which includes a scalar over two lines.
+        // Lines that no node takes.
         .{ error.InvalidYamlIndentation, "a: x\n- 1\nb: 3\n" },
         .{ error.InvalidYamlIndentation, "  b: 1\na: x\n" },
-        .{ error.InvalidYamlIndentation, "a: 1\n b: 2\n" },
-        .{ error.InvalidYamlIndentation, "a: one\n  two\n" },
-        .{ error.InvalidYamlIndentation, "- a\n  b\n" },
+        // A plain scalar goes on over a line that is indented more than its parent, and holds no `: `.
+        .{ error.UnexpectedToken, "a: 1\n b: 2\n" },
+        .{ error.UnexpectedToken, "a: 1\n b:\n" },
         .{ error.InvalidYamlIndentation, "a: 1\nb\n" },
         .{ error.InvalidYamlIndentation, "[1]\n[2]\n" },
         .{ error.InvalidYamlIndentation, "a: 1\n\tb: 2\n" },
@@ -274,7 +274,7 @@ test "YAML refuses what its subset does not have" {
         .{ error.InvalidYamlEscape, "a: \"\\U00110000\"\n" },
         .{ error.InvalidYamlEscape, "a: \"\\U00200041\"\n" },
         .{ error.InvalidYamlEscape, "a: \"\\UFFFFFFFF\"\n" },
-        .{ error.InvalidYamlEscape, "a: \"x\\\n" },
+        .{ error.InvalidYamlString, "a: \"x\\\n" },
         .{ error.DuplicateField, "a: 1\n\"a\": 2\n" },
         .{ error.DuplicateField, "\"a\\n\": 1\n\"a\\n\": 2\n" },
         .{ error.InvalidYamlCharacter, "a: \x00\n" },

@@ -295,6 +295,7 @@ pub fn build(b: *std.Build) void {
         "wire_sizes_tests",
         "wire_tests",
         "wire_validator_tests",
+        "yaml_tests",
     }) |name| {
         const test_mod = suite.createModule(b.path("tests/" ++ name ++ ".zig"), &.{
             .{ .name = "zerde", .module = tests_root_mod },
