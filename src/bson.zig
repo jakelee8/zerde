@@ -10,7 +10,12 @@ const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
+const untagged = @import("untagged.zig");
 const Number = typed.Number;
+
+/// A byte string is a kind of its own, apart from text.
+const format_form: untagged.Form = .{ .byte_strings = true };
+pub const form = format_form;
 const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
 
@@ -99,8 +104,7 @@ pub fn BsonSerializer(comptime Config: type) type {
         const Self = @This();
         const allocator = std.heap.page_allocator;
 
-        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
-        pub const has_byte_strings = true;
+        pub const form = format_form;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -289,8 +293,7 @@ pub fn BsonSerializer(comptime Config: type) type {
 
 pub fn BsonDeserializer(comptime Config: type) type {
     return struct {
-        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
-        pub const has_byte_strings = true;
+        pub const form = format_form;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,

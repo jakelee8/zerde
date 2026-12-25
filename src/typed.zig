@@ -45,10 +45,10 @@ pub const Error = Allocator.Error || error{
 ///
 /// `[]const u8` is text and `[N]u8` is a fixed-length byte string, so a byte string whose length
 /// is only known at run time needs its own type for the format to tell the two apart. It is
-/// written as a CBOR byte string, a MessagePack `bin`, a BSON binary and a JSON string in the
-/// configured `bytes` encoding. It is read from the same kind of token, or from a list of integers
-/// (`ByteItem`), and never from text where the format has byte strings. `zerde.free` releases it
-/// like any other slice.
+/// written as a CBOR byte string, a MessagePack `bin`, a BSON binary and in JSON as the serde option
+/// `bytes` says (`meta.BytesEncoding`). It is read from the same kind of token, or from a list of
+/// integers (`ByteItem`), and never from text where the format has byte strings. `zerde.free`
+/// releases it like any other slice.
 pub const ByteString = struct {
     bytes: []const u8,
 };
@@ -164,19 +164,46 @@ pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, 
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
     var serializer = Format.serializer(writer, format_cfg);
     defer if (@hasDecl(@TypeOf(serializer), "deinit")) serializer.deinit();
-    try serializeValue(&serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
+    try serializeValue(&serializer, value, serde_cfg, rootChoice(@TypeOf(serializer), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
 /// `serialize` with a serializer the caller made and keeps, for a format that has state to set up first (a gather write).
 pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
-    try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
+    try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
 /// `serializeInto` for a part of a value whose config is checked already: a format that writes some parts in another form does it with a
 /// serializer of another type.
 pub fn serializeWithin(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
-    try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
+    try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
+}
+
+/// The compile error of bytes that no choice reaches in a format that needs one.
+pub fn missingBytes(comptime what: []const u8) noreturn {
+    @compileError(what ++ " holds bytes, and this format has no byte type: choose how they are written with the serde option " ++
+        "`bytes` (.string, .base64, .base64url or .list) of the type or the call");
+}
+
+/// The choice of `bytes` of a value of type `T` that no struct or union holds, for a serializer or deserializer type `F`: the
+/// call's, and null where `F` takes none or `T` holds no bytes.
+fn rootChoice(comptime F: type, comptime T: type, comptime cfg: anytype) ?meta.BytesEncoding {
+    comptime {
+        if (!takesChoice(F, T)) return null;
+        return meta.callBytes(cfg) orelse missingBytes("a " ++ @typeName(T));
+    }
+}
+
+/// `rootChoice` for the field or variant `name` of `T`, whose type is `Member`.
+fn memberChoice(comptime F: type, comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) ?meta.BytesEncoding {
+    comptime {
+        if (!takesChoice(F, Member)) return null;
+        return meta.memberBytes(T, name, Member, cfg) orelse missingBytes("`" ++ name ++ "` of " ++ @typeName(T));
+    }
+}
+
+fn takesChoice(comptime F: type, comptime T: type) bool {
+    return untagged.formOf(F).bytes_choice and meta.bytesDepth(T, @hasDecl(F, "writes_literals_as_text")) != null;
 }
 
 /// One step of a resumable write: `value` into the window `state.window` is the writer of, with `serializer` (which
@@ -192,7 +219,7 @@ pub fn serializeResumable(
     state: *ResumeState,
 ) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
-    try serializeValue(serializer, value, serde_cfg, Format, comptime fieldOrderPolicy(Format, format_cfg), state);
+    try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 
 /// Copies what of `bytes[at.*..]` fits in the spare room of the fixed writer `w`, and says `error.WindowFull`
@@ -273,7 +300,7 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
 pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
     comptime meta.checkConfig(T, cfg, "zerdeDecode");
     var result: T = undefined;
-    try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
+    try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
 }
 
@@ -308,10 +335,11 @@ pub fn deserializeWithDiagnostics(
     diagnostics: ?*diagnostic_mod.Diagnostic,
 ) anyerror!T {
     comptime meta.checkConfig(T, cfg, "zerdeDecode");
+    const choice = comptime rootChoice(@TypeOf(deserializer.*), T, cfg);
     var result: T = undefined;
     const at = startOf(deserializer, true);
-    deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, diagnostics, true, NoRead{}) catch |err| {
-        noteFailure(T, cfg, .{}, deserializer, diagnostics.?, at, err);
+    deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, choice, diagnostics, true, NoRead{}) catch |err| {
+        noteFailure(T, cfg, choice, .{}, deserializer, diagnostics.?, at, err);
         diagnostics.?.finishPath();
         return err;
     };
@@ -414,7 +442,7 @@ fn keyRoom(comptime key: meta.FieldKey) usize {
 }
 
 /// Whether `Child` is a `u8` array ending in a 0 sentinel: what a string literal points at.
-fn isTextLiteral(comptime Child: type) bool {
+pub fn isTextLiteral(comptime Child: type) bool {
     return switch (@typeInfo(Child)) {
         .array => |array| array.child == u8 and if (array.sentinel()) |end| end == 0 else false,
         else => false,
@@ -423,13 +451,13 @@ fn isTextLiteral(comptime Child: type) bool {
 
 /// Writes a string, byte string or `Raw`: whole, or for a resumable write as far as the window goes, which is
 /// `error.WindowFull` with `rc.leaf` saying where to go on.
-fn emitText(serializer: anytype, rc: anytype, comptime kind: enum { string, bytes, bytes_inline, raw }, bytes: []const u8) !void {
+fn emitText(serializer: anytype, rc: anytype, comptime kind: enum { string, bytes, bytes_inline, raw }, bytes: []const u8, comptime choice: ?meta.BytesEncoding) !void {
     const SerializerType = @TypeOf(serializer.*);
     if (comptime @TypeOf(rc) == NoResume) {
         switch (kind) {
             .string => try serializer.emitString(bytes),
-            .bytes => try emitByteString(serializer, bytes),
-            .bytes_inline => if (@hasDecl(SerializerType, "emitBytesInline")) try serializer.emitBytesInline(bytes) else try emitByteString(serializer, bytes),
+            .bytes => try emitByteString(serializer, bytes, choice),
+            .bytes_inline => if (@hasDecl(SerializerType, "emitBytesInline")) try serializer.emitBytesInline(bytes) else try emitByteString(serializer, bytes, choice),
             .raw => try serializer.emitRaw(bytes),
         }
         return;
@@ -440,7 +468,11 @@ fn emitText(serializer: anytype, rc: anytype, comptime kind: enum { string, byte
         .raw => "emitRawPart",
     };
     if (comptime !@hasDecl(SerializerType, part)) @compileError("format " ++ @typeName(SerializerType) ++ " has no resumable " ++ part);
-    try @field(SerializerType, part)(serializer, bytes, &rc.leaf);
+    if (comptime (kind == .bytes or kind == .bytes_inline) and untagged.formOf(SerializerType).bytes_choice) {
+        try serializer.emitBytesPart(bytes, &rc.leaf, choice);
+    } else {
+        try @field(SerializerType, part)(serializer, bytes, &rc.leaf);
+    }
     rc.leaf = .{};
 }
 
@@ -450,6 +482,7 @@ fn serializeValue(
     serializer: anytype,
     value: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     comptime Format: type,
     comptime order_policy: meta.FieldOrderPolicy,
     rc: anytype,
@@ -462,7 +495,11 @@ fn serializeValue(
         if (!@hasDecl(SerializerType, "encoder")) {
             @compileError("format " ++ @typeName(SerializerType) ++ " cannot call the encode hook of " ++ @typeName(T));
         }
-        var encoder = serializer.encoder();
+        // The choice that reaches the hook's type is what its encoder writes bytes with.
+        var encoder = if (comptime untagged.formOf(SerializerType).bytes_choice)
+            serializer.encoder(comptime meta.typeBytes(T, cfg))
+        else
+            serializer.encoder();
         try value.zerdeEncode(&encoder);
         try encoder.finish();
         return;
@@ -495,13 +532,13 @@ fn serializeValue(
                 try reserveRoom(rc, atomic_room);
                 if (value) |child| {
                     try serializer.beginOptional(true);
-                    try serializeValue(serializer, child, cfg, Format, order_policy, rc);
+                    try serializeValue(serializer, child, cfg, choice, Format, order_policy, rc);
                 } else {
                     try serializer.beginOptional(false);
                 }
             } else {
                 if (value) |child| {
-                    try serializeValue(serializer, child, cfg, Format, order_policy, rc);
+                    try serializeValue(serializer, child, cfg, choice, Format, order_policy, rc);
                 } else {
                     try reserveRoom(rc, atomic_room);
                     try serializer.emitNull();
@@ -535,7 +572,7 @@ fn serializeValue(
                     if (comptime @hasDecl(SerializerType, "has_no_names")) {
                         // A format without names writes the number of the tag, as of an enum, and then the payload.
                         try serializer.emitEnum(std.meta.Tag(T), tag);
-                        if (Payload != void) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                        if (Payload != void) try serializeValue(serializer, payload, cfg, null, Format, order_policy, rc);
                     } else if (comptime key == .integer and !@hasDecl(SerializerType, "supports_integer_keys")) {
                         @compileError("format " ++ @typeName(SerializerType) ++ " does not support integer keys: " ++ @typeName(T));
                     } else if (Payload == void) {
@@ -558,7 +595,7 @@ fn serializeValue(
                             level.phase = 1;
                         }
                         if (level.phase == 1) {
-                            if (level.flag) try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                            if (level.flag) try serializeValue(serializer, payload, cfg, memberChoice(SerializerType, T, @tagName(tag), Payload, cfg), Format, order_policy, rc);
                             level.phase = 2;
                         }
                         try reserveRoom(rc, atomic_room);
@@ -571,44 +608,44 @@ fn serializeValue(
         },
         .array => |info| {
             if (info.child == u8) {
-                try emitText(serializer, rc, .bytes_inline, value[0..]);
+                try emitText(serializer, rc, .bytes_inline, value[0..], choice);
                 return;
             }
 
             if (try writeWhole(serializer, T, value, cfg)) return;
 
-            try serializeItems(serializer, info.child, value[0..], cfg, Format, order_policy, rc);
+            try serializeItems(serializer, info.child, value[0..], cfg, choice, Format, order_policy, rc);
         },
         .pointer => |info| switch (info.size) {
             .slice => {
                 if (info.child == u8) {
-                    try emitText(serializer, rc, .string, value);
+                    try emitText(serializer, rc, .string, value, null);
                     return;
                 }
 
                 if (try writeWhole(serializer, T, value, cfg)) return;
 
-                try serializeItems(serializer, info.child, value, cfg, Format, order_policy, rc);
+                try serializeItems(serializer, info.child, value, cfg, choice, Format, order_policy, rc);
             },
             .one => {
                 if (comptime @hasDecl(SerializerType, "writes_literals_as_text") and isTextLiteral(info.child)) {
-                    try emitText(serializer, rc, .string, value);
+                    try emitText(serializer, rc, .string, value, null);
                     return;
                 }
-                try serializeValue(serializer, value.*, cfg, Format, order_policy, rc);
+                try serializeValue(serializer, value.*, cfg, choice, Format, order_policy, rc);
             },
             else => @compileError("zerde cannot serialize pointer type " ++ @typeName(T)),
         },
         .@"struct" => |info| {
             if (T == ByteString) {
-                try emitText(serializer, rc, .bytes, value.bytes);
+                try emitText(serializer, rc, .bytes, value.bytes, choice);
                 return;
             }
             if (comptime isRaw(T)) {
                 if (!@hasDecl(SerializerType, "emitRaw") or SerializerType.raw_format != T.zerde_raw_format) {
                     @compileError("format " ++ @typeName(SerializerType) ++ " cannot write a " ++ @tagName(T.zerde_raw_format) ++ " Raw item");
                 }
-                try emitText(serializer, rc, .raw, value.bytes);
+                try emitText(serializer, rc, .raw, value.bytes, null);
                 return;
             }
             if (comptime isSortedMap(T)) {
@@ -642,7 +679,7 @@ fn serializeValue(
                         level.phase = 1;
                     }
                     if (level.phase == 1) {
-                        try emitText(serializer, rc, .string, entry.key);
+                        try emitText(serializer, rc, .string, entry.key, null);
                         level.phase = 2;
                     }
                     if (level.phase == 2) {
@@ -651,7 +688,7 @@ fn serializeValue(
                         level.phase = 3;
                     }
                     if (level.phase == 3) {
-                        try serializeValue(serializer, entry.value, cfg, Format, order_policy, rc);
+                        try serializeValue(serializer, entry.value, cfg, choice, Format, order_policy, rc);
                         level.phase = 4;
                     }
                     try reserveRoom(rc, atomic_room);
@@ -754,15 +791,16 @@ fn serializeValue(
                                 }
                                 if (level.phase == 1) {
                                     if (level.flag) {
+                                        const field_choice = comptime memberChoice(SerializerType, T, field_name, field_type, cfg);
                                         // A nested optional field is written as its inner optional, where null is a value. A format
                                         // with names has omitted the outer null above; one without them marks the outer optional.
                                         if (comptime isNestedOptional(field_type)) {
                                             if (comptime @hasDecl(SerializerType, "has_no_names")) {
                                                 try serializer.beginOptional(field_value != null);
-                                                if (field_value) |inner| try serializeValue(serializer, inner, cfg, Format, order_policy, rc);
-                                            } else try serializeValue(serializer, field_value.?, cfg, Format, order_policy, rc);
+                                                if (field_value) |inner| try serializeValue(serializer, inner, cfg, field_choice, Format, order_policy, rc);
+                                            } else try serializeValue(serializer, field_value.?, cfg, field_choice, Format, order_policy, rc);
                                         } else {
-                                            try serializeValue(serializer, field_value, cfg, Format, order_policy, rc);
+                                            try serializeValue(serializer, field_value, cfg, field_choice, Format, order_policy, rc);
                                         }
                                     }
                                     level.phase = 2;
@@ -820,7 +858,7 @@ fn serializeUntagged(
         _ = untagged.plan(T, cfg, untagged.formOf(SerializerType));
     }
     switch (value) {
-        inline else => |payload| {
+        inline else => |payload, tag| {
             const Payload = @TypeOf(payload);
             if (Payload == void) {
                 try reserveRoom(rc, atomic_room);
@@ -829,7 +867,7 @@ fn serializeUntagged(
                 try reserveRoom(rc, atomic_room);
                 try serializer.emitFloatAsFloat(payload);
             } else {
-                try serializeValue(serializer, payload, cfg, Format, order_policy, rc);
+                try serializeValue(serializer, payload, cfg, memberChoice(SerializerType, T, @tagName(tag), Payload, cfg), Format, order_policy, rc);
             }
         },
     }
@@ -846,6 +884,7 @@ fn serializeItems(
     comptime Child: type,
     items: []const Child,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     comptime Format: type,
     comptime order_policy: meta.FieldOrderPolicy,
     rc: anytype,
@@ -866,7 +905,7 @@ fn serializeItems(
             level.phase = 1;
         }
         if (level.phase == 1) {
-            try serializeValue(serializer, items[index], cfg, Format, order_policy, rc);
+            try serializeValue(serializer, items[index], cfg, choice, Format, order_policy, rc);
             level.phase = 2;
         }
         try reserveRoom(rc, atomic_room);
@@ -943,9 +982,12 @@ pub fn hasHook(comptime T: type, comptime name: []const u8) bool {
     };
 }
 
-/// Bytes go to the format's byte-string token; a format with none carries them as a string.
-fn emitByteString(serializer: anytype, bytes: []const u8) !void {
-    if (@hasDecl(@TypeOf(serializer.*), "emitBytes")) {
+/// Bytes go to the format's byte-string token; a format with none carries them as `choice` says, where it takes one, and as a
+/// string otherwise.
+fn emitByteString(serializer: anytype, bytes: []const u8, comptime choice: ?meta.BytesEncoding) !void {
+    if (comptime untagged.formOf(@TypeOf(serializer.*)).bytes_choice) {
+        try serializer.emitBytes(bytes, choice);
+    } else if (@hasDecl(@TypeOf(serializer.*), "emitBytes")) {
         try serializer.emitBytes(bytes);
     } else {
         try serializer.emitString(bytes);
@@ -1136,7 +1178,7 @@ pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, de
     comptime meta.checkConfig(T, cfg, "zerdeDecode");
     var result: @TypeOf(sink).Of(T) = undefined;
     sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
-    try deserializeValue(sink, T, &result, allocator, deserializer, cfg, null, false, NoRead{});
+    try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
 }
 
@@ -1155,7 +1197,7 @@ pub fn deserializeResumable(
     rc: anytype,
 ) anyerror!void {
     comptime meta.checkConfig(T, cfg, "zerdeDecode");
-    try deserializeValue(sink, T, dest, allocator, deserializer, cfg, null, false, rc);
+    try deserializeValue(sink, T, dest, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, rc);
 }
 
 /// Marks a read that is not resumable: every resume step compiles to nothing.
@@ -1214,6 +1256,7 @@ pub fn deserializeValue(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     rc: anytype,
@@ -1250,18 +1293,18 @@ pub fn deserializeValue(
             try deserializer.readFloat(T)
         else
             try decodeFloatNumber(T, try deserializer.readNumber())),
-        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc),
+        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
         .@"enum" => dest.* = try s.enumOf(T, try decodeEnumValue(T, allocator, deserializer, cfg, rc)),
         .@"union" => |info| try deserializeUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc),
-        .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc),
-        .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc),
+        .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc),
+        .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, .{}, rc));
             } else if (comptime isSortedMap(T)) {
-                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, .{}, rc);
+                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
             } else {
                 try deserializeStruct(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             }
@@ -1280,6 +1323,7 @@ fn deserializeOptional(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
@@ -1303,9 +1347,9 @@ fn deserializeOptional(
     }
     const child_dest = s.someDest(T, dest, first);
     if (comptime bounds.isDefault()) {
-        try deserializeValue(s, info.child, child_dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+        try deserializeValue(s, info.child, child_dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
     } else {
-        try deserializeBounded(s, info.child, bounds, child_dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+        try deserializeBounded(s, info.child, bounds, child_dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
     }
     level.* = .{};
 }
@@ -1365,7 +1409,7 @@ fn deserializeUnion(
                 const matches = variantIs(T, name, cfg, key.value);
                 if (FieldType != void and matches) {
                     matched = true;
-                    try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+                    try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, memberChoice(DeserializerType, T, name, FieldType, cfg), diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
                 }
             }
             if (!matched) return error.InvalidEnumTag;
@@ -1400,7 +1444,7 @@ fn deserializeNumberedUnion(
     inline for (info.field_names, info.field_types) |name, FieldType| {
         if (tag == @field(Tag, name)) {
             if (FieldType == void) return s.unionVoid(T, name, dest);
-            return deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+            return deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
         }
     }
     // A value without a name of a non-exhaustive tag type is no variant.
@@ -1444,7 +1488,7 @@ fn deserializeUntagged(
     }
     inline for (info.field_names, info.field_types, 0..) |name, FieldType, i| {
         if (FieldType != void and level.pick == i) {
-            try deserializeVariantPayload(s, FieldType, s.unionDest(T, name, dest, first), allocator, deserializer, cfg, diagnostics, track_diagnostics, meta.effectiveBounds(T, name, cfg), rc);
+            try deserializeVariantPayload(s, FieldType, s.unionDest(T, name, dest, first), allocator, deserializer, cfg, memberChoice(DeserializerType, T, name, FieldType, cfg), diagnostics, track_diagnostics, meta.effectiveBounds(T, name, cfg), rc);
         }
     }
     level.* = .{};
@@ -1457,7 +1501,7 @@ fn pickVariant(comptime plan: untagged.Plan, deserializer: anytype) anyerror!?us
     const kind = try deserializer.peekKind();
     // Where the two empty containers are one text, which reads as an object, it is the empty list of a union that takes no object.
     const array = plan.by_value[@backingInt(ValueKind.array)];
-    if (comptime @hasDecl(@TypeOf(deserializer.*), "empty_list_is_empty_object") and array != null and plan.by_value[@backingInt(ValueKind.object)] == null) {
+    if (comptime untagged.formOf(@TypeOf(deserializer.*)).empty_list_is_empty_object and array != null and plan.by_value[@backingInt(ValueKind.object)] == null) {
         if (kind == .object and try deserializer.peekEmptyContainer()) return array;
     }
     if (kind != .number) return plan.by_value[@backingInt(kind)];
@@ -1709,6 +1753,7 @@ fn deserializeArray(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     rc: anytype,
@@ -1721,7 +1766,7 @@ fn deserializeArray(
 
     if (info.child == u8) {
         // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers.
-        switch (try deserializer.readByteItem(allocator, std.math.maxInt(usize))) {
+        switch (try readByteItem(deserializer, allocator, std.math.maxInt(usize), choice)) {
             .bytes => |token| {
                 defer token.deinit(allocator);
 
@@ -1753,14 +1798,14 @@ fn deserializeArray(
     if (known_len) |_| {
         if (@hasDecl(DeserializerType, "finishKnownLenArray")) {
             inline for (0..info.len) |index| {
-                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, rc);
+                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
                 initialized = index + 1;
             }
             try deserializer.finishKnownLenArray();
         } else {
             inline for (0..info.len) |index| {
                 if (!try deserializer.nextArrayItem()) return error.LengthMismatch;
-                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, rc);
+                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
                 initialized = index + 1;
             }
             if (try deserializer.nextArrayItem()) return error.LengthMismatch;
@@ -1771,7 +1816,7 @@ fn deserializeArray(
     var index: usize = 0;
     while (try deserializer.nextArrayItem()) {
         if (index >= info.len) return error.LengthMismatch;
-        try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, rc);
+        try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
         index += 1;
         initialized = index;
     }
@@ -1845,6 +1890,7 @@ fn deserializePointer(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
@@ -1909,7 +1955,7 @@ fn deserializePointer(
                 if (@hasDecl(DeserializerType, "finishKnownLenArray")) {
                     for (0..len) |index| {
                         try growList(Out(info.child), allocator, &items, index, len);
-                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, bounds, rc);
+                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
                     try deserializer.finishKnownLenArray();
@@ -1917,7 +1963,7 @@ fn deserializePointer(
                     for (0..len) |index| {
                         if (!try deserializer.nextArrayItem()) return error.LengthMismatch;
                         try growList(Out(info.child), allocator, &items, index, len);
-                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, diagnostics, track_diagnostics, index, bounds, rc);
+                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
 
@@ -1937,7 +1983,7 @@ fn deserializePointer(
             while (try deserializer.nextArrayItem()) {
                 if (items.items.len >= bounds.max_len) return error.LengthOutOfBounds;
                 const slot = try nextSlot(s, Out(info.child), allocator, &items);
-                try deserializeElement(s, info.child, slot, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+                try deserializeElement(s, info.child, slot, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, items.items.len, bounds, rc);
                 items.items.len += 1;
             }
             try checkLength(bounds, items.items.len);
@@ -1950,7 +1996,7 @@ fn deserializePointer(
             defer if (@hasDecl(DeserializerType, "leavePointer")) deserializer.leavePointer();
             const ptr = try allocator.create(Out(info.child));
             errdefer allocator.destroy(ptr);
-            try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
             dest.* = ptr;
         },
         else => @compileError("zerde cannot deserialize " ++ @typeName(T)),
@@ -1965,6 +2011,12 @@ fn beginArrayWithKnownLen(deserializer: anytype) anyerror!?usize {
 
     try deserializer.beginArray();
     return null;
+}
+
+/// The head of a byte field (`ByteItem`), with the choice of `bytes` for a format that takes one.
+inline fn readByteItem(deserializer: anytype, allocator: Allocator, comptime max: usize, comptime choice: ?meta.BytesEncoding) anyerror!ByteItem {
+    if (comptime untagged.formOf(@TypeOf(deserializer.*)).bytes_choice) return deserializer.readByteItem(allocator, max, choice);
+    return deserializer.readByteItem(allocator, max);
 }
 
 /// The reader's `max_string_len`, which a format without one does not bound.
@@ -1982,13 +2034,14 @@ fn readByteString(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
     if (comptime @TypeOf(rc) != NoRead) return resume_read.textInto(s, T, dest, 2, allocator, deserializer, bounds, rc);
-    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds));
+    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds));
 }
 
 /// Reads a variable-length byte string into memory the caller owns, or into the input when the
@@ -1997,11 +2050,12 @@ fn readByteSlice(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
 ) anyerror![]const u8 {
-    switch (try deserializer.readByteItem(allocator, bounds.max_len)) {
+    switch (try readByteItem(deserializer, allocator, bounds.max_len, choice)) {
         .bytes => |token| {
             errdefer token.deinit(allocator);
             try checkLength(bounds, token.bytes.len);
@@ -2039,7 +2093,7 @@ fn readByteList(
         while (try probe.nextArrayItem()) {
             count += 1;
             try checkByteCount(bounds, stringLimit(deserializer), count);
-            try deserializeIndexedValue(TypedSink{}, u8, &item, allocator, &probe, cfg, diagnostics, track_diagnostics, count - 1, NoRead{});
+            try deserializeIndexedValue(TypedSink{}, u8, &item, allocator, &probe, cfg, null, diagnostics, track_diagnostics, count - 1, NoRead{});
         }
         break :blk count;
     };
@@ -2066,7 +2120,7 @@ fn readByteItems(
     const counted = stated and @hasDecl(DeserializerType, "finishKnownLenArray");
     for (bytes, 0..) |*byte, index| {
         if (!counted and !try deserializer.nextArrayItem()) return error.LengthMismatch;
-        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, diagnostics, track_diagnostics, index, NoRead{});
+        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, null, diagnostics, track_diagnostics, index, NoRead{});
     }
     if (counted) {
         if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
@@ -2174,11 +2228,11 @@ fn deserializeStruct(
         inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
             // Every member is there, so the outer null of a nested optional is a presence byte of its own.
             if (comptime !isNestedOptional(field_type)) {
-                try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
+                try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
             } else {
                 const at = startOf(deserializer, track_diagnostics);
                 const absent = readNullIfPresent(deserializer) catch |err| {
-                    if (track_diagnostics) noteFieldFailure(field_type, cfg, .{}, deserializer, diagnostics.?, at, err, field_name);
+                    if (track_diagnostics) noteFieldFailure(field_type, cfg, null, .{}, deserializer, diagnostics.?, at, err, field_name);
                     return err;
                 };
                 if (absent) {
@@ -2271,6 +2325,7 @@ fn deserializeSortedMap(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
@@ -2318,7 +2373,7 @@ fn deserializeSortedMap(
         previous = key;
         const slot = try nextSlot(s, Out(Entry), allocator, &items);
         slot.key = try s.text([]const u8, key);
-        try deserializeElement(s, T.Value, &slot.value, allocator, deserializer, cfg, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+        try deserializeElement(s, T.Value, &slot.value, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, items.items.len, bounds, rc);
         items.items.len += 1;
         owned = false;
     }
@@ -2467,6 +2522,7 @@ pub fn deserializeStructField(
     rc: anytype,
 ) anyerror!void {
     const bounds = comptime meta.effectiveBounds(T, field_name, cfg);
+    const choice = comptime memberChoice(@TypeOf(deserializer.*), T, field_name, FieldType, cfg);
     if (comptime isNestedOptional(FieldType)) {
         const Inner = @typeInfo(FieldType).optional.child;
         var local: ReadLevel = .{};
@@ -2474,7 +2530,7 @@ pub fn deserializeStructField(
         defer leaveRead(rc);
         const inner = s.someDest(FieldType, dest, level.phase == 0);
         level.phase = 1;
-        try deserializeFieldValue(s, Inner, inner, allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, bounds, rc);
+        try deserializeFieldValue(s, Inner, inner, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, field_name, bounds, rc);
         level.* = .{};
         return;
     }
@@ -2484,14 +2540,14 @@ pub fn deserializeStructField(
         const level = enterRead(rc, &local);
         defer leaveRead(rc);
         if (level.phase == 0) {
-            if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, field_name, deserializer, diagnostics, track_diagnostics);
+            if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, choice, field_name, deserializer, diagnostics, track_diagnostics);
             level.phase = 1;
         }
-        try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, bounds, rc);
+        try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, field_name, bounds, rc);
         level.* = .{};
         return;
     }
-    try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, field_name, bounds, rc);
+    try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, field_name, bounds, rc);
 }
 
 /// Resolves fields the input did not name, after the object is fully consumed: a declared default,
@@ -2552,18 +2608,19 @@ pub fn deserializeElement(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     index: usize,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
-    if (comptime bounds.elem == null) return deserializeIndexedValue(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, index, rc);
+    if (comptime bounds.elem == null) return deserializeIndexedValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
     const elem = comptime bounds.elem.?;
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBounded(s, T, elem.*, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc) catch |err| {
+    deserializeBounded(s, T, elem.*, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {
         if (track_diagnostics) {
-            noteFailure(T, cfg, elem.*, deserializer, diagnostics.?, at, err);
+            noteFailure(T, cfg, choice, elem.*, deserializer, diagnostics.?, at, err);
             diagnostics.?.unwindIndex(index);
         }
         return err;
@@ -2577,15 +2634,16 @@ pub fn deserializeIndexedValue(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     index: usize,
     rc: anytype,
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
-    deserializeValue(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc) catch |err| {
+    deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {
         if (track_diagnostics) {
-            noteFailure(T, cfg, .{}, deserializer, diagnostics.?, at, err);
+            noteFailure(T, cfg, choice, .{}, deserializer, diagnostics.?, at, err);
             diagnostics.?.unwindIndex(index);
         }
         return err;
@@ -2621,18 +2679,19 @@ fn deserializeBounded(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     rc: anytype,
 ) anyerror!void {
     if (comptime meta.isPacked(T)) @compileError("bounds do not apply to a packed struct, which is one integer: " ++ @typeName(T));
     switch (@typeInfo(T)) {
-        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc),
+        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc),
         .int => {
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
             if (comptime bounds.min_len != 0 or hasMax(bounds)) @compileError("`min_len` and `max_len` bound a length: " ++ @typeName(T));
             comptime assertElem(T, bounds);
-            try deserializeValue(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            try deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
             if (bounds.min) |min| if (dest.* < min) return error.ValueOutOfRange;
             if (bounds.max) |max| if (dest.* > max) return error.ValueOutOfRange;
         },
@@ -2641,18 +2700,18 @@ fn deserializeBounded(
             comptime assertNoRange(T, bounds);
             if (info.child == u8) comptime assertElem(T, bounds);
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
-            try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
+            try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc);
         },
         .@"struct" => {
             if (comptime bounds.validate != null and !isRaw(T)) @compileError("validate applies to a Raw field: " ++ @typeName(T));
             comptime assertNoRange(T, bounds);
             if (comptime !isSortedMap(T)) comptime assertElem(T, bounds);
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, bounds, rc));
             } else if (comptime isSortedMap(T)) {
-                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
+                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc);
             } else {
                 @compileError("bounds apply to text, bytes, arrays and integers: " ++ @typeName(T));
             }
@@ -2679,6 +2738,7 @@ pub fn deserializeFieldValue(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime field_name: []const u8,
@@ -2686,8 +2746,8 @@ pub fn deserializeFieldValue(
     rc: anytype,
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc) catch |err| {
-        if (track_diagnostics) noteFieldFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err, field_name);
+    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc) catch |err| {
+        if (track_diagnostics) noteFieldFailure(T, cfg, choice, bounds, deserializer, diagnostics.?, at, err, field_name);
         return err;
     };
 }
@@ -2696,6 +2756,7 @@ pub fn deserializeFieldValue(
 fn noteFieldFailure(
     comptime T: type,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     comptime bounds: meta.Bounds,
     deserializer: anytype,
     diagnostics: *diagnostic_mod.Diagnostic,
@@ -2703,7 +2764,7 @@ fn noteFieldFailure(
     err: anyerror,
     comptime field_name: []const u8,
 ) void {
-    noteFailure(T, cfg, bounds, deserializer, diagnostics, at, err);
+    noteFailure(T, cfg, choice, bounds, deserializer, diagnostics, at, err);
     diagnostics.unwindField(field_name);
 }
 
@@ -2717,16 +2778,17 @@ fn deserializeVariantPayload(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc) catch |err| {
+    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc) catch |err| {
         if (track_diagnostics) switch (err) {
             error.UnexpectedType, error.UnexpectedToken, error.InvalidNumber, error.UnexpectedTag => {},
-            else => noteFailure(T, cfg, bounds, deserializer, diagnostics.?, at, err),
+            else => noteFailure(T, cfg, choice, bounds, deserializer, diagnostics.?, at, err),
         };
         return err;
     };
@@ -2740,13 +2802,14 @@ inline fn deserializeBoundedOrPlain(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
-    if (comptime bounds.isDefault()) return deserializeValue(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
-    return deserializeBounded(s, T, bounds, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    if (comptime bounds.isDefault()) return deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
+    return deserializeBounded(s, T, bounds, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
 }
 
 /// Where a value starts, kept for a diagnostic: an offset when the read tracks diagnostics and the format can describe a value.
@@ -2759,7 +2822,7 @@ fn startOf(deserializer: anytype, comptime track: bool) Start(@TypeOf(deserializ
 }
 
 /// The kinds of input value a read of `T` accepts, as a diagnostic names them.
-fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diagnostic_mod.KindSet {
+fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comptime choice: ?meta.BytesEncoding) diagnostic_mod.KindSet {
     const Set = diagnostic_mod.KindSet;
     if (hasHook(T, "zerdeDecode")) return .full;
     // A packed struct is read as its backing integer.
@@ -2768,19 +2831,19 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diag
         .bool => Set.initOne(.bool),
         .int => Set.initOne(.integer),
         .float => Set.initMany(&.{ .integer, .float }),
-        .optional => |info| expectedKinds(info.child, cfg, D).unionWith(Set.initOne(.null)),
+        .optional => |info| expectedKinds(info.child, cfg, D, choice).unionWith(Set.initOne(.null)),
         .@"enum" => if (meta.effectiveEnumRepr(T, cfg) == .integer) Set.initOne(.integer) else Set.initMany(&.{ .string, .integer }),
         .@"union" => |info| if (meta.unionRepr(T) == .untagged)
             untagged.plan(T, cfg, untagged.formOf(D)).expected()
         else if (unionHasIntegerKeys(T, info, cfg)) Set.initMany(&.{ .string, .object, .integer }) else Set.initMany(&.{ .string, .object }),
-        .array => |info| if (info.child == u8) bytesKinds(D) else Set.initOne(.array),
+        .array => |info| if (info.child == u8) bytesKinds(D, choice) else Set.initOne(.array),
         .pointer => |info| switch (info.size) {
             .slice => if (info.child == u8) Set.initOne(.string) else Set.initOne(.array),
-            .one => expectedKinds(info.child, cfg, D),
+            .one => expectedKinds(info.child, cfg, D, choice),
             else => .full,
         },
         .@"struct" => |info| if (T == ByteString)
-            bytesKinds(D)
+            bytesKinds(D, choice)
         else if (isRaw(T) or info.is_tuple)
             .full
         else
@@ -2789,9 +2852,9 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type) diag
     };
 }
 
-/// Bytes are a byte string where the format has one, and text where it does not.
-fn bytesKinds(comptime D: type) diagnostic_mod.KindSet {
-    return diagnostic_mod.KindSet.initOne(if (untagged.hasByteStrings(D)) .bytes else .string);
+/// Bytes are a byte string where the format has one, an array where the choice of `bytes` is `list`, and text otherwise.
+fn bytesKinds(comptime D: type, comptime choice: ?meta.BytesEncoding) diagnostic_mod.KindSet {
+    return diagnostic_mod.KindSet.initOne(if (untagged.formOf(D).byte_strings) .bytes else if (choice == .list) .array else .string);
 }
 
 /// The integer type a value out of range was read into: `T`, or the child of an optional `T`.
@@ -2808,6 +2871,7 @@ fn intOf(comptime T: type) ?type {
 fn noteFailure(
     comptime T: type,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     comptime bounds: meta.Bounds,
     deserializer: anytype,
     d: *diagnostic_mod.Diagnostic,
@@ -2822,7 +2886,7 @@ fn noteFailure(
         error.UnexpectedType, error.UnexpectedToken, error.InvalidNumber => if (comptime describes) {
             const found = deserializer.valueAt(at);
             const kind = found.kind orelse return;
-            const expected = comptime expectedKinds(T, cfg, D);
+            const expected = comptime expectedKinds(T, cfg, D, choice);
             if (expected.contains(kind)) return;
             d.detail = .{ .type_mismatch = .{ .expected = expected, .found = kind } };
             d.location.offset = found.offset;
@@ -2830,7 +2894,7 @@ fn noteFailure(
         error.UnexpectedTag => if (comptime describes) {
             // Only a tag at the head of this value is its own; a strict read refuses 55799 too, which `kind` reads through.
             if (!deserializer.valueAt(at).tagged) return;
-            const expected = comptime expectedKinds(T, cfg, D);
+            const expected = comptime expectedKinds(T, cfg, D, choice);
             if (expected.contains(.tag)) return;
             d.detail = .{ .type_mismatch = .{ .expected = expected, .found = .tag } };
             d.location.offset = at;
@@ -2865,6 +2929,7 @@ fn integerRange(comptime I: type) @FieldType(diagnostic_mod.Detail, "value_out_o
 inline fn refuseNull(
     comptime FieldType: type,
     comptime cfg: anytype,
+    comptime choice: ?meta.BytesEncoding,
     comptime field_name: []const u8,
     deserializer: anytype,
     diagnostics: ?*diagnostic_mod.Diagnostic,
@@ -2874,7 +2939,7 @@ inline fn refuseNull(
         const D = @TypeOf(deserializer.*);
         if (comptime @hasDecl(D, "valueAt")) {
             const found = deserializer.valueAt(deserializer.errorOffset());
-            diagnostics.?.detail = .{ .type_mismatch = .{ .expected = comptime expectedKinds(@typeInfo(FieldType).optional.child, cfg, D), .found = .null } };
+            diagnostics.?.detail = .{ .type_mismatch = .{ .expected = comptime expectedKinds(@typeInfo(FieldType).optional.child, cfg, D, choice), .found = .null } };
             diagnostics.?.location.offset = found.offset;
         }
         diagnostics.?.unwindField(field_name);

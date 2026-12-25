@@ -132,8 +132,8 @@ const Output = struct {
 /// `gpa` takes back the buffers of a canonical write, which hold each object once more at every level around it.
 fn transcode(gpa: std.mem.Allocator, arena: std.mem.Allocator, from: WireFormat, to: WireFormat, canonical: bool, input: []const u8, writer: *std.Io.Writer) !void {
     const value = try parseValue(arena, from, input);
-    if (canonical) return zerde.value.serializeJsonCanonical(gpa, writer, value);
-    try writeValue(writer, to, value);
+    if (canonical) return zerde.value.serializeWith(gpa, zerde.json, writer, value, .{ .canonical = true, .bytes = .list });
+    try writeValue(gpa, writer, to, value);
 }
 
 fn parseValue(allocator: std.mem.Allocator, format: WireFormat, input: []const u8) !zerde.Value {
@@ -148,9 +148,9 @@ fn parseValue(allocator: std.mem.Allocator, format: WireFormat, input: []const u
     };
 }
 
-fn writeValue(writer: *std.Io.Writer, format: WireFormat, value: zerde.Value) !void {
+fn writeValue(allocator: std.mem.Allocator, writer: *std.Io.Writer, format: WireFormat, value: zerde.Value) !void {
     switch (format) {
-        .json => try zerde.value.serialize(zerde.json, writer, value),
+        .json => try zerde.value.serializeWith(allocator, zerde.json, writer, value, .{ .bytes = .list }),
         .toml => try zerde.value.serialize(zerde.toml, writer, value),
         .yaml => try zerde.value.serialize(zerde.yaml, writer, value),
         .zon => try zerde.value.serialize(zerde.zon, writer, value),

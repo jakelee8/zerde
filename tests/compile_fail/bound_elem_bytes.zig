@@ -4,7 +4,7 @@ const zerde = @import("zerde");
 
 const Bad = struct {
     name: zerde.ByteString,
-    pub const serde = .{ .fields = .{ .name = .{ .elem = .{ .max = 8 } } } };
+    pub const serde = .{ .bytes = .string, .fields = .{ .name = .{ .elem = .{ .max = 8 } } } };
 };
 
 test "refused" {

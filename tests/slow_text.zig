@@ -62,14 +62,14 @@ test "a long string, byte string and Raw are written in pieces that never split 
     // Text as bytes needs UTF-8 for JSON; base64 and base64url for the rest.
     var utf8_blob: [10]u8 = "0123456789".*;
     const as_text: Resumed = .{ .text = text.items, .blob = .{ .bytes = &utf8_blob }, .raw = .{ .bytes = raw_json }, .numbers = &numbers };
-    try expectWindows(zerde.json, Resumed, as_text, .{}, .{});
-    inline for (.{ zerde.json.BytesEncoding.base64, zerde.json.BytesEncoding.base64url }) |encoding| {
-        try expectWindows(zerde.json, Resumed, value, .{}, .{ .bytes = encoding });
+    try expectWindows(zerde.json, Resumed, as_text, .{ .bytes = .string }, .{});
+    inline for (.{ zerde.BytesEncoding.base64, zerde.BytesEncoding.base64url }) |encoding| {
+        try expectWindows(zerde.json, Resumed, value, .{ .bytes = encoding }, .{});
         // Blobs of every length mod 3, from empty.
         inline for (.{ 0, 1, 2, 3, 4, 5 }) |length| {
             var short = value;
             short.blob = .{ .bytes = blob[0..length] };
-            try expectWindows(zerde.json, Resumed, short, .{}, .{ .bytes = encoding });
+            try expectWindows(zerde.json, Resumed, short, .{ .bytes = encoding }, .{});
         }
     }
     const cbor_value: ResumedCbor = .{

@@ -11,7 +11,13 @@ const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
+const untagged = @import("untagged.zig");
 const Number = typed.Number;
+
+/// A byte string is a kind of its own, apart from text, and a write puts out every enum as its number (a read takes its name
+/// too).
+const format_form: untagged.Form = .{ .byte_strings = true, .enums_are_numbers = true };
+pub const form = format_form;
 const ObjectFieldLookup = typed.ObjectFieldLookup;
 const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
@@ -91,10 +97,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         const Self = @This();
 
-        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
-        pub const has_byte_strings = true;
-        /// `emitEnum` writes the number (`untagged.formOf`).
-        pub const writes_enums_as_numbers = true;
+        pub const form = format_form;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -280,10 +283,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
 pub fn MsgpackDeserializer(comptime Config: type) type {
     return struct {
-        /// A byte string is a kind of its own, apart from text (`untagged.hasByteStrings`).
-        pub const has_byte_strings = true;
-        /// What the serializer writes; a read takes a name too (`untagged.formOf`).
-        pub const writes_enums_as_numbers = true;
+        pub const form = format_form;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,

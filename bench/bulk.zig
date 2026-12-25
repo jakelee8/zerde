@@ -88,7 +88,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator) !void {
 fn render(bytes: []const u8, sink: *std.Io.Writer, comptime trusted: bool) !usize {
     var pull = try zerde.cbor.pullReader(std.heap.page_allocator, bytes, .{ .mode = .strict, .trusted_text = trusted });
     defer pull.deinit();
-    var json = zerde.json.valueWriter(std.heap.page_allocator, sink, .{ .trusted_text = trusted });
+    var json = zerde.json.valueWriter(std.heap.page_allocator, sink, .{ .trusted_text = trusted, .bytes = .string });
     defer json.deinit();
     while (try pull.next()) |event| try json.writeEvent(event);
     return sink.end;
@@ -124,7 +124,7 @@ fn escapeWindowed(bytes: []const u8, _: *std.Io.Writer) anyerror!usize {
 /// Stored strict CBOR rendered as JSON through a 64 KiB window.
 fn renderWindowed(bytes: []const u8, _: *std.Io.Writer) anyerror!usize {
     var window: [64 * 1024]u8 = undefined;
-    var render_state = zerde.resumable.Render(.{}).init();
+    var render_state = zerde.resumable.Render(.{ .bytes = .string }).init();
     var total: usize = 0;
     while (true) {
         const filled = try render_state.fill(bytes, &window);

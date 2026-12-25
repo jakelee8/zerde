@@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
 const bulk = @import("bulk.zig");
 const document = @import("document.zig");
 const typed = @import("typed.zig");
+const meta = @import("meta.zig");
 const bson_format = @import("bson.zig");
 const cbor_format = @import("cbor.zig");
 const json_format = @import("json.zig");
@@ -183,8 +184,10 @@ fn readWhole(allocator: Allocator, deserializer: anytype) !Value {
     return value;
 }
 
+/// Writes `value` in `Format`, with the format's own defaults. JSON has none for bytes, which a `Value` can hold, so a write to
+/// JSON is `serializeWith`.
 pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: Value) !void {
-    if (Format == json_format) return writeJson(writer, value, 0);
+    if (Format == json_format) @compileError("a Value can hold bytes, and JSON has no byte type: write it with value.serializeWith, with `bytes` in the options (.string, .base64, .base64url or .list)");
     if (Format == toml_format) return writeToml(writer, value);
     if (Format == yaml_format) return writeYaml(writer, value);
     if (Format == cbor_format) return writeCbor(writer, value, 0);
@@ -192,6 +195,36 @@ pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: Value) !v
     if (Format == msgpack_format) return writeMsgpack(writer, value, 0);
     if (Format == zon_format) return writeZon(writer, value);
     @compileError("zerde.Value serialization is only supported for JSON, TOML, YAML, ZON, CBOR, BSON, and MessagePack");
+}
+
+/// The options of a dynamic write to JSON.
+const JsonOptions = struct {
+    /// How byte strings are written (`meta.BytesEncoding`), which a write states.
+    bytes: meta.BytesEncoding,
+    /// Write RFC 8785 (JCS) text through a canonical `json.ValueWriter`: keys in UTF-16 order, numbers as ECMAScript writes
+    /// them and only when that text carries the exact value (`error.InexactNumber`, as `json.serializeCanonical` has it). A
+    /// repeated key is `error.DuplicateField`. It allocates, to sort each object.
+    canonical: bool = false,
+};
+
+/// The options of a dynamic write to a format that takes none.
+const NoOptions = struct {};
+
+/// `serialize` with the options of the format: for JSON `bytes`, which it needs, and `canonical` (`JsonOptions`); no other format
+/// takes one. Only a canonical write allocates.
+pub fn serializeWith(allocator: Allocator, comptime Format: type, writer: *std.Io.Writer, value: Value, comptime format_cfg: anytype) !void {
+    if (Format != json_format) {
+        comptime meta.checkOptions(NoOptions, format_cfg, &.{});
+        return serialize(Format, writer, value);
+    }
+    comptime meta.checkOptions(JsonOptions, format_cfg, &.{});
+    const bytes = comptime meta.callBytes(format_cfg) orelse
+        @compileError("a Value can hold bytes, and JSON has no byte type: set `bytes` (.string, .base64, .base64url or .list) in the options of value.serializeWith");
+    if (comptime !(meta.hasField(@TypeOf(format_cfg), "canonical") and format_cfg.canonical)) return writeJson(writer, value, 0, bytes);
+    var out = json_format.valueWriter(allocator, writer, .{ .canonical = true, .bytes = bytes });
+    defer out.deinit();
+    try writeJsonCanonical(&out, value);
+    try out.finish();
 }
 
 fn parseFromDeserializer(allocator: Allocator, deserializer: anytype) anyerror!Value {
@@ -277,7 +310,7 @@ fn parseObjectValue(allocator: Allocator, deserializer: anytype) anyerror!Value 
 }
 
 /// `depth` containers are open around the value.
-fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
+fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize, comptime encoding: meta.BytesEncoding) anyerror!void {
     switch (value) {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
@@ -290,15 +323,15 @@ fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
         },
         .string => |s| try json_format.writeEscapedString(writer, s.bytes),
         .bytes => |bytes| {
-            _ = try document.deeper(depth, error.JsonNestingTooDeep);
-            try writeByteArray(writer, bytes.bytes, ",");
+            if (encoding == .list) _ = try document.deeper(depth, error.JsonNestingTooDeep);
+            try json_format.writeBytesText(writer, encoding, bytes.bytes);
         },
         .array => |items| {
             const inner = try document.deeper(depth, error.JsonNestingTooDeep);
             try writer.writeByte('[');
             for (items, 0..) |item, index| {
                 if (index != 0) try writer.writeByte(',');
-                try writeJson(writer, item, inner);
+                try writeJson(writer, item, inner, encoding);
             }
             try writer.writeByte(']');
         },
@@ -309,35 +342,21 @@ fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
                 if (index != 0) try writer.writeByte(',');
                 try json_format.writeEscapedString(writer, entry.key.bytes);
                 try writer.writeByte(':');
-                try writeJson(writer, entry.value, inner);
+                try writeJson(writer, entry.value, inner, encoding);
             }
             try writer.writeByte('}');
         },
     }
 }
 
-/// Writes `value` as canonical JSON (RFC 8785) through a canonical `json.ValueWriter`: keys in UTF-16 order, numbers as ECMAScript writes them
-/// and only when that text carries the exact value (`error.InexactNumber`, as `json.serializeCanonical` has it), and a repeated key is
-/// `error.DuplicateField`. A byte string is an array of integers, as `serialize` writes it.
-pub fn serializeJsonCanonical(allocator: Allocator, writer: *std.Io.Writer, value: Value) !void {
-    var out = json_format.valueWriter(allocator, writer, .{ .canonical = true });
-    defer out.deinit();
-    try writeJsonCanonical(&out, value);
-    try out.finish();
-}
-
-fn writeJsonCanonical(out: *json_format.ValueWriter, value: Value) anyerror!void {
+fn writeJsonCanonical(out: anytype, value: Value) anyerror!void {
     switch (value) {
         .null => try out.writeNull(),
         .bool => |b| try out.writeBool(b),
         .integer => |n| try out.writeInt(n),
         .float => |n| try out.writeFloat(n),
         .string => |s| try out.writeText(s.bytes),
-        .bytes => |bytes| {
-            try out.beginArray();
-            for (bytes.bytes) |byte| try out.writeInt(byte);
-            try out.endArray();
-        },
+        .bytes => |bytes| try out.writeBytes(bytes.bytes),
         .array => |items| {
             try out.beginArray();
             for (items) |item| try writeJsonCanonical(out, item);
@@ -368,7 +387,7 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!v
         .string => |s| try yaml_format.writeQuotedString(writer, s.bytes),
         .bytes => |bytes| {
             _ = try document.deeper(depth, error.YamlNestingTooDeep);
-            try writeByteArray(writer, bytes.bytes, ", ");
+            try json_format.writeByteArray(writer, bytes.bytes, ", ");
         },
         .array => |items| {
             const inner = try document.deeper(depth, error.YamlNestingTooDeep);
@@ -496,7 +515,7 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
         .bytes => |bytes| {
             _ = try document.deeper(depth, error.TomlNestingTooDeep);
-            try writeByteArray(writer, bytes.bytes, ", ");
+            try json_format.writeByteArray(writer, bytes.bytes, ", ");
         },
         .array => |items| {
             const inner = try document.deeper(depth, error.TomlNestingTooDeep);
@@ -705,16 +724,6 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
     }
 }
 
-/// Bytes in a text format: an array of integers.
-fn writeByteArray(writer: *std.Io.Writer, bytes: []const u8, comptime separator: []const u8) !void {
-    try writer.writeByte('[');
-    for (bytes, 0..) |byte, index| {
-        if (index != 0) try writer.writeAll(separator);
-        try writer.print("{}", .{byte});
-    }
-    try writer.writeByte(']');
-}
-
 fn isTomlArrayOfTables(value: Value) bool {
     if (value != .array or value.array.len == 0) return false;
     for (value.array) |item| {
@@ -758,7 +767,7 @@ test "Value roundtrips across self-describing formats" {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
 
-        try serialize(Format, &out.writer, source);
+        try serializeWith(allocator, Format, &out.writer, source, if (Format == json_format) .{ .bytes = .list } else .{});
 
         const reparsed = try parseSlice(Format, allocator, out.written());
         defer {

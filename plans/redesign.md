@@ -223,15 +223,16 @@ A string is built once, and its bytes come from the input once, so the bound on 
 
 **Design.** The choice is the serde option `bytes`. `json.ReadConfig.bytes` and `json.WriteConfig.bytes` go. When the type states the choice, its reads and writes cannot differ. When the calls state it, neither can leave it out. `BytesEncoding` gets a fourth value, `list` (an array of integers), moves to `meta.zig` and has no default.
 
-- **Where it is stated, first one first:** for a field by the call, for a field by the type, by the type, by the call. So the choice of the call fills in for the types that state none. It never replaces the choice of a type, because the type's format would then be wrong without an error: a JOSE key states `base64url`, and a message that holds it states `base64`. `rename_all` has the same order today. A field option applies to `[N]u8`, `ByteString` and an optional of one. For the items of a list and the values of a sorted map it goes in `.elem`, as bounds do. It is a compile error on another type.
+- **Where it is stated, first one first:** for a field by the call, for a field by the type, by the type, by the call. So the choice of the call fills in for the types that state none. It never replaces the choice of a type, because the type's format would then be wrong without an error: a JOSE key states `base64url`, and a message that holds it states `base64`. `rename_all` has the same order today. A field option applies to `[N]u8`, `ByteString` and an optional of one. For the items of a list and the values of a sorted map it goes in `.elem`, as bounds do. It is a compile error on another type. A choice also passes a pointer to one value.
+- **A string literal is text** in JSON, as in CBOR, and needs no choice. MessagePack, BSON and the binary format write it as bytes.
 - **No choice is a compile error,** which names the field and the option, when the format needs one. JSON says so by a declaration of its reader and its writer. Other formats have one form for bytes, so they do not look at the option.
 - **The typed layer hands the choice to the format** as a compile-time argument of `readByteItem` and `emitBytes`. The JSON reader and writer keep no encoding in their state, and the run-time switch goes.
 - **A read** with `list` takes only a list. With another choice it takes that encoding, and a list too (item 3).
-- **`list` is an array to every rule.** A variant of bytes in an untagged union has the kind array under `list`, and the kind string under another choice in a format without byte strings. `untagged.plan` sees the choice, because it comes from the union or from the call and never from the struct around the union. `reflect.variantKinds` takes as a new argument whether the format has byte strings. Under another choice a list does not go to the variant of bytes, although a field of that type would read it. The writers count the array for the nesting limit, as the dynamic write does.
+- **`list` is an array to every rule.** In JSON a variant of bytes in an untagged union has the kind array under `list` and the kind string under another choice. TOML, YAML and ZON have no byte strings either and do not look at the choice, so there it is a string. `untagged.plan` sees the choice, because it comes from the union or from the call and never from the struct around the union. `reflect.variantKinds` takes the format as its first argument. Each format states in one `form` of its namespace, which its reader and writer types repeat, what a plan depends on: whether there are byte strings, whether the choice of bytes counts, whether enums are numbers and whether the two empty containers are one text. TOML and YAML state none of these. A format without names declares `has_no_names`, so it states no kinds and has no untagged union. Under another choice a list does not go to the variant of bytes, although a field of that type would read it. The writers count the array for the nesting limit, as the dynamic write does.
 - **A base64 read takes both alphabets, with or without padding.** The texts differ only in `+/` against `-_` and in `=`, so each has one meaning. The decoder is that of `std.base64` without padding, with both alphabets in its tables. The `=` are cut off after a check of their count. The write uses the stated form.
 - **Writers without a schema** have no serde config, so the choice is an option of their own: `json.valueWriter`, `resumable.Render` and `value.serializeWith` (item 14). It is a compile-time parameter of `ValueWriter`. Zig analyses a method only when it is called, so `writeBytes` and `writeEvent` are the compile error, and a writer that has no bytes states nothing. `Render` needs the choice always.
 - **The encoder of a hook** gets the choice from the serde config that reaches the hook's type. It is a compile error only in a hook that writes bytes.
-- **A dynamic `Value`** can hold bytes, so each write of one to JSON needs the choice. `value.serialize(zerde.json, ...)` without options is a compile error that names `serializeWith`. `bin/zerde-transcode.zig` passes `list`, which is what its usage text promises.
+- **A dynamic `Value`** can hold bytes, so each write of one to JSON needs the choice. `value.serialize(zerde.json, ...)` without options is a compile error that names `serializeWith`. `value.serializeWith(allocator, zerde.json, writer, value, .{ .bytes = .list })` states the choice, and with `.canonical = true` it writes canonical JSON, so `value.serializeJsonCanonical` goes. `bin/zerde-transcode.zig` passes `list`, which is what its usage text promises.
 
 ## 12. Order of map keys
 
@@ -262,7 +263,7 @@ ZON has 128 MiB as its default today, for slices too. Its reader gets the common
 
 ## 14. A dynamic write with options
 
-`value.serialize(Format, writer, value)` stays, and `value.serializeWith(allocator, Format, writer, value, format_cfg)` takes the options of the format: deterministic CBOR, canonical JSON, the encoding of bytes, the indentation of YAML. An option that a dynamic write cannot follow is a compile error. `value.serializeJsonCanonical` goes, because `.{ .canonical = true }` says the same.
+`value.serialize(Format, writer, value)` stays, and `value.serializeWith(allocator, Format, writer, value, format_cfg)` takes the options of the format. JSON has its two of item 11, canonical JSON and the encoding of bytes. The others are deterministic CBOR and the indentation of YAML. An option that a dynamic write cannot follow is a compile error.
 
 ## 15. Wire entry points
 
@@ -305,11 +306,11 @@ Each step is a branch with its own review. The list names the main files. A step
 | Step | Items | Main files |
 |---|---|---|
 | A | 1, 2, 3, 9, 10 | `typed.zig`, `untagged.zig`, `document.zig`, and each format's reader and writer |
-| B | 11, and the choice of bytes from 14 | `json.zig`, `typed.zig`, `meta.zig`, `untagged.zig`, `reflect.zig`, `resumable.zig`, `value.zig`, `bin/zerde-transcode.zig` |
+| B | 11, and from 14 `value.serializeWith` with the choice of bytes and canonical JSON | `json.zig`, `typed.zig`, `meta.zig`, `untagged.zig`, `reflect.zig`, `resumable.zig`, `value.zig`, `bin/zerde-transcode.zig` |
 | C | 4, 5, 8 | `timestamp.zig`, `value.zig`, `typed.zig`, `typed_resume.zig`, `untagged.zig`, `reflect.zig`, `document.zig`, `wire.zig`, and the readers and writers of the formats |
 | D | 6 | `yaml_read.zig`, `document.zig` |
 | E | 7 | `typed.zig`, `typed_resume.zig`, `untagged.zig`, `meta.zig`, `reflect.zig` |
-| F | 16 first, then 12, 13, 14, 15, and the option `deny_null_lists` of 2 | the configs, `meta.zig`, `typed.zig`, `reflect.zig`, `sorted.zig`, `value.zig`, `wire.zig`, `resumable.zig`, `chunk.zig`, `cbor.zig`, `json.zig` |
+| F | 16 first, then 12, 13, the rest of 14, 15, and the option `deny_null_lists` of 2 | the configs, `meta.zig`, `typed.zig`, `reflect.zig`, `sorted.zig`, `value.zig`, `wire.zig`, `resumable.zig`, `chunk.zig`, `cbor.zig`, `json.zig` |
 | G | part 3 | `README.md`, `CHANGELOG.md` |
 
 D can run beside B or E once A has merged. C and F change `document.zig` or the config of YAML too. The others follow one another, because they share `typed.zig`.
@@ -329,7 +330,7 @@ For single items:
 
 - **1.** One union type with each kind of payload goes through every format and back. `std.zon` and serde read what zerde writes.
 - **2.** With `deny_null_lists`, stated by the call and by the type, each format refuses null for a list, a map and a `ByteString`, also below a list, and still reads it into an optional.
-- **3.** A wire read of the largest list of bytes fits the unchanged size, with each of `max_len`, `max_string_len` and `max_input_bytes` as the only limit.
+- **3.** A wire read of the largest list of bytes fits the unchanged size, with each of `max_len` and `max_string_len` as the only limit, and with `max_input_bytes` below a `max_string_len` that no input reaches. A size for a byte string needs one of the first two, so it does not compile with `max_input_bytes` alone.
 - **4.** Every form at the edges: year 0000 and 9999, one nanosecond, a negative time, each of the MessagePack forms. The resumable read gives the result of the whole read at every cut.
 - **5.** A document with every BSON element type comes back with the same types and values. The width of an integer and the old binary subtype 2 are not kept, as now. Each check of a native item has a wrong item that a write refuses.
 - **6.** The source is the YAML test suite (`yaml/yaml-test-suite`, release `data-2022-01-17`, MIT). A case counts when its event list holds no anchor, alias, tag but `!!binary`, second document or collection as a key, and its text no directive. Each such valid case with a JSON file gives that JSON, and each invalid one is refused. The cases that count are committed under `tests/corpus/yaml_suite/` with the licence. Those where zerde differs on purpose are listed with the reason.
