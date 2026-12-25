@@ -1438,10 +1438,13 @@ MUTANTS = [
     ("yaml.zig", "try self.writer.writeAll(if (len == 0) \"[\" else \"[ \");", "try self.writer.writeAll(\"[ \");", "\n    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {", "\n    pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {\n        _ = len;"),
     ("yaml.zig", "self.depth = try document.deeper(self.depth, error.YamlNestingTooDeep);\n        try self.writer.writeAll(if", "self.depth += 1;\n        try self.writer.writeAll(if"),
     ("yaml.zig", "if (index != 0) try self.writer.writeAll(\", \");", "if (index != 0) try self.writer.writeAll(\" \");"),
-    ("yaml.zig", "!isYaml11Number(text) and !isYaml11Date(text)", "!isYaml11Date(text)", "fn isYaml11Number(", "pub fn isYaml11Number("),
-    ("yaml.zig", "!isYaml11Number(text) and !isYaml11Date(text)", "!isYaml11Number(text)", "fn isYaml11Date(", "pub fn isYaml11Date("),
-    ("yaml.zig", "if (parts.first().len != 4) return false;", "_ = parts.first();"),
-    ("yaml.zig", "return digits and isDigits(exponent[@intFromBool(signed)..], 10);", "return digits and isDigits(exponent, 10);", "const signed = exponent.len > 0 and (exponent[0] == '+' or exponent[0] == '-');", ""),
+    ("yaml.zig", "return separator or date;", "return date;", "'_' => separator = true,", "'_' => {},", "var separator = false;", ""),
+    ("yaml.zig", "return separator or date;", "return separator;", "+', '.' => date = false,", "+', '.' => {},", "var date = text.len > 4 and text[4] == '-';", ""),
+    ("yaml.zig", "text.len > 4 and text[4] == '-'", "text.len > 4"),
+    ("yaml.zig", "+', '.' => date = false,", "+', '.' => {},", "var date = text.len", "const date = text.len"),
+    ("yaml.zig", "'a'...'f', 'A'...'F', 'x', 'X', 'o', 'O', '+'", "'a'...'f', 'x', 'o', '+'"),
+    ("yaml.zig", "'a'...'f', 'A'...'F', 'x', 'X', 'o', 'O', '+'", "'A'...'F', 'X', 'O', '+'"),
+    ("yaml.zig", "        else => return false,\n    };\n    return separator or date;", "        else => {},\n    };\n    return separator or date;"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the BSON `readBytes` text arm
 # (covered by typed.readByteToken), the `supports_unions` and `supports_integer_keys` compile gates,

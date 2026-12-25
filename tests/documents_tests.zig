@@ -501,7 +501,10 @@ test "a YAML string that reads as something else is written quoted" {
 }
 
 test "a YAML string or key that a YAML 1.1 parser takes for a number or a date is written quoted" {
-    for ([_][]const u8{ "1_", "-1_", "+1_0_", "1_.5", "1._", ".5_", "1__0", "1e1_", "1_e+5", "1_e-5", "0x_", "0x_1f", "-0b1_", "0o7_", "2001-01-01", "2001-1-1" }) |text| {
+    for ([_][]const u8{
+        "1_",  "-1_",   "+1_0_", "1_.5",  "1._",   ".5_",  "1__0", "1e1_", "1_e+5", "1e_+5", "._e1",       "1_E5",
+        "0x_", "0x_1f", "0X1_",  "0_x1F", "-0b1_", "0B1_", "0o7_", "0O7_", "+_0x1", "0xc_",  "2001-01-01", "2001-1-1",
+    }) |text| {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         try zerde.serialize(zerde.yaml, &out.writer, text);
@@ -509,7 +512,7 @@ test "a YAML string or key that a YAML 1.1 parser takes for a number or a date i
         try expectWritesBack(zerde.yaml, []const u8, text, .{});
     }
     // These are strings to every parser.
-    for ([_][]const u8{ "1.2.3", "10.0.0.1", "v1_2", "_1", "1_a", "1e", "0x1g", "0b12_", "0o8_", "1e+5x", "2001-01", "2001-01-011", "2001-01-0x", "2001-01-01-01", "201-01-01", "3f2a", "._" }) |text| {
+    for ([_][]const u8{ "1.2.3", "10.0.0.1", "v1_2", "_1", "1_g", "3f2a", "555-1234", "2001-01-0x", "2001.01-01" }) |text| {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         try zerde.serialize(zerde.yaml, &out.writer, text);

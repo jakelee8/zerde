@@ -482,59 +482,25 @@ fn readsAsString(text: []const u8) bool {
     // word, which a YAML 1.1 parser takes for a bool.
     if (read_impl.classifyScalar(text) != .string) return false;
     return switch (text[0]) {
-        '0'...'9', '+', '-', '.' => !isYaml11Number(text) and !isYaml11Date(text),
+        '0'...'9', '+', '-', '.' => !maybeYaml11(text),
         else => true,
     };
 }
 
-/// Whether a YAML 1.1 parser may take `text`, which starts with a digit, a sign or a point, for a number. Such a parser drops each
-/// `_`, also one that is not between two digits: `1_`, `1_.5`, `0x_`. A number in base 60 holds a `:`, which no plain scalar does.
-fn isYaml11Number(text: []const u8) bool {
-    const number = if (text[0] == '+' or text[0] == '-') text[1..] else text;
-    if (number.len > 2 and number[0] == '0') switch (number[1]) {
-        'x' => return isDigits(number[2..], 16),
-        'o' => return isDigits(number[2..], 8),
-        'b' => return isDigits(number[2..], 2),
-        else => {},
-    };
-    var digits = false;
-    var point = false;
-    for (number, 0..) |char, index| switch (char) {
-        '0'...'9' => digits = true,
-        '_' => {},
-        '.' => if (point) return false else {
-            point = true;
-        },
-        'e', 'E' => {
-            const exponent = number[index + 1 ..];
-            const signed = exponent.len > 0 and (exponent[0] == '+' or exponent[0] == '-');
-            return digits and isDigits(exponent[@intFromBool(signed)..], 10);
-        },
+/// Whether `text`, which starts with a digit, a sign or a point, may be a number or a date to a YAML 1.1 parser. Such parsers drop each
+/// `_` of a number, wherever it stands, and differ in what they take then. So a text with a `_` and no other character than those of
+/// numbers counts as one, and so does a text of digits and `-` whose fifth character is a `-`. A number in base 60 and a time hold a
+/// `:`, which no plain scalar does.
+fn maybeYaml11(text: []const u8) bool {
+    var separator = false;
+    var date = text.len > 4 and text[4] == '-';
+    for (text) |char| switch (char) {
+        '0'...'9', '-' => {},
+        '_' => separator = true,
+        'a'...'f', 'A'...'F', 'x', 'X', 'o', 'O', '+', '.' => date = false,
         else => return false,
     };
-    return digits;
-}
-
-/// Whether `text` holds digits of `base` and `_` only, and at least one of them.
-fn isDigits(text: []const u8, base: u8) bool {
-    if (text.len == 0) return false;
-    for (text) |char| {
-        if (char != '_') _ = std.fmt.charToDigit(char, base) catch return false;
-    }
-    return true;
-}
-
-/// Whether `text` is a date of YAML 1.1: `2001-01-01`, or `2001-1-1`. One with a time holds a `:`, which no plain scalar does.
-fn isYaml11Date(text: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, text, '-');
-    if (parts.first().len != 4) return false;
-    var count: usize = 1;
-    while (parts.next()) |part| : (count += 1) {
-        if (part.len != 1 and part.len != 2) return false;
-    }
-    if (count != 3) return false;
-    for (text) |char| if (char != '-' and !std.ascii.isDigit(char)) return false;
-    return true;
+    return separator or date;
 }
 
 fn isPlainScalarString(value: []const u8) bool {

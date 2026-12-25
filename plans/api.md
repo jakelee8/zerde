@@ -36,7 +36,11 @@ map in its stored order. A caller who reads "sort keys" expects a lexicographic 
 that says its order, for example `cbor_key_order`. `resumable.Render` writes what `valueWriter` writes, byte for byte. That holds
 under the new default, because stored deterministic input is already in length-first order.
 
-**Callers.** `tests/events_tests.zig`, `tests/jcs_tests.zig` and `tests/values_tests.zig` name the option. The RFC 8785 order is not a third choice of this option: a
+**What depends on it.** `tests/events_tests.zig` expects sorted keys from a writer without options. `tests/jcs_tests.zig`,
+`tests/values_tests.zig` and three patterns of `tests/mutants.py` name the option. `docs/streaming.md` states the sorted default and
+names `.sort_keys = false`.
+
+The RFC 8785 order is not a third choice of this option: a
 `valueWriter` with `canonical` sorts by UTF-16 order whatever `sort_keys` says.
 
 **Acceptance.** The render-equivalence tests pass under the new default. The change is a `### Breaking` entry.
@@ -53,7 +57,8 @@ under the new default, because stored deterministic input is already in length-f
   though only the resumable read uses them.
 
 **Proposed design.** One `Sizes` per read mode, with a mode argument and a `total()`. Named types for the two `Reading`
-layouts in place of the flag. One home for the gather reference. `chunk` is not public: no example, benchmark, test or tool uses it.
+layouts in place of the flag. One home for the gather reference. `chunk` is not public: no example, benchmark, test or tool uses it. `docs/streaming.md`
+presents `zerde.chunk.Reader` to users, and that text goes.
 The old names go in the same change, as the project's convention is a clean cutover.
 
 **Open questions.** None.
