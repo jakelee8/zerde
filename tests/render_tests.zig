@@ -135,7 +135,7 @@ fn sampleRenderDoc(blob: []const u8) RenderDoc {
 }
 
 test "stored CBOR is rendered as JSON in windows as it is rendered whole, for every window" {
-    // By default bytes are written as JSON strings, so they must be text; base64 takes any.
+    // `.string` writes bytes as JSON strings, so they must be text; base64 takes any.
     var stored = try writeCbor(sampleRenderDoc(long_key), .{}, .{ .deterministic = true });
     defer stored.deinit();
     try expectRenderWindows(.{ .bytes = .string }, stored.written());

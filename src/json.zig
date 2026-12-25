@@ -1405,7 +1405,7 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
 /// keys are text, and the map is buffered until it closes so its members can be sorted: with
 /// `sort_keys` (the default) shorter keys come first and equal lengths bytewise, which is the order of
 /// deterministic CBOR keys, and a repeated key is `error.DuplicateField`. Arrays are written as they
-/// come. Bytes are written in the config's `bytes` encoding, and a NaN or infinity is refused.
+/// come. A NaN or infinity is refused.
 /// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `sort_keys` says, a
 /// number must be carried exactly by its canonical text (`error.InexactNumber`), and `writeRaw` canonicalizes its text (`canonicalize`).
 /// Bytes are written as `cfg.bytes` says, which a writer that writes none leaves out: `writeBytes`, and `writeEvent` with it, do

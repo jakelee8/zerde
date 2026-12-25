@@ -163,6 +163,22 @@ test "a layout takes a null for a list and for a map as empty" {
     try std.testing.expectEqual(@as(u32, 0), wire_value.map.entries.len);
 }
 
+// ---- base64, both alphabets, with and without padding -----------------------------------------------------------------
+
+test "a base64 text that Go writes is read under either alphabet" {
+    const T = struct { b: zerde.ByteString };
+    const expected: T = .{ .b = .{ .bytes = "\xfb\xff\xbe\x00" } };
+    // Go 1.26.8, the same four bytes: json.Marshal([]byte), and json.Marshal of EncodeToString of base64.RawStdEncoding,
+    // base64.URLEncoding and base64.RawURLEncoding
+    inline for (.{ "\"+/++AA==\"", "\"+/++AA\"", "\"-_--AA==\"", "\"-_--AA\"" }) |text| {
+        inline for (.{ .base64, .base64url }) |choice| {
+            const got = try zerde.parseSliceWith(zerde.json, T, allocator, "{\"b\":" ++ text ++ "}", .{ .bytes = choice }, .{});
+            defer zerde.free(allocator, got);
+            try std.testing.expectEqualDeep(expected, got);
+        }
+    }
+}
+
 // ---- bytes as a list of integers, and CBOR tag 64 ---------------------------------------------------------------------
 
 const Blobs = struct { fixed: [3]u8, blob: zerde.ByteString };

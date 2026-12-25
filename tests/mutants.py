@@ -170,8 +170,8 @@ MUTANTS = [
     ("typed.zig", "if (comptime @hasDecl(T, \"check\")) try result.check();", "_ = result;"),
     ("typed.zig", "        try s.check(T, allocator, dest);\n        return;\n    }\n\n    while (try deserializer.nextObjectField(allocator)) |object_field|", "        return;\n    }\n\n    while (try deserializer.nextObjectField(allocator)) |object_field|"),
     ("typed.zig", "        try s.check(T, allocator, dest);\n        return;\n    }\n\n    assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));", "        _ = 0;\n        return;\n    }\n\n    assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));"),
-    ("meta.zig", "if (fieldOverrideHas(cfg, field_name, option)) break :blk fieldOverride(cfg, field_name, option);", "if (fieldOverrideHas(cfg, field_name, option) and false) break :blk fieldOverride(cfg, field_name, option);"),
-    ("meta.zig", "if (@hasDecl(T, \"serde\") and fieldOverrideHas(T.serde, field_name, option)) break :blk fieldOverride(T.serde, field_name, option);", "if (@hasDecl(T, \"serde\") and fieldOverrideHas(T.serde, field_name, option) and false) break :blk fieldOverride(T.serde, field_name, option);"),
+    ("meta.zig", "            @field(bounds, option) = @field(call, option);\n", ""),
+    ("meta.zig", "            @field(bounds, option) = @field(own, option);\n", ""),
     ("typed.zig", "        if (comptime extras_name != null) try storeExtras(s, T, info, allocator, deserializer, extras_mark, dest, &seen);\n        try fillMissingFields(s, T, info, cfg, allocator, dest, &seen, diagnostics, track_diagnostics);\n        try s.check(T, allocator, dest);\n        return;", "        try fillMissingFields(s, T, info, cfg, allocator, dest, &seen, diagnostics, track_diagnostics);\n        try s.check(T, allocator, dest);\n        return;"),
     ("typed.zig", "        if (comptime meta.isExtrasField(T, field_name)) continue;\n        switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {\n            .text => |expected|", "        switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {\n            .text => |expected|"),
     ("typed.zig", "                            if (comptime meta.isExtrasField(T, field_name)) continue;\n                            if (SerializerType.includeStructField(T, field_type, pass)) {\n                                if (!omitField", "                            if (SerializerType.includeStructField(T, field_type, pass)) {\n                                if (!omitField"),
@@ -236,7 +236,7 @@ MUTANTS = [
     ('json.zig', '        fn push(self: *Self, kind: ContainerKind) !void {\n            if (self.depth >= self.frames.len) return error.JsonNestingTooDeep;', '        fn push(self: *Self, kind: ContainerKind) !void {'),
     ('json.zig', '    writeStringText(out, value, self.trusted_text) catch |err| return self.failed(out, err);\n                    out.writeByte', '    out.writeAll(value) catch |err| return self.failed(out, err);\n                    out.writeByte'),
     ('json.zig', '        pub fn finish(self: *Self) !void {\n            if (self.depth != 0) return error.UnbalancedContainers;', '        pub fn finish(self: *Self) !void {\n            if (self.depth != 0 and false) return error.UnbalancedContainers;'),
-    ('json.zig', '        pub fn writeFloat(self: *Self, value: f64) !void {\n            if (!std.math.isFinite(value)) return error.NonFiniteFloat;', '        pub fn writeFloat(self: *Self, value: f64) !void {'),
+    ('json.zig', 'pub fn writeFloat(self: *Self, value: f64) !void {\n            if (!std.math.isFinite(value)) return error.NonFiniteFloat;\n            try self.beforeValue();\n            var buffer: [float_text_max]u8 = undefined;\n            const text', 'pub fn writeFloat(self: *Self, value: f64) !void {\n            try self.beforeValue();\n            var buffer: [float_text_max]u8 = undefined;\n            const text'),
     ("typed.zig", "            return error.HookIncomplete;", "            dest.* = decoded;\n            return;"),
     ("typed.zig", "        var reader = deserializer.pullView(allocator);\n        defer reader.deinit();", "        var reader = deserializer.pullView(allocator);"),
     ("typed.zig", "        if (!borrowed_strings) value.zerdeFree(allocator);", "        "),
@@ -344,10 +344,10 @@ MUTANTS = [
     ("json.zig", "    result.trusted_text = readLimitFlag(cfg, \"trusted_text\", false);", "    result.trusted_text = false;"),
     ("json.zig", "if (high and !bulk.validUtf8(self.input[start .. self.index - 1])) return error.InvalidUtf8;\n                    return;", "if (false and !bulk.validUtf8(self.input[start .. self.index - 1])) return error.InvalidUtf8;\n                    return;"),
     ("meta.zig", " and self.elem == null and self.validate == null;", " and self.validate == null;"),
-    ('meta.zig', '    if (comptime fieldOverrideHas(cfg, field_name, "elem") and !statesOnlyBytes(@TypeOf(fieldOverride(cfg, field_name, "elem")))) {', '    if (comptime false) {'),
-    ("meta.zig", "    } else if (comptime @hasDecl(T, \"serde\") and fieldOverrideHas(T.serde, field_name, \"elem\")) {", "    } else if (comptime false) {"),
-    ('meta.zig', '    if (comptime hasField(@TypeOf(attrs), "elem")) {\n        if (comptime !statesOnlyBytes(@TypeOf(@field(attrs, "elem")))) {\n            const elem = comptime boundsOf(@field(attrs, "elem"));\n            bounds.elem = &elem;\n        }\n    }\n    return bounds;', '    return bounds;'),
-    ("meta.zig", "        if (comptime hasField(@TypeOf(attrs), option)) @field(bounds, option) = @field(attrs, option);", "        if (comptime hasField(@TypeOf(attrs), option) and !std.mem.eql(u8, option, \"min_len\")) @field(bounds, option) = @field(attrs, option);"),
+    ('meta.zig', 'if (hasField(@TypeOf(call), "elem")) call.elem else .{},', '.{},'),
+    ('meta.zig', 'if (hasField(@TypeOf(own), "elem")) own.elem else .{},', '.{},'),
+    ("meta.zig", "if (comptime !elem.isDefault()) bounds.elem = &elem;", "_ = &elem;"),
+    ("meta.zig", "        if (comptime hasField(@TypeOf(call), option)) {", "        if (comptime hasField(@TypeOf(call), option) and !std.mem.eql(u8, option, \"min_len\")) {"),
     ("typed.zig", "    if (comptime bounds.elem == null) return deserializeIndexedValue(", "    if (comptime true) return deserializeIndexedValue("),
     ('typed.zig', '    deserializeBounded(s, T, elem.*, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {', '    deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {'),
     ('typed.zig', '                        if (!try deserializer.nextArrayItem()) return error.LengthMismatch;\n                        try growList(Out(info.child), allocator, &items, index, len);\n                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, bounds, rc);', '                        if (!try deserializer.nextArrayItem()) return error.LengthMismatch;\n                        try growList(Out(info.child), allocator, &items, index, len);\n                        try deserializeIndexedValue(s, info.child, &items[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);'),
@@ -1223,7 +1223,7 @@ MUTANTS = [
     ("json.zig", "reader.max_depth -= outer;", "reader.max_depth -= outer * 0;"),
     ("json.zig", ".canonical = canonical, .outer = self.stack_len };", ".canonical = canonical };"),
     ("json.zig", "self.values.outer = self.stack_len;", "self.values.outer = 0;"),
-    ("json.zig", "if (self.outer + self.depth >= self.frames.len) return error.JsonNestingTooDeep;", "if (self.depth >= self.frames.len) return error.JsonNestingTooDeep;"),
+    ('json.zig', 'fn push(self: *Self, kind: ContainerKind, len: u64) !void {\n            if (self.outer + self.depth >= self.frames.len)', 'fn push(self: *Self, kind: ContainerKind, len: u64) !void {\n            if (self.depth >= self.frames.len)'),
     ("json.zig", "const depth = self.outer + self.depth;", "const depth = self.depth;"),
     ("json.zig", "try verifyText(text, self.outer + self.depth);", "try verifyText(text, self.outer);"),
     ("json.zig", "canonicalizeItem(self.allocator, text, self.outer + self.depth);", "canonicalizeItem(self.allocator, text, self.outer);"),
@@ -1513,9 +1513,6 @@ MUTANTS = [
     ('meta.zig', 'else if (typed.isSortedMap(T)) T.Value else return null,', 'else return null,'),
     ('meta.zig', 'return if (bytesDepth(Inner, literals_are_text)) |depth| depth + 1 else null;', 'return bytesDepth(Inner, literals_are_text);'),
     ('meta.zig', 'if (hasField(Level, "bytes") and bytesDepth(Member, false) != depth) {', 'if (false and bytesDepth(Member, false) != depth) {'),
-    ('meta.zig', '            if (!statesOnlyBytes(@FieldType(Attrs, "elem"))) return false;\n', '            return false;\n'),
-    ('meta.zig', '        } else if (!std.mem.eql(u8, option, "bytes")) return false;', '        } else if (false) return false;'),
-    ('meta.zig', '        if (comptime !statesOnlyBytes(@TypeOf(fieldOverride(T.serde, field_name, "elem")))) {', '        if (comptime true) {'),
     ('typed.zig', 'return meta.callBytes(cfg) orelse missingBytes("a " ++ @typeName(T));', 'return meta.callBytes(cfg) orelse .string;'),
     ('typed.zig', 'return meta.memberBytes(T, name, Member, cfg) orelse missingBytes("`" ++ name ++ "` of " ++ @typeName(T));', 'return meta.memberBytes(T, name, Member, cfg) orelse .string;'),
     ('typed.zig', 'meta.bytesDepth(T, @hasDecl(F, "writes_literals_as_text")) != null', 'meta.bytesDepth(T, false) != null'),
@@ -1566,6 +1563,10 @@ MUTANTS = [
     ("bin.zig", "@bitCast(typed.comptimeF64(value)))),", "@bitCast(@as(f64, value)))),"),
     ("cbor.zig", ".comptime_float => try writeFloat(writer, typed.comptimeF64(value)),", ".comptime_float => try writeFloat(writer, @as(f64, value)),"),
     ("typed.zig", "if (track_diagnostics) noteFieldFailure(field_type, cfg, null, .{}, deserializer, diagnostics.?, at, err, field_name);", "if (false) noteFieldFailure(field_type, cfg, null, .{}, deserializer, diagnostics.?, at, err, field_name);"),
+    ('json.zig', 'typed.comptimeF64(value) else value;', 'value else value;'),
+    ('toml.zig', 'typed.comptimeF64(value) else value;', 'value else value;'),
+    ('yaml.zig', 'typed.comptimeF64(value) else value;', 'value else value;'),
+    ('bson.zig', '.comptime_float => typed.comptimeF64(value),', '.comptime_float => @as(f64, value),'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name
@@ -1794,6 +1795,8 @@ def check():
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
         faults = [(index, found) for index, found in enumerate(pool.map(fault, MUTANTS)) if found]
+    # A second entry runs nothing that the first did not: it was written for another place.
+    faults += [(index, "A COPY OF AN EARLIER MUTANT") for index, mutant in enumerate(MUTANTS) if MUTANTS.index(mutant) != index]
     for index, found in faults:
         print(f"{index} {MUTANTS[index][0]}: {found} | {MUTANTS[index][1][:60]!r}")
     print(f"{len(MUTANTS)} mutants, {len(faults)} with a fault")

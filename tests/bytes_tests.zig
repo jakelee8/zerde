@@ -129,6 +129,19 @@ test "an elem that states only bytes bounds nothing, and one beside bounds keeps
     try expectRefused(T, error.LengthOutOfBounds, "{\"list\":[\"AAAA\"]}", .{});
 }
 
+test "each option of an elem comes from the call, else from the type" {
+    const T = struct {
+        list: []const zerde.ByteString,
+        pub const serde = .{ .bytes = .base64url, .fields = .{ .list = .{ .elem = .{ .min_len = 2, .max_len = 9 } } } };
+    };
+    const one = "{\"list\":[\"AA\"]}";
+    const three = "{\"list\":[\"AAAA\"]}";
+    try expectRefused(T, error.LengthOutOfBounds, one, .{ .fields = .{ .list = .{ .elem = .{ .max_len = 5 } } } });
+    try expectRefused(T, error.LengthOutOfBounds, one, .{ .fields = .{ .list = .{ .elem = .{ .bytes = .base64, .max_len = 5 } } } });
+    try expectRefused(T, error.LengthOutOfBounds, three, .{ .fields = .{ .list = .{ .elem = .{ .max_len = 2 } } } });
+    try expectBoth(T{ .list = &.{blob(two)} }, "{\"list\":[\"-_8\"]}", .{ .fields = .{ .list = .{ .elem = .{ .max_len = 2 } } } });
+}
+
 test "a choice of a type does not reach into a struct or a union inside it" {
     const Flat = struct { b: zerde.ByteString };
     const Choice = union(enum) { b: zerde.ByteString };

@@ -504,6 +504,15 @@ fn serdeHasField(comptime T: type, comptime name: []const u8) bool {
     return @hasDecl(T, "serde") and hasField(@TypeOf(T.serde), name);
 }
 
+/// The options that `container`'s `fields` states for a field, `.{}` for none.
+fn fieldAttrs(comptime container: anytype, comptime field_name: []const u8) if (hasFieldAttrs(@TypeOf(container), field_name)) @TypeOf(@field(@field(container, "fields"), field_name)) else @TypeOf(.{}) {
+    return if (comptime hasFieldAttrs(@TypeOf(container), field_name)) @field(@field(container, "fields"), field_name) else .{};
+}
+
+fn hasFieldAttrs(comptime Container: type, comptime field_name: []const u8) bool {
+    return hasField(Container, "fields") and hasField(@FieldType(Container, "fields"), field_name);
+}
+
 fn fieldOverrideHas(comptime container: anytype, comptime field_name: []const u8, comptime option: []const u8) bool {
     if (!comptime cfgHasField(container, "fields")) return false;
     const fields = @field(container, "fields");
@@ -603,58 +612,34 @@ pub fn effectiveFieldKey(comptime T: type, comptime field_name: []const u8, comp
     return .{ .text = effectiveFieldName(T, field_name, cfg) };
 }
 
-/// A field's bounds: each of `min_len`, `max_len`, `min` and `max` from the call site's field override,
-/// else the type's.
+/// A field's bounds: each of `min_len`, `max_len`, `min`, `max`, `validate` and `validate_bytes` from the call site's field
+/// override, else the type's. So is each of them in `elem`, and in every `elem` below it.
 pub fn effectiveBounds(comptime T: type, comptime field_name: []const u8, comptime cfg: anytype) Bounds {
     @setEvalBranchQuota(20_000);
-    var bounds: Bounds = .{};
-    inline for (bound_options) |option| {
-        const found: ?@FieldType(Bounds, option) = comptime blk: {
-            if (fieldOverrideHas(cfg, field_name, option)) break :blk fieldOverride(cfg, field_name, option);
-            if (@hasDecl(T, "serde") and fieldOverrideHas(T.serde, field_name, option)) break :blk fieldOverride(T.serde, field_name, option);
-            break :blk null;
-        };
-        if (found) |value| @field(bounds, option) = value;
-    }
-    if (comptime fieldOverrideHas(cfg, field_name, "elem") and !statesOnlyBytes(@TypeOf(fieldOverride(cfg, field_name, "elem")))) {
-        const elem = comptime boundsOf(fieldOverride(cfg, field_name, "elem"));
-        bounds.elem = &elem;
-    } else if (comptime @hasDecl(T, "serde") and fieldOverrideHas(T.serde, field_name, "elem")) {
-        if (comptime !statesOnlyBytes(@TypeOf(fieldOverride(T.serde, field_name, "elem")))) {
-            const elem = comptime boundsOf(fieldOverride(T.serde, field_name, "elem"));
-            bounds.elem = &elem;
-        }
-    }
-    return bounds;
-}
-
-/// Whether `elem` options state `bytes` and nothing that bounds a value.
-fn statesOnlyBytes(comptime Attrs: type) bool {
-    if (Attrs == Bounds) return false;
-    var states = false;
-    for (fieldNames(Attrs)) |option| {
-        if (std.mem.eql(u8, option, "elem")) {
-            if (!statesOnlyBytes(@FieldType(Attrs, "elem"))) return false;
-        } else if (!std.mem.eql(u8, option, "bytes")) return false;
-        states = true;
-    }
-    return states;
+    const own = if (comptime @hasDecl(T, "serde")) fieldAttrs(T.serde, field_name) else .{};
+    return comptime mergedBounds(fieldAttrs(cfg, field_name), own);
 }
 
 /// The options of a field's bounds that are plain values; `elem` holds bounds of its own.
 const bound_options = .{ "min_len", "max_len", "min", "max", "validate", "validate_bytes" };
 
-/// The bounds a struct literal states, as `.{ .max_len = 8, .elem = .{ .min = 0 } }`.
-fn boundsOf(comptime attrs: anytype) Bounds {
+/// The bounds that two struct literals state, as `.{ .max_len = 8, .elem = .{ .min = 0 } }`: each option from `call`, else
+/// from `own`. An `elem` that bounds nothing, such as one that states only `bytes`, is no `elem`.
+fn mergedBounds(comptime call: anytype, comptime own: anytype) Bounds {
     var bounds: Bounds = .{};
     inline for (bound_options) |option| {
-        if (comptime hasField(@TypeOf(attrs), option)) @field(bounds, option) = @field(attrs, option);
-    }
-    if (comptime hasField(@TypeOf(attrs), "elem")) {
-        if (comptime !statesOnlyBytes(@TypeOf(@field(attrs, "elem")))) {
-            const elem = comptime boundsOf(@field(attrs, "elem"));
-            bounds.elem = &elem;
+        if (comptime hasField(@TypeOf(call), option)) {
+            @field(bounds, option) = @field(call, option);
+        } else if (comptime hasField(@TypeOf(own), option)) {
+            @field(bounds, option) = @field(own, option);
         }
+    }
+    if (comptime hasField(@TypeOf(call), "elem") or hasField(@TypeOf(own), "elem")) {
+        const elem = comptime mergedBounds(
+            if (hasField(@TypeOf(call), "elem")) call.elem else .{},
+            if (hasField(@TypeOf(own), "elem")) own.elem else .{},
+        );
+        if (comptime !elem.isDefault()) bounds.elem = &elem;
     }
     return bounds;
 }
