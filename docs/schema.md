@@ -24,7 +24,7 @@ Supported typed-layer options today:
 - `enum_repr` of an enum and `union_repr` of a union; see [Unions](#unions) and [Untagged unions](#untagged-unions)
 - `extras`, of a type only; see [Extras](#extras)
 - per-field `rename`
-- per-field `key`: an integer map key, for formats that allow one (CBOR)
+- per-field `key`: an integer map key, for formats that allow one (CBOR); the binary format writes no keys and ignores it
 - per-field `optional`: `.lenient` (the default), `.nullable` or `.absent`; see [Optional fields](#optional-fields)
 - per-field `min`, `max`, `min_len`, `max_len`, `elem`, `validate` and `validate_bytes`; see [Bounds and `check`](#bounds-and-check)
 
@@ -84,7 +84,7 @@ A union at the root of a TOML or BSON document needs a payload, since the root i
 
 The binary format has no names. A variant goes there by the number of its tag, as an enum does. So a new variant goes at the end of the union or of a tag type with stated numbers.
 
-A variant can have an integer key like a struct field (`.fields = .{ .get = .{ .key = 2 } }`). A variant without a payload is then the bare integer. Any other variant is `{2: payload}`. Integer variant keys need a format with integer keys (CBOR). Text and integer keys can mix in one union.
+A variant can have an integer key like a struct field (`.fields = .{ .get = .{ .key = 2 } }`). A variant without a payload is then the bare integer. Any other variant is `{2: payload}`. Integer variant keys need a format with integer keys (CBOR), or the binary format, which writes no keys. Text and integer keys can mix in one union.
 
 An enum is written as its name by default (MessagePack and the binary format write its number). Set `pub const serde = .{ .enum_repr = .integer }` on the enum, or `.enum_repr = .integer` at the call site, to write its number instead. Such an enum reads only a number. An enum in name form reads a name or a number. A value of a non-exhaustive enum that has no name is written as its number in every format.
 
@@ -162,6 +162,8 @@ A plain `?T` field reads an absent field and `null` alike. It is written as `nul
 - `.fields = .{ .x = .{ .optional = .absent } }`: the field may be absent but not `null`. It is never written as `null`. An explicit `null` is `error.UnexpectedType`.
 - a nested optional, `??T`, as a struct field: absent is the outer `null`, an explicit `null` is `.{ null }`, and the two are written differently (left out, or `null`). Outside a struct field, a nested optional is a compile error.
 
+The binary format has no names, so its bytes are read by position and it writes every field, in declaration order. `omit_null_fields`, `.absent`, `field_order`, `rename_all`, `rename` and `key` do not change its bytes. A plain optional is a presence byte, `00` for `null` or `01` and the value. A `??T` has one for each level: `00` for absent, `01 00` for `null`, `01 01` and the value.
+
 ## Bounds and `check`
 
 A field can carry bounds in `serde.fields` (type or call site). `.min_len` and `.max_len` bound the length of text, a `ByteString`, a `Raw` item or an array slice. `.min` and `.max` bound an integer. Bounds also apply to the value inside an optional. A length is checked before its memory is allocated wherever the format states it first (a CBOR definite array or string). An indefinite CBOR array or a JSON array is counted as it is read and stops at `max_len`. A violation is `error.LengthOutOfBounds` or `error.ValueOutOfRange`.
@@ -213,6 +215,6 @@ A type decides its own wire form with hooks, for a layout the typed walk cannot 
 - `pub fn zerdeEncode(self: T, encoder: anytype) anyerror!void`: writes one item through an `Encoder`: `writeNull`, `writeBool`, `writeInt`, `writeFloat`, `writeText`, `writeBytes`, `writeRaw`, and `beginArray(len)`/`endArray`, `beginMap(len)`/`endMap`. It streams, with no buffering and no allocation. The caller states each length up front and meets it exactly (a map takes twice as many items: key, value, ...). The caller also writes a map's entries in the order the output needs. In a write that is neither deterministic nor canonical a repeated key is written as given, and a read then refuses it. It keeps the guarantees of `cbor.valueWriter` that it can: a wrong count is `error.LengthMismatch`, nesting is at most 128 counted with the containers around the hook's item, text must be UTF-8, `writeRaw` takes one checked item, and the item must be complete when the hook returns. In a deterministic CBOR write, each key must sort after the previous one by its encoded bytes (`error.NonDeterministicEncoding`, `error.DuplicateField`). A key is a scalar or a `writeRaw` item of at most 1024 encoded bytes (`error.KeyTooLong`; `error.UnexpectedType` for an array or map). In a canonical JSON write it also checks numbers and `writeRaw` text, and the keys of a map must rise in UTF-16 order, with the same key bound; `serializeCanonical` gives the hook an encoder that sorts instead (see [Canonical JSON](formats.md#canonical-json-rfc-8785)).
 - `pub fn zerdeFree(self: T, allocator: std.mem.Allocator) void`: what `zerde.free` calls to release what `zerdeDecode` allocated. Without it, the value is left alone.
 
-The hooks work for any struct, union or enum, as a field, an element or an optional, in CBOR and JSON.
+The hooks work for any struct, union or enum, as a field, an element or an optional, in CBOR and JSON. In every other format, a write of a type with `zerdeEncode` and a read of a type with `zerdeDecode` are compile errors.
 
 A hook reads numbers as the pull reader gives them: by token, as an `integer` or a `float` event. A JSON `2.0` is a float event whose text is gone, so a hook cannot apply the integer-field rule (a whole number in any spelling) by itself; `reader.readTyped(T, allocator, serde_cfg)` runs the typed read, which does.

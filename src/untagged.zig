@@ -21,7 +21,7 @@
 //! `empty_list_is_empty_object` of a format that writes the two as one text (ZON), with a deserializer's `peekEmptyContainer`;
 //! and, on both, the `writes_enums_as_numbers` of a format that writes an enum as its number whatever its `enum_repr`
 //! (MessagePack).
-//! A format without names states `unions_by_number` and has no untagged union: its input states no kind.
+//! A format without names states `has_no_names` and has no untagged union: its input states no kind.
 
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
