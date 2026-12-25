@@ -333,7 +333,7 @@ const Parser = struct {
     }
 
     /// The value of the entry of a mapping at `indent`, whose colon is followed by `rest`.
-    fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!Node {
+    inline fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!Node {
         if (rest.len != 0 and rest[0] != '#') {
             const value = try self.parseInlineValue(rest, indent + 1);
             try self.advance();
@@ -384,7 +384,7 @@ const Parser = struct {
     }
 
     /// The key at the start of `content` and what follows its colon, or null when `content` is not the entry of a mapping.
-    fn splitEntry(self: *Parser, content: []const u8) Error!?KeyedRest {
+    inline fn splitEntry(self: *Parser, content: []const u8) Error!?KeyedRest {
         switch (content[0]) {
             '"', '\'' => {
                 const quoted = try self.parseQuoted(content, null);
@@ -404,7 +404,7 @@ const Parser = struct {
     }
 
     /// The value that the rest of a line is, with nothing but a comment after it.
-    fn parseInlineValue(self: *Parser, text: []const u8, min_indent: usize) Error!Node {
+    inline fn parseInlineValue(self: *Parser, text: []const u8, min_indent: usize) Error!Node {
         const scanned = try self.scanValue(text, .block, min_indent);
         try checkTrailing(scanned.rest);
         return scanned.node;
@@ -869,7 +869,7 @@ const Parser = struct {
 
     /// Makes the next line with content the line at hand: blank lines, comment lines and the markers of the one document are
     /// taken on the way.
-    fn advance(self: *Parser) Error!void {
+    inline fn advance(self: *Parser) Error!void {
         while (try self.nextLine()) |raw| {
             const line = std.mem.trimEnd(u8, raw, " \t");
 
@@ -962,7 +962,7 @@ fn findControl(bytes: []const u8, from: usize) usize {
 const Context = enum { block, flow };
 
 /// Where the plain scalar that starts `text` ends on its line: at a comment, at what ends it in a flow collection, or at the end.
-fn plainEnd(text: []const u8, comptime context: Context) error{UnexpectedToken}!usize {
+inline fn plainEnd(text: []const u8, comptime context: Context) error{UnexpectedToken}!usize {
     var end: usize = 0;
     while (end < text.len) : (end += 1) {
         const char = text[end];
@@ -992,7 +992,7 @@ fn checkTrailing(rest: []const u8) error{UnexpectedToken}!void {
 
 /// Refuses a node that starts with an indicator of YAML that this reader does not take. A plain scalar starts with none of
 /// them, apart from a `-`, `?` or `:` for which `endsIndicator` is false.
-fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYamlFeature, UnexpectedToken }!void {
+inline fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYamlFeature, UnexpectedToken }!void {
     switch (text[0]) {
         '&', '*', '!', '|', '>', '%', '@', '`' => return error.UnsupportedYamlFeature,
         '?' => if (endsIndicator(text, 1, context)) return error.UnsupportedYamlFeature,
