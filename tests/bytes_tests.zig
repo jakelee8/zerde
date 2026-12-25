@@ -248,48 +248,6 @@ test "a write in windows puts out a list as the whole write does, and counts it 
     try std.testing.expectEqualStrings(whole.written(), rendered.items);
 }
 
-/// `depth` lists around one byte string.
-fn Nested(comptime depth: usize) type {
-    @setEvalBranchQuota(100_000);
-    var T: type = zerde.ByteString;
-    for (0..depth) |_| T = []const T;
-    return T;
-}
-
-fn nested(comptime depth: usize) Nested(depth) {
-    @setEvalBranchQuota(10_000);
-    if (depth == 0) return blob("a");
-    const inner = comptime nested(depth - 1);
-    return &.{inner};
-}
-
-test "a list of bytes is one container more: at the nesting limit every writer refuses it" {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-    const deepest = comptime nested(128);
-    const fits = comptime nested(127);
-    try zerde.serializeWith(zerde.json, &out.writer, fits, .{ .bytes = .list }, .{});
-    try zerde.serializeWith(zerde.json, &out.writer, deepest, .{ .bytes = .string }, .{});
-    try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, deepest, .{ .bytes = .list }, .{}));
-    var window: [1024]u8 = undefined;
-    var resumed = zerde.resumable.Writer(zerde.json, Nested(128), .{ .bytes = .list }, .{}).init();
-    try std.testing.expectError(error.JsonNestingTooDeep, resumed.fill(deepest, &window));
-
-    // The value writer, and the render of the stored bytes.
-    var writer = zerde.json.valueWriter(allocator, &out.writer, .{ .bytes = .list });
-    defer writer.deinit();
-    for (0..127) |_| try writer.beginArray();
-    try writer.writeBytes("a");
-    try writer.beginArray();
-    try std.testing.expectError(error.JsonNestingTooDeep, writer.writeBytes("a"));
-    var stored = try support.writeCbor(deepest, .{}, .{});
-    defer stored.deinit();
-    var render = zerde.resumable.Render(.{ .bytes = .list }).init();
-    try std.testing.expectError(error.JsonNestingTooDeep, render.fill(stored.written(), &window));
-    var string_render = zerde.resumable.Render(.{ .bytes = .string }).init();
-    _ = try string_render.fill(stored.written(), &window);
-}
-
 // ---- hooks and value writers ------------------------------------------------------------------------------------------
 
 const Hooked = struct {
@@ -329,27 +287,6 @@ test "an encode hook writes bytes as the choice that reaches its type says" {
     out.clearRetainingCapacity();
     try zerde.serialize(zerde.json, &out.writer, Silent{});
     try std.testing.expectEqualStrings("1", out.written());
-}
-
-test "an encoder's list counts for the nesting limit with the containers around its hook" {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-    const In = struct {
-        fn Around(comptime depth: usize) type {
-            @setEvalBranchQuota(100_000);
-            var T: type = Plain;
-            for (0..depth) |_| T = []const T;
-            return T;
-        }
-        fn around(comptime depth: usize) Around(depth) {
-            @setEvalBranchQuota(10_000);
-            if (depth == 0) return .{};
-            const inner = comptime around(depth - 1);
-            return &.{inner};
-        }
-    };
-    try zerde.serializeWith(zerde.json, &out.writer, comptime In.around(127), .{ .bytes = .list }, .{});
-    try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, comptime In.around(128), .{ .bytes = .list }, .{}));
 }
 
 test "a value writer without bytes states no choice" {

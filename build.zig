@@ -254,6 +254,7 @@ pub fn build(b: *std.Build) void {
     inline for (.{
         "binary_tests",
         "bounds_tests",
+        "bytes_limit_tests",
         "bytes_tests",
         "cbor_canonical_tests",
         "cbor_deterministic_tests",
