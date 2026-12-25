@@ -203,6 +203,12 @@ const Parser = struct {
         const line = self.current.?;
         if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
 
+        // A block scalar is no key, and its header is no indicator that `checkStart` refuses.
+        if (isBlockHeader(line.content)) {
+            const block = try self.parseInlineValue(line.content, min_indent);
+            try self.advance();
+            return block;
+        }
         try checkStart(line.content, .block);
         const value = switch (line.content[0]) {
             // A quoted scalar is a key when its colon follows on the line where it starts, and a value otherwise.
@@ -324,6 +330,7 @@ const Parser = struct {
     /// The value at the start of `text`, which is not empty. A scalar may go on over further lines that are indented by at
     /// least `min_indent`, and stays on its line when that is null.
     fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: ?usize) Error!Scanned {
+        if (context == .block and isBlockHeader(text)) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent.?) }, .rest = "" };
         try checkStart(text, context);
         switch (text[0]) {
             '"', '\'' => {
@@ -417,6 +424,85 @@ const Parser = struct {
     fn take(self: *Parser, continuation: Continuation) void {
         self.current = continuation.line;
         self.next = continuation.next;
+    }
+
+    /// The block scalar with the header `header`, in a node whose parent is at the column before `min_indent`. Its content is
+    /// indented as its first line that is not blank is, or by the indicator of the header from the parent's column.
+    fn parseBlockScalar(self: *Parser, header: []const u8, min_indent: usize) Error!StringToken {
+        const folded = header[0] == '>';
+        var chomping: enum { clip, strip, keep } = .clip;
+        var indent: ?usize = null;
+        var rest = header[1..];
+        while (rest.len != 0) : (rest = rest[1..]) {
+            switch (rest[0]) {
+                '-', '+' => |sign| if (chomping == .clip) {
+                    chomping = if (sign == '-') .strip else .keep;
+                    continue;
+                },
+                // The parent is at `min_indent - 1`, which is -1 at the root.
+                '1'...'9' => |digit| if (indent == null) {
+                    indent = min_indent + (digit - '0') - 1;
+                    continue;
+                },
+                else => {},
+            }
+            break;
+        }
+        try checkTrailing(rest);
+
+        const input = self.input;
+        const allocator = self.storage.allocator;
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        // The blank lines that have a break, since the last line with content or since the header.
+        var blank: usize = 0;
+        // The most spaces on a blank line, which no first line may have less than.
+        var widest_blank: usize = 0;
+        var content_seen = false;
+        var more_indented = false;
+        var broken = false;
+        var start = self.next;
+        while (start < input.len) {
+            const end = try self.lineEnd(start);
+            const line = input[start..end];
+            var spaces: usize = 0;
+            while (spaces < line.len and line[spaces] == ' ') : (spaces += 1) {}
+            const is_blank = spaces == line.len and (indent == null or spaces <= indent.?);
+            if (is_blank) {
+                widest_blank = @max(widest_blank, spaces);
+                blank += @intFromBool(end < input.len);
+            } else {
+                if (spaces < indent orelse min_indent) break;
+                if (spaces == 0 and (isMarker(line, "---") or isMarker(line, "..."))) break;
+                if (indent == null) {
+                    if (widest_blank > spaces) return error.InvalidYamlIndentation;
+                    indent = spaces;
+                }
+                const content = line[indent.?..];
+                // A folded scalar keeps the breaks around a line that starts with white space.
+                const more = folded and isSpace(content[0]);
+                if (!content_seen) {
+                    try out.appendNTimes(allocator, '\n', blank);
+                } else if (!folded or more or more_indented) {
+                    try out.appendNTimes(allocator, '\n', blank + 1);
+                } else {
+                    try self.fold(&out, blank);
+                }
+                try out.appendSlice(allocator, content);
+                content_seen = true;
+                more_indented = more;
+                broken = end < input.len;
+                blank = 0;
+            }
+            start = end + 1 + @intFromBool(std.mem.startsWith(u8, input[end..], "\r\n"));
+            self.next = start;
+        }
+
+        // Clip keeps the break of the last line, and keep the blank lines behind it too.
+        if (broken and chomping != .strip) try out.append(allocator, '\n');
+        if (chomping == .keep) try out.appendNTimes(allocator, '\n', blank);
+        if (out.items.len == 0) return .{ .bytes = "", .allocated = false };
+        return .{ .bytes = try self.storage.keep(&out), .allocated = true };
     }
 
     fn parseFlowSequence(self: *Parser, text: []const u8) Error!Scanned {
@@ -678,6 +764,10 @@ fn checkStart(text: []const u8, comptime context: Context) error{ UnsupportedYam
         '-' => if (endsIndicator(text, 1, context)) return error.UnexpectedToken,
         else => {},
     }
+}
+
+fn isBlockHeader(text: []const u8) bool {
+    return text[0] == '|' or text[0] == '>';
 }
 
 fn isSpace(char: u8) bool {

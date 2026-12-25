@@ -192,8 +192,6 @@ test "YAML refuses what its subset does not have" {
         .{ error.UnsupportedYamlFeature, "a: &x 1\n" },
         .{ error.UnsupportedYamlFeature, "b: *x\n" },
         .{ error.UnsupportedYamlFeature, "a: !!str 1\n" },
-        .{ error.UnsupportedYamlFeature, "a: |\n  x\n" },
-        .{ error.UnsupportedYamlFeature, "a: >-\n  x\n" },
         .{ error.UnsupportedYamlFeature, "a: %x\n" },
         .{ error.UnsupportedYamlFeature, "a: @x\n" },
         .{ error.UnsupportedYamlFeature, "a: `x\n" },

@@ -90,3 +90,52 @@ test "a YAML string over more than one line is copied into the caller's memory" 
     try std.testing.expectEqualStrings("one two", doc.a);
     try std.testing.expectEqualStrings("three four", doc.b);
 }
+
+// ---- block scalars ------------------------------------------------------------------------------------------------
+
+test "a YAML literal block scalar keeps its lines" {
+    try expectAll(&.{
+        .{ "a: |\n  one\n   two  \n\n  # three\n\nb: 1\n", "{\"a\":\"one\\n two  \\n\\n# three\\n\",\"b\":1}" },
+        .{ "a: |-\n  one\n  two\n\n", "{\"a\":\"one\\ntwo\"}" },
+        .{ "a: |+\n  one\n\n\nb: 1\n", "{\"a\":\"one\\n\\n\\n\",\"b\":1}" },
+        .{ "a: |\n\n\n  one\n", "{\"a\":\"\\n\\none\\n\"}" },
+        .{ "a: |\n  one", "{\"a\":\"one\"}" },
+        .{ "a: |+\n  one", "{\"a\":\"one\"}" },
+        .{ "a: |+\n  one\n  ", "{\"a\":\"one\\n\"}" },
+        .{ "a: |\r\n  one\r\n  two\r\n", "{\"a\":\"one\\ntwo\\n\"}" },
+        .{ "a: |\n  \tone\n", "{\"a\":\"\\tone\\n\"}" },
+        // Without content.
+        .{ "a: |\nb: |-\nc: |+\n\n\nd: >\n    \n", "{\"a\":\"\",\"b\":\"\",\"c\":\"\\n\\n\",\"d\":\"\"}" },
+        .{ "a: |+ # c\n", "{\"a\":\"\"}" },
+        // The indentation indicator counts from the parent's column, and either indicator may come first.
+        .{ "a: |2\n    one\n  two\n", "{\"a\":\"  one\\ntwo\\n\"}" },
+        .{ "- a: |-1\n    one\n- |1-\n  two\n", "[{\"a\":\" one\"},\" two\"]" },
+        .{ "a:\n- |2\n   one\n", "{\"a\":[\" one\\n\"]}" },
+        .{ "a: |2\n      \n  one\n", "{\"a\":\"    \\none\\n\"}" },
+        // Wherever a value stands.
+        .{ "|\none\ntwo\n", "\"one\\ntwo\\n\"" },
+        .{ "- |-\n  one\n- - >-\n     two\n", "[\"one\",[\"two\"]]" },
+        .{ "a:\n  |-\n  one\n", "{\"a\":\"one\"}" },
+        .{ "a: |-\n  123\n", "{\"a\":\"123\"}" },
+        .{ "|-\n  one\n...\n", "\"one\"" },
+        .{ "|\none\n...\n", "\"one\\n\"" },
+    });
+    try expectRefusedAll(error.InvalidYamlIndentation, &.{
+        "a: |\n     \n  one\n",
+        "a: |\n    one\n  two\n",
+        "a: |\n one\n\t\n two\n",
+    });
+    try expectRefusedAll(error.UnexpectedToken, &.{ "a: |0\n  one\n", "a: |10\n  one\n", "a: |--\n  one\n", "a: |x\n  one\n", "a: |#c\n  one\n", "a: | one\n" });
+    try expectRefusedAll(error.UnsupportedYamlFeature, &.{ "a: [|]\n", "a: [>b]\n", "a: |\n  one\n---\n" });
+    try expectRefusedAll(error.InvalidYamlCharacter, &.{"a: |\n  one\x00\n"});
+}
+
+test "a YAML folded block scalar joins its lines, but those that are indented more" {
+    try expectAll(&.{
+        .{ "a: >\n  one\n  two\n\n  three\n\n\n  four\n", "{\"a\":\"one two\\nthree\\n\\nfour\\n\"}" },
+        .{ "a: >-\n  one\n   two\n   three\n  four\n  five\n", "{\"a\":\"one\\n two\\n three\\nfour five\"}" },
+        .{ "a: >-\n  one\n\n   two\n\n  three\n", "{\"a\":\"one\\n\\n two\\n\\nthree\"}" },
+        .{ "a: >\n\n  one\n  \ttwo\n", "{\"a\":\"\\none\\n\\ttwo\\n\"}" },
+        .{ "a: >+\n  one\n\n", "{\"a\":\"one\\n\\n\"}" },
+    });
+}
