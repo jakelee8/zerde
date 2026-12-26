@@ -434,7 +434,7 @@ test "a decoder that moves in memory between two calls reads what one that stays
         const decoder = try feedMoving(&decoders, .{}, frame, step);
         try std.testing.expectEqualDeep(moved_value, try decoder.finish());
 
-        const Reading = zerde.resumable.Reading(zerde.typed.TypedSink, Moved, .{}, read, false);
+        const Reading = zerde.resumable.Reading(zerde.typed.TypedSink, Moved, .{}, read, .copied);
         var readings: [2]Reading = undefined;
         readings[0] = .init();
         const reading = try feedMoving(&readings, .{ zerde.typed.TypedSink{}, arena.allocator() }, frame, step);

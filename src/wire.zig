@@ -1138,7 +1138,7 @@ pub fn StreamResumable(comptime T: type, comptime serde_cfg: anytype, comptime c
 
 fn ResumableIn(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime in_stream: bool) type {
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limitsOf(cbor, cbor_cfg), 0);
-    const Reading = resumable.Reading(WireSink, T, serde_cfg, cbor_cfg, in_stream);
+    const Reading = resumable.Reading(WireSink, T, serde_cfg, cbor_cfg, if (in_stream) .in_stream else .copied);
 
     return struct {
         output: []u8,

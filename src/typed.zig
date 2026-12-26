@@ -1356,7 +1356,7 @@ pub const ReadLeaf = struct {
     len: usize = 0,
     at: usize = 0,
     buf: []u8 = &.{},
-    /// A string left in the stream (positions mode, `typed_resume.textInto`): where its bytes begin in the stream.
+    /// A string left in the stream (`typed_resume.textInto`): where its bytes begin in the stream.
     start: u64 = 0,
     /// A text that is dropped, not kept (a key longer than every name), is still checked as UTF-8, a piece at a time.
     utf8: bulk.Utf8Stream = .{},

@@ -274,14 +274,10 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
     return CborDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
 
-/// One byte string or `Raw` a gather write left out of its output: the skeleton has the head, and `len` bytes are to be
-/// inserted at `skeleton_offset`, which are at `offset` from the base address the write was given.
-pub const GatherRef = extern struct { skeleton_offset: u32, offset: u32, len: u32 };
-
 /// Where a gather write (see `gather.zig`) records the byte strings it leaves out: `refs` is filled in output order,
 /// for those of at least `min_len` bytes. The writer must be a fixed one, whose `end` is how much is written.
 pub const GatherState = struct {
-    refs: []GatherRef,
+    refs: []@import("gather.zig").Ref,
     count: usize = 0,
     base: usize,
     min_len: usize,

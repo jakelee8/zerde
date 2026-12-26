@@ -656,7 +656,7 @@ MUTANTS = [
     ("typed_resume.zig", "    if (unfinished) return error.InvalidUtf8;\n    try typed.checkLength(bounds, len);\n    dest.* = try s.span", "    _ = unfinished;\n    try typed.checkLength(bounds, len);\n    dest.* = try s.span"),
     ("typed_resume.zig", "    try typed.checkLength(bounds, len);\n    dest.* = try s.span", "    dest.* = try s.span"),
     ("typed_resume.zig", "leaf.start = deserializer.streamPosition();", "leaf.start = 0;"),
-    ("typed_resume.zig", "    if (comptime !@TypeOf(rc.*).positions) {", "    if (comptime true) {"),
+    ("typed_resume.zig", "    if (comptime @TypeOf(rc.*).strings == .copied) {", "    if (comptime true) {"),
     ("wire.zig", "return .{ .value = value, .used = self.used };", "return .{ .value = value, .used = 0 };"),
     ("typed.zig", "    const first = level.phase == 0;\n    if (first) {", "    const first = true;\n    if (first) {"),
     ('typed.zig', '        if (level.phase == 0) {\n            if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, reach.bytes, field_name, deserializer, diagnostics, track_diagnostics);', '        if (true) {\n            if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, reach.bytes, field_name, deserializer, diagnostics, track_diagnostics);'),

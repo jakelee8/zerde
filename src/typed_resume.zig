@@ -30,13 +30,17 @@ const sizing = @import("sizing.zig");
 
 const ReadLevel = typed.ReadLevel;
 
+/// Where a resumable read leaves a text and a byte string: copied into the allocator, or in the stream, where the result says
+/// their position.
+pub const Strings = enum { copied, in_stream };
+
 /// The state of a resumable read, in the size the config asks for: `frames` open containers, optionals and pointers (`resumable.zig`
 /// works out how many a type needs), `key_cap` bytes for the longest name a key or an enum is compared with, and a `Raw` scan of
 /// at most `depth` open containers.
-pub fn State(comptime frames: usize, comptime key_cap: usize, comptime depth: usize, comptime strings_in_stream: bool) type {
+pub fn State(comptime frames: usize, comptime key_cap: usize, comptime depth: usize, comptime strings_mode: Strings) type {
     return struct {
-        /// Whether a string and a byte string are left in the stream (`textInto`) and not copied.
-        pub const positions = strings_in_stream;
+        /// Where a string and a byte string are left (`textInto`).
+        pub const strings = strings_mode;
 
         levels: [frames]ReadLevel = @splat(.{}),
         depth: usize = 0,
@@ -67,8 +71,8 @@ fn fill(deserializer: anytype, leaf: *typed.ReadLeaf, buf: []u8) !void {
     }
 }
 
-/// A text string (`major` 3) or a byte string (2) into `dest`. Copied, as `text` does, it is the sink's text or bytes; in positions mode
-/// (`State.positions`) it is not copied: the bytes are taken from the chunks as they come, checked (text as UTF-8, a piece at a time)
+/// A text string (`major` 3) or a byte string (2) into `dest`. Copied, as `text` does, it is the sink's text or bytes; left
+/// in the stream (`State.strings`) it is not copied: the bytes are taken from the chunks as they come, checked (text as UTF-8, a piece at a time)
 /// and dropped, and `dest` is where they are in the stream (`Sink.span`), which the caller's own buffer of the stream holds.
 pub fn textInto(
     s: anytype,
@@ -80,7 +84,7 @@ pub fn textInto(
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
-    if (comptime !@TypeOf(rc.*).positions) {
+    if (comptime @TypeOf(rc.*).strings == .copied) {
         const bytes = try text(@TypeOf(s), major, allocator, deserializer, bounds, rc);
         dest.* = if (comptime major == 2) try s.bytesOf(T, bytes) else try s.text(T, bytes);
         return;

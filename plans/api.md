@@ -26,23 +26,6 @@ canonical JSON: as a string, as RFC 8785 Appendix D recommends.
 **Acceptance.** Round-trip tests at the edges (`0`, `-1`, `maxInt(u64)`, `minInt(i64)`). A number is read too. Refusals of `"+1"`,
 `"01"`, `"1.0"` and `"1e2"`. A mutant for each refusal.
 
-## (c) Fewer, clearer wire entry points
-
-**Problem.**
-
-- Six size functions in three pairs: `regionSizes` / `maxArenaSize`, `resumableRegionSizes` / `maxResumableArenaSize`,
-  `streamRegionSizes` / `maxStreamArenaSize` (`src/wire.zig`).
-- `resumable.Reading` takes a public `positions: bool` (`src/resumable.zig`).
-- `gather.Ref` is `cbor.GatherRef` under a second name (`src/gather.zig`).
-- `chunk.Reader` and `chunk.RawScan` (`src/chunk.zig`) are public through `zerde.chunk` (`src/root.zig`),
-  though only the resumable read uses them.
-
-**Design.** Item 15 of `plans/redesign.md`. No example, benchmark, test or tool uses `chunk`. `docs/streaming.md` presents
-`zerde.chunk.Reader` to users, and that text goes.
-
-**Acceptance.** Every caller in `src/`, `tests/`, `bench/`, `examples/` and `bin/` uses the new names. The wire
-section names only the new entry points.
-
 ## (d) `typed_resume.zig` and CBOR
 
 **Problem.** The resumable typed walk imports `cbor` directly (`src/typed_resume.zig`). Its module doc says the reader

@@ -31,6 +31,8 @@ const json = @import("json.zig");
 const bulk = @import("bulk.zig");
 const reflect = @import("reflect.zig");
 
+pub const Strings = typed_resume.Strings;
+
 pub const Error = error{
     /// The window is smaller than one token: no step could be taken in it.
     WindowTooSmall,
@@ -202,14 +204,16 @@ fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) us
 /// `max_items`, `max_string_len`, `max_input_bytes`, `trusted_text`, `refuse_non_finite`) apply to the whole stream
 /// as they do to a whole input. A struct it reaches must `deny_unknown_fields` and have no extras (`typed_resume.zig`),
 /// unless it is a struct by position, which is read as its array only; a type with a decode hook is a compile error.
+/// `strings` says where a text and a byte string are left: with `.in_stream` only a layout of offsets (`wire.WireSink`) can
+/// take them.
 ///
 /// It holds where it is in the read and nothing else: the sink and the allocator are arguments of `feed`, and no part of it
 /// points at another, so it can move between two calls. The allocator of every call must be the same arena or fixed buffer:
 /// nothing a read allocated is freed on an error, and the value points into it.
-pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime positions: bool) type {
+pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime strings: Strings) type {
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));
     const depth = depthOf(cbor_cfg);
-    const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, .read, &.{}), depth, positions);
+    const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, .read, &.{}), depth, strings);
     return struct {
         reader: ReaderType,
         state: StateType = .{},
@@ -265,7 +269,7 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
 /// `Reading` into the Zig value of `T`, with the allocator that the value is built in, which must be an arena or a fixed
 /// buffer.
 pub fn Decoder(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) type {
-    const Read = Reading(typed.TypedSink, T, serde_cfg, cbor_cfg, false);
+    const Read = Reading(typed.TypedSink, T, serde_cfg, cbor_cfg, .copied);
     return struct {
         reading: Read,
         allocator: Allocator,

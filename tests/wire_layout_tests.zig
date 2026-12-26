@@ -202,7 +202,7 @@ test "the root of a wire read keeps no padding" {
     _ = try decoder.feed("\xa2\x61a\x01\x61b\x02");
     _ = try decoder.finish();
     // Where the value is read, before it is returned by value: all of it, before the first chunk.
-    const Reading = zerde.resumable.Reading(zerde.wire.WireSink, WdPad, serde, wd_strict, false);
+    const Reading = zerde.resumable.Reading(zerde.wire.WireSink, WdPad, serde, wd_strict, .copied);
     var reading: Reading = undefined;
     @memset(std.mem.asBytes(&reading), 0x53);
     reading = Reading.init();
