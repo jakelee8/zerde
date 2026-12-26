@@ -9,6 +9,7 @@ exec 9>>"$(git rev-parse --path-format=absolute --git-common-dir)/alone.lock"
 flock 9
 if [ "$1 $2" = "zig build" ]; then
     rss=$(awk '/^MemAvailable:/ { half = $2 * 512; printf "%.0f", (half > 1600000000) ? half : 1600000000 }' /proc/meminfo)
-    set -- "$@" --maxrss "$rss"
+    shift 2
+    set -- zig build --maxrss "$rss" "$@"
 fi
 exec nice "$@"

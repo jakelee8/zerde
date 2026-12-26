@@ -2,12 +2,13 @@
 
 ## Checks for a change
 
-- The host is shared and short of memory: run each `zig build` and each mutant run as `tests/alone.sh COMMAND`. It waits for the command of any other checkout, and gives `zig build` half of the free memory.
-- While you work: the part of your change, `tests/alone.sh zig build test-NAME`. Put a test in the file of its feature, and split a file that the build refuses as too large.
-- Each finished commit: `signoff verify C --base BASE`. It runs the `commit` checks of `.omp/signoff.json`: the format, `python3 tests/mutants.py --check` and the tests in Debug.
-- One time, on the reviewed tip that you merge: `signoff verify --integration T BASE`. It runs the tests in ReleaseSafe, in ReleaseFast and for x86-linux-musl, the examples, the transcoder and the benchmark build. An undefined value or a 32-bit length fails only there, so when your change can cause one, run the part of your change in that mode before the review.
+- The host is shared and short of memory: run each `zig build`, a benchmark too, and each mutant run as `tests/alone.sh COMMAND`. It waits for the command of any other checkout, and gives `zig build` half of the free memory.
+- While you work, run the part of your change: `tests/alone.sh zig build test-NAME`. `zig build -l` lists the parts, and `test-root` holds the tests in `src/`. Put a test in the file of its feature, and split a file that the build refuses as too large.
+- `.omp/signoff.json` lists the checks. The `commit` ones are for the last commit of a branch: the format, `python3 tests/mutants.py --check`, the tests in Debug with their fuzzing and leak tests, and the examples or the benchmark build when their files change.
+- The `integration` ones take longer, and run one time, on the reviewed tip before you merge it: the tests in ReleaseSafe, in ReleaseFast and for x86-linux-musl, the native and wasm libraries, the examples, the transcoder and the benchmark build.
+- An undefined value or a 32-bit length fails only in the `integration` checks. When your change can cause one, run the part of your change in that mode before the review.
 - A new guard: add its mutant (the guard removed or weakened) to `tests/mutants.py`, and run `tests/alone.sh python3 tests/mutants.py INDEX` before you commit. It works on a copy. Commit the hints that it writes to `tests/mutant_kills.json`.
-- Benchmarked code: the matching `zig build bench-<format> -Doptimize=ReleaseFast`. `bench/README.md` describes the benchmark workflow.
+- Benchmarked code: the matching `zig build bench-<format> -Doptimize=ReleaseFast`, on a quiet host. `bench/README.md` describes the benchmark workflow.
 
 ## The package
 

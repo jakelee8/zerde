@@ -3,55 +3,79 @@
     {
       "command": ["sh", "-c", "zig fmt --check build.zig src bin examples bench/*.zig tests/*.zig tests/compile_fail tests/jcs"],
       "scope": "commit",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "tests/**", "bin/**", "examples/**", "bench/**/*.zig"],
       "timeoutMs": 10800000
     },
     {
       "command": ["python3", "tests/mutants.py", "--check"],
       "scope": "commit",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "tests/mutants.py", ".omp/signoff.json"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "test"],
       "scope": "commit",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "tests/**", "bin/**"],
+      "timeoutMs": 10800000
+    },
+    {
+      "command": ["tests/alone.sh", "zig", "build", "examples"],
+      "scope": "commit",
+      "paths": ["examples/**"],
+      "timeoutMs": 10800000
+    },
+    {
+      "command": ["tests/alone.sh", "zig", "build", "bench-build", "-Doptimize=ReleaseFast"],
+      "scope": "commit",
+      "paths": ["bench/**/*.zig", "bench/corpus/**", "bench/BIN.md", "vendor/**"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "test", "-Doptimize=ReleaseSafe"],
       "scope": "integration",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "tests/**", "bin/**"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "test", "-Doptimize=ReleaseFast"],
       "scope": "integration",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "tests/**", "bin/**"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "test", "-Dtarget=x86-linux-musl"],
       "scope": "integration",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "tests/**", "bin/**"],
+      "timeoutMs": 10800000
+    },
+    {
+      "command": ["sh", "-c", "mkdir -p zig-out && tests/alone.sh zig build-lib src/root.zig -OReleaseFast -femit-bin=zig-out/libzerde.a"],
+      "scope": "integration",
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "timeoutMs": 10800000
+    },
+    {
+      "command": ["sh", "-c", "mkdir -p zig-out && tests/alone.sh zig build-lib src/root.zig -target wasm32-wasi -OReleaseFast -femit-bin=zig-out/libzerde-wasm.a"],
+      "scope": "integration",
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "examples"],
       "scope": "integration",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "examples/**"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "transcode"],
       "scope": "integration",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "bin/**"],
       "timeoutMs": 10800000
     },
     {
       "command": ["tests/alone.sh", "zig", "build", "bench-build", "-Doptimize=ReleaseFast"],
       "scope": "integration",
-      "paths": ["src/**", "tests/**", "bin/**", "examples/**", "bench/**/*.zig", "vendor/**", "build.zig", "build.zig.zon", ".omp/signoff.json"],
+      "paths": ["src/**", "build.zig", "build.zig.zon", ".omp/signoff.json", "bench/**/*.zig", "bench/corpus/**", "bench/BIN.md", "vendor/**"],
       "timeoutMs": 10800000
     }
   ]

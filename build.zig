@@ -304,7 +304,7 @@ pub fn build(b: *std.Build) void {
     const debug_host = optimize == .debug and target.query.isNative();
     const strip = b.option(bool, "strip", "Build the tests without debug info (default: unless the build is Debug for this host)") orelse !debug_host;
     // Of a part, and of a large one.
-    const compile_mib: [2]usize = if (optimize == .debug) .{ 352, 352 } else if (strip) .{ 536, 832 } else .{ 1000, 1500 };
+    const compile_mib: [2]usize = if (debug_host) .{ 352, 352 } else if (optimize == .debug) .{ 384, 560 } else if (strip) .{ 536, 832 } else .{ 1000, 1500 };
     const suite: Suite = .{
         .b = b,
         .step = b.step("test", "Run zerde tests"),
