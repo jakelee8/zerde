@@ -154,7 +154,8 @@ pub fn raw(comptime Sink: type, comptime T: type, allocator: Allocator, deserial
     const leaf = &rc.leaf;
     if (!leaf.started) {
         // No item is longer than what the stream may still hold, so neither is its buffer, whatever it grows through.
-        rc.scan = .{ .allocator = allocator, .cap = @min(bounds.max_len, deserializer.maxStringLen(), deserializer.inputLeft()) };
+        const limit = meta.rawLimit(true, bounds.max_len, deserializer.maxStringLen(), null).?;
+        rc.scan = .{ .allocator = allocator, .cap = @intCast(@min(limit, deserializer.inputLeft())) };
         leaf.started = true;
     }
     try deserializer.scanItem(&rc.scan);

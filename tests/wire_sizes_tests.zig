@@ -413,6 +413,53 @@ test "arena bound figures, from small schemas, for the parts of the model" {
     try std.testing.expectEqual(@as(usize, 182 + 100 + 256), wire.maxArenaSize(zerde.json, Times, .{}, .{}));
 }
 
+test "a sorted map is a list of its pairs one level below it: its figure, at the last level of max_depth" {
+    if (@sizeOf(usize) <= 4) return error.SkipZigTest;
+    const Held = struct {
+        m: zerde.SortedMap([]const u8),
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .m = .{ .max_len = 64 } } };
+    };
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_depth = 2 };
+    // By hand: 64 pairs of two 8-byte spans, allocated once (64 * 16 + 3), and 64 keys and 64 values of 64 bytes each.
+    try std.testing.expectEqual(@as(usize, 1027 + 8192 + 256), (comptime wire.resumableRegionSizes(Held, .{}, cfg)).output);
+    // The keys are copied into the output of a stream decode, the values are left in the stream.
+    try std.testing.expectEqual(@as(usize, 1027 + 4096 + 256), (comptime wire.streamRegionSizes(Held, .{}, cfg)).output);
+}
+
+test "a Raw item is as long as its read allows: max_string_len bounds it as it arrives in pieces, max_input_bytes whole" {
+    if (@sizeOf(usize) <= 4) return error.SkipZigTest;
+    const Bounded = struct {
+        r: zerde.cbor.Raw,
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .r = .{ .max_len = 400 } } };
+    };
+    const Free = struct {
+        r: zerde.cbor.Raw,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    // A whole read applies `max_string_len` to each string inside the item, so it does not shorten the item: the figures
+    // are those of 400 bytes, as for `max_len` = 400 alone.
+    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Bounded, .{}, .{ .max_string_len = 64 }));
+    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Bounded, .{}, .{ .max_input_bytes = 1000 }));
+    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Free, .{}, .{ .max_input_bytes = 400 }));
+    // A resumable read copies the item into the output, and holds it to `max_string_len` as it does a string.
+    const resumed = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64 };
+    try std.testing.expectEqual(@as(usize, 64 + 256), (comptime wire.resumableRegionSizes(Bounded, .{}, resumed)).output);
+
+    // 2,000 short keys in an item of 12,004 bytes, above `max_string_len`, which both reads whole take.
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(allocator);
+    try input.appendSlice(allocator, "\xa1\x61r\xb9\x07\xd0");
+    for (0..2000) |i| {
+        var key: [6]u8 = undefined;
+        _ = std.fmt.bufPrint(&key, "\x64{d:0>4}\x01", .{i}) catch unreachable;
+        try input.appendSlice(allocator, &key);
+    }
+    const cfg = .{ .max_string_len = 64, .max_input_bytes = 16384 };
+    const typed = try zerde.parseSliceWith(zerde.cbor, Free, allocator, input.items, .{}, cfg);
+    zerde.free(allocator, typed);
+    _ = try decodeWithin(zerde.cbor, Free, comptime wire.maxArenaSize(zerde.cbor, Free, .{}, cfg), input.items, cfg);
+}
+
 // ---- pooled transient, union variant bounds, strict mode, large limits -----------------------------
 
 test "a pooled list of long escaped strings fits an arena of exactly the bound" {

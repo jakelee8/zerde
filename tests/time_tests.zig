@@ -335,8 +335,7 @@ test "a resumable write puts a time out whole, and the wire layout holds it" {
 
     try std.testing.expectEqual(zerde.reflect.Kind.timestamp, zerde.reflect.kindOf(Timestamp));
     const W = zerde.wire.Wire(Timestamp);
-    // A 64-bit integer is aligned to 4 bytes on 32-bit x86 and to 8 elsewhere.
-    try std.testing.expectEqual(@sizeOf(extern struct { seconds: i64, nanoseconds: u32 }), @sizeOf(W));
+    try std.testing.expectEqual(16, @sizeOf(W));
     _ = try support.expectWireChunks(T, .{}, support.chunk_read, value);
 
     var region: support.Region = .{};

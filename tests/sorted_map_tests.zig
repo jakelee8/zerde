@@ -554,3 +554,17 @@ test "a resumable write of a sorted map refuses entries that are not in order, a
         }
     }
 }
+
+test "a sorted map is a kind of its own, described as a span of its pairs" {
+    const Held = struct { m: zerde.SortedMap(u32) };
+    try std.testing.expectEqual(zerde.reflect.Kind.sorted_map, zerde.reflect.kindOf(zerde.SortedMap(u32)));
+    const node = comptime wire.describe(Held, .{});
+    const map = node.members[0].node;
+    try std.testing.expectEqual(zerde.reflect.Kind.sorted_map, map.kind);
+    try std.testing.expectEqual(@sizeOf(wire.Span), map.size);
+    const pair = map.element.?;
+    try std.testing.expectEqual(zerde.reflect.Kind.@"struct", pair.kind);
+    try std.testing.expectEqualStrings("key", pair.members[0].name);
+    try std.testing.expectEqualStrings("value", pair.members[1].name);
+    try std.testing.expectEqual(zerde.reflect.Kind.int, pair.members[1].node.kind);
+}

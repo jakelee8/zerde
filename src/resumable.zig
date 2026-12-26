@@ -29,6 +29,7 @@ const chunk = @import("chunk.zig");
 const typed_resume = @import("typed_resume.zig");
 const json = @import("json.zig");
 const bulk = @import("bulk.zig");
+const reflect = @import("reflect.zig");
 
 pub const Error = error{
     /// The window is smaller than one token: no step could be taken in it.
@@ -59,7 +60,7 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
 
         /// The smallest window `fill` can make progress in: the largest token the schema writes, which is a
         /// number or a head and the longest field name, escaped.
-        pub const min_window: usize = typed.atomic_room + 6 * longestKey(T, serde_cfg, &.{}) + 7;
+        pub const min_window: usize = typed.atomic_room + 6 * longestKey(T, serde_cfg, .write, &.{}) + 7;
 
         pub fn init() Self {
             return .{ .serializer = Format.serializer(@as(*std.Io.Writer, undefined), format_cfg) };
@@ -84,38 +85,32 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
     };
 }
 
-/// The length of the longest field name or variant name that writing a `T` can put out, looking through every type it
-/// reaches. `path` holds the types around this one: a type that recurses adds no name on its second visit.
-fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const type) usize {
+/// The length of the longest field name or variant name that writing (`hooks` is `.write`) or reading (`.read`) a `T` can
+/// meet, looking through every type it reaches. `path` holds the types around this one: a type that recurses adds no name on
+/// its second visit.
+fn longestKey(comptime T: type, comptime cfg: anytype, comptime hooks: reflect.Hooks, comptime path: []const type) usize {
     @setEvalBranchQuota(1_000_000);
     inline for (path) |Seen| if (Seen == T) return 0;
     const inner = path ++ &[_]type{T};
     return comptime blk: {
+        // A time's text is collected where a name is.
+        if (T == Timestamp) break :blk Timestamp.max_text;
         var longest: usize = 0;
         switch (@typeInfo(T)) {
-            .@"struct" => |info| {
-                // A time's text is collected where a name is.
-                if (T == Timestamp) break :blk Timestamp.max_text;
-                if (meta.isOneValue(T)) break :blk 0;
-                for (info.field_types) |FieldType| longest = @max(longest, longestKey(FieldType, cfg, inner));
-                // A struct by position puts out no name, and a resumable read takes none.
-                if (meta.structRepr(T) != .array) longest = @max(longest, typed.longestFieldName(T, cfg));
+            // A struct by position puts out no name, and a resumable read takes none. The keys of a sorted map are data.
+            .@"struct" => if (!meta.isOneValue(T) and !typed.isSortedMap(T) and meta.structRepr(T) != .array) {
+                longest = typed.longestFieldName(T, cfg);
             },
-            .@"union" => |info| {
-                for (info.field_types) |PayloadType| {
-                    if (PayloadType != void) longest = @max(longest, longestKey(PayloadType, cfg, inner));
-                }
-                // An untagged union has no names on the wire.
-                if (meta.unionRepr(T) != .untagged) longest = @max(longest, typed.longestVariantName(T, info, cfg));
+            // An untagged union has no names on the wire.
+            .@"union" => |info| if (meta.unionRepr(T) != .untagged) {
+                longest = typed.longestVariantName(T, info, cfg);
             },
             .@"enum" => |info| for (info.field_names) |name| {
                 longest = @max(longest, name.len);
             },
-            .optional => |info| longest = longestKey(info.child, cfg, inner),
-            .array => |info| longest = longestKey(info.child, cfg, inner),
-            .pointer => |info| longest = longestKey(info.child, cfg, inner),
             else => {},
         }
+        for (reflect.inside(T, hooks)) |value| longest = @max(longest, longestKey(value.type, cfg, hooks, inner));
         break :blk longest;
     };
 }
@@ -214,7 +209,7 @@ fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) us
 pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime positions: bool) type {
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));
     const depth = depthOf(cbor_cfg);
-    const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, &.{}), depth, positions);
+    const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, .read, &.{}), depth, positions);
     return struct {
         reader: ReaderType,
         state: StateType = .{},

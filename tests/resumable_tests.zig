@@ -317,3 +317,61 @@ test "a resumable read takes a config of the named type" {
     _ = try decoder.feed("\x81\x62ab");
     try std.testing.expectEqualStrings("ab", (try decoder.finish())[0]);
 }
+
+// A type may declare one hook alone, and is walked as usual in the other direction: by the check of the options, and by
+// what sizes the windows and the reader's state.
+
+const LongNames = struct {
+    an_inner_field_with_a_much_longer_name_than_any_other: u8,
+    pub const serde = .{ .deny_unknown_fields = true };
+};
+
+const DecodeHooked = struct {
+    inner: LongNames,
+    pub const serde = .{ .deny_unknown_fields = true };
+    pub fn zerdeDecode(_: std.mem.Allocator, _: anytype) !DecodeHooked {
+        return error.UnexpectedType;
+    }
+};
+
+const EncodeHooked = struct {
+    inner: LongNames,
+    pub const serde = .{ .deny_unknown_fields = true };
+    pub fn zerdeEncode(_: EncodeHooked, encoder: anytype) !void {
+        try encoder.writeNull();
+    }
+};
+
+test "a type with a decode hook alone is written in windows as usual, and takes an option of a field inside it" {
+    const value: DecodeHooked = .{ .inner = .{ .an_inner_field_with_a_much_longer_name_than_any_other = 7 } };
+    try expectWindows(zerde.json, DecodeHooked, value, .{}, .{});
+    var buffer: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try zerde.serializeWith(zerde.json, &writer, value, .{ .fields = .{ .an_inner_field_with_a_much_longer_name_than_any_other = .{ .rename = "n" } } }, .{});
+    try std.testing.expectEqualStrings("{\"inner\":{\"n\":7}}", writer.buffered());
+}
+
+test "a type with an encode hook alone is read in pieces as usual" {
+    const input = "\xa1\x65inner\xa1\x78\x35an_inner_field_with_a_much_longer_name_than_any_other\x07";
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const read = try support.readInChunks(EncodeHooked, .{}, strict, arena.allocator(), input, &.{9});
+    try std.testing.expectEqual(@as(u8, 7), read.inner.an_inner_field_with_a_much_longer_name_than_any_other);
+}
+
+test "a resumable read holds a Raw item to max_string_len, as it holds a string, and a whole read does not" {
+    const Held = struct {
+        r: zerde.cbor.Raw,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    // An item of 83 bytes whose strings are each one byte long.
+    var input: [86]u8 = undefined;
+    input[0..5].* = "\xa1\x61r\x98\x51".*;
+    @memset(input[5..], 0x01);
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64 };
+    const whole = try zerde.parseSliceWith(zerde.cbor, Held, allocator, &input, .{}, cfg);
+    defer zerde.free(allocator, whole);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.LengthOutOfBounds, support.readInChunks(Held, .{}, cfg, arena.allocator(), &input, &.{9}));
+}
