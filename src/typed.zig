@@ -569,7 +569,7 @@ fn serializeValue(
         },
         .@"union" => |info| {
             if (info.tag_type == null) @compileError("a union without a tag type cannot be serialized: " ++ @typeName(T));
-            comptime meta.checkUnionRepr(T, cfg);
+            comptime meta.checkUnionRepr(T);
             if (try writeWhole(serializer, T, value, cfg)) return;
             if (comptime meta.unionRepr(T) == .untagged) return serializeUntagged(serializer, value, cfg, Format, order_policy, rc);
             // Externally tagged: a variant without a payload is its key; any other is a map of one
@@ -1469,7 +1469,7 @@ fn deserializeUnion(
 ) anyerror!void {
     const DeserializerType = @TypeOf(deserializer.*);
     if (info.tag_type == null) @compileError("a union without a tag type cannot be deserialized: " ++ @typeName(T));
-    comptime meta.checkUnionRepr(T, cfg);
+    comptime meta.checkUnionRepr(T);
     if (comptime meta.unionRepr(T) == .untagged) return deserializeUntagged(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
     const borrowed_strings = borrowsStrings(deserializer);
     const integer_keys = comptime unionHasIntegerKeys(T, info, cfg);

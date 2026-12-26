@@ -26,7 +26,6 @@ pub const WireRecord = struct {
     flag: bool,
     pub const serde = .{
         .deny_unknown_fields = true,
-        .enum_repr = .integer,
         .bytes = .string,
         .fields = .{
             .key = .{ .max_len = 8 },
@@ -151,7 +150,6 @@ pub const ChunkChoice = union(enum) {
     text: []const u8,
     inner: ChunkInner,
     list: []const u16,
-    pub const serde = .{ .deny_unknown_fields = true };
 };
 
 pub const ChunkInts = union(enum) {
@@ -181,7 +179,7 @@ pub const ChunkMeta = struct {
     nested: []const []const ChunkInner,
     fixed: [3]ChunkInner,
     boxed: *const ChunkInner,
-    pub const serde = .{ .deny_unknown_fields = true, .enum_repr = .name, .fields = .{
+    pub const serde = .{ .deny_unknown_fields = true, .fields = .{
         .name = .{ .min_len = 1, .max_len = 40 },
         .level = .{},
         .raw = .{ .max_len = 60 },

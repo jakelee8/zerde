@@ -94,11 +94,9 @@ pub fn unionRepr(comptime T: type) UnionRepr {
     return .external;
 }
 
-/// The compile errors of a union's representation: a call-site `union_repr`, and for an untagged union the options that name
-/// variants (its variants have no names on the wire).
-pub fn checkUnionRepr(comptime T: type, comptime cfg: anytype) void {
+/// The compile errors of an untagged union: the options that name variants (its variants have no names on the wire).
+pub fn checkUnionRepr(comptime T: type) void {
     comptime {
-        if (cfgHasField(cfg, "union_repr")) @compileError("union_repr is a property of the union type (`pub const serde = .{ .union_repr = .untagged }`), not of a call: " ++ @typeName(T));
         if (unionRepr(T) != .untagged) return;
         if (serdeHasField(T, "rename_all")) @compileError("an untagged union has no variant names, so rename_all has no meaning: " ++ @typeName(T));
         for (@typeInfo(T).@"union".field_names) |name| {
@@ -401,9 +399,40 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 
 // ---- options that do nothing ----------------------------------------------------------------------------------------
 
-/// The options of a type's `serde`. A call takes them too, except `extras`.
+/// The options of a type's `serde`. A call takes them too, except those of a type only (`type_only`), as a policy for whatever
+/// it reaches, used or not; what its `fields` names, it has to find.
 const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
-const call_options = serde_options[0 .. serde_options.len - 1];
+
+/// The options that say what one type is, which no call states.
+const type_only = [_][]const u8{ "union_repr", "struct_repr", "extras" };
+
+/// Which options each kind of type has. A type states no other, and a packed struct, which is one integer, states none.
+const kind_options = .{
+    .@"struct" = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "struct_repr", "bytes", "fields", "extras" },
+    .@"union" = [_][]const u8{ "rename_all", "union_repr", "bytes", "fields" },
+    .@"enum" = [_][]const u8{"enum_repr"},
+};
+
+/// Whether the type `T`, which declares a `serde`, has the option `option`: by its kind (`kind_options`), and `bytes` also by
+/// an encode hook, whose encoder takes the choice.
+fn hasOption(comptime T: type, comptime option: []const u8) bool {
+    if (typed.hasHook(T, "zerdeEncode") and std.mem.eql(u8, option, "bytes")) return true;
+    return switch (@typeInfo(T)) {
+        .@"struct" => !isPacked(T) and contains(&kind_options.@"struct", option),
+        .@"union" => contains(&kind_options.@"union", option),
+        .@"enum" => contains(&kind_options.@"enum", option),
+        else => false,
+    };
+}
+
+fn kindName(comptime T: type) []const u8 {
+    return switch (@typeInfo(T)) {
+        .@"struct" => "this struct",
+        .@"union" => "a union",
+        .@"enum" => "an enum",
+        else => "this type",
+    };
+}
 /// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
 const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
 const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_options;
@@ -417,8 +446,11 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []con
         const types = reachable(T, if (std.mem.eql(u8, hook, "zerdeDecode")) .read else .write);
         for (types) |Reached| {
             if (!hasSerde(Reached)) continue;
+            // A packed struct has a message of its own for the options of members.
+            if (isPacked(Reached)) checkPacked(Reached);
             for (fieldNames(@TypeOf(Reached.serde))) |option| {
                 if (!contains(&serde_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(Reached));
+                if (!hasOption(Reached, option)) @compileError("`" ++ option ++ "` is no option of " ++ kindName(Reached) ++ ": " ++ @typeName(Reached));
             }
             if (!serdeHasField(Reached, "fields")) continue;
             for (fieldNames(@TypeOf(Reached.serde.fields))) |name| {
@@ -432,9 +464,9 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []con
                 }
             }
         }
-        if (cfgHasField(cfg, "struct_repr")) @compileError("struct_repr is a property of the struct type (`pub const serde = .{ .struct_repr = .array }`), not of a call: " ++ @typeName(T));
         for (fieldNames(@TypeOf(cfg))) |option| {
-            if (!contains(call_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(T));
+            if (!contains(&serde_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(T));
+            if (contains(&type_only, option)) @compileError("`" ++ option ++ "` is an option of a type, not of a call: " ++ @typeName(T));
         }
         if (!cfgHasField(cfg, "fields")) return;
         for (fieldNames(@TypeOf(cfg.fields))) |name| {

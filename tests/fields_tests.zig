@@ -557,3 +557,26 @@ test "a hook ends the walk of its direction alone, and no option behind it is lo
         check(zerde.reflect.inside(EncodeHooked, .write).len == 0 and zerde.reflect.inside(EncodeHooked, .read).len == 1, @src().line);
     }
 }
+
+test "a general option of a call is a policy for whatever it reaches, used or not" {
+    const policy = .{ .bytes = .base64, .rename_all = .camelCase, .omit_null_fields = true, .deny_unknown_fields = true, .field_order = .declaration, .enum_repr = .integer };
+    var buffer: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try zerde.serializeWith(zerde.json, &writer, @as([]const u32, &.{ 1, 2 }), policy, .{});
+    try std.testing.expectEqualStrings("[1,2]", writer.buffered());
+    try std.testing.expectEqual(@as(u8, 3), try zerde.parseSliceWith(zerde.json, u8, std.testing.allocator, "3", policy, .{}));
+}
+
+test "a type with an encode hook takes bytes, whatever its kind, for its encoder" {
+    const Key = enum {
+        a,
+        pub const serde = .{ .bytes = .base64 };
+        pub fn zerdeEncode(_: @This(), encoder: anytype) !void {
+            try encoder.writeBytes("k");
+        }
+    };
+    var buffer: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try zerde.serialize(zerde.json, &writer, Key.a);
+    try std.testing.expectEqualStrings("\"aw==\"", writer.buffered());
+}

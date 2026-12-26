@@ -5,6 +5,7 @@
 ### Breaking
 
 - A 64-bit member of a `wire.Wire(T)` is aligned to 8 bytes on 32-bit x86 too, as on every other target; it was aligned to 4 there, so offsets and sizes differed.
+- A serde option of a type that its kind does not have is a compile error, such as `struct_repr` on an enum, `enum_repr` on a struct or `deny_unknown_fields` on a union; each compiled and did nothing. So is `union_repr` in a call that reaches no union.
 - `reflect.Kind` has a new value, `sorted_map`, which `kindOf` and `wire.describe` give for a `SortedMap`; it was `.@"struct"`. Its `describe` node has no members: `element` is the pair, and the span at offset 0 counts the pairs. `reflect.fields` of a sorted map is a compile error.
 - `SortedMap.Entry` has no `serde`. A field of the type `[]const SortedMap(V).Entry` is a list of plain structs, which skip an unknown member; each refused it.
 - A field option of a call that names `entries`, `key` or `value` of a `SortedMap` is a compile error; no read or write looked at it.

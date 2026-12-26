@@ -229,7 +229,7 @@ pub fn main() !void {
 }
 ```
 
-A misspelled option, or one that does nothing where it stands, is a compile error. [docs/schema.md](docs/schema.md) has every option of a type, and [docs/formats.md](docs/formats.md#format-options) those of the formats.
+A misspelled option is a compile error, and so is an option that the kind of a type does not have and a `fields` name that no type has. A general option of a call, such as `omit_null_fields`, is a policy for whatever the call reaches and compiles for every type. [docs/schema.md](docs/schema.md) has every option of a type, and [docs/formats.md](docs/formats.md#format-options) those of the formats.
 
 ## Performance
 
