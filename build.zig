@@ -189,9 +189,29 @@ const Suite = struct {
     /// Debug info takes half the memory of an optimized compile and two thirds of the time of a small one. Without it a failure has no stack trace.
     strip: bool,
 
-    /// The memory to count for one compile. The build runs only as many compiles at once as fit the memory of the host, or `--maxrss`. A compile
-    /// that takes more prints an error, but does not fail.
+    /// The memory to count for one compile of a part. The build runs only as many compiles at once as fit the memory of the host, or `--maxrss`. A
+    /// compile that takes more prints an error, but does not fail.
     compile_rss: usize,
+    /// The same for one of the parts in `large`.
+    large_compile_rss: usize,
+
+    /// The parts whose optimized compile takes more than `compile_rss`: `--summary all` shows the memory of each.
+    const large = [_][]const u8{
+        "root",
+        "bounds_tests",
+        "cbor_canonical_tests",
+        "cbor_profile_tests",
+        "chunks_tests",
+        "documents_tests",
+        "interop_tests",
+        "large_struct_tests",
+        "packed_tests",
+        "property_tests",
+        "union_tests",
+    };
+
+    /// For a source that must not compile, which stops before any code is made.
+    const compile_fail_rss = 128 * 1024 * 1024;
 
     /// The most bytes of a file of tests, so that it covers one feature and can be read. It does not bound the memory of the compile, which depends
     /// on the types that the tests use.
@@ -224,7 +244,10 @@ const Suite = struct {
 
     /// Zig only collects tests from the test root's own module, so every module that declares tests is a part.
     fn addTests(suite: Suite, name: []const u8, module: *std.Build.Module) void {
-        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters, .max_rss = suite.compile_rss });
+        const rss = for (large) |part| {
+            if (std.mem.eql(u8, name, part)) break suite.large_compile_rss;
+        } else suite.compile_rss;
+        const tests = suite.b.addTest(.{ .name = name, .root_module = module, .filters = suite.filters, .max_rss = rss });
         suite.addPart(name, &suite.b.addRunArtifact(tests).step);
     }
 
@@ -280,14 +303,16 @@ pub fn build(b: *std.Build) void {
     // `zig build test` exercises the library as a package module.
     const debug_host = optimize == .debug and target.query.isNative();
     const strip = b.option(bool, "strip", "Build the tests without debug info (default: unless the build is Debug for this host)") orelse !debug_host;
-    const compile_mib: usize = if (debug_host) 352 else if (strip) 832 else 1500;
+    // Of a part, and of a large one.
+    const compile_mib: [2]usize = if (debug_host) .{ 352, 352 } else if (optimize == .debug) .{ 384, 560 } else if (strip) .{ 536, 832 } else .{ 1000, 1500 };
     const suite: Suite = .{
         .b = b,
         .step = b.step("test", "Run zerde tests"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
-        .compile_rss = compile_mib * 1024 * 1024,
+        .compile_rss = compile_mib[0] * 1024 * 1024,
+        .large_compile_rss = compile_mib[1] * 1024 * 1024,
         .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose name contains this text") orelse &.{},
     };
     // The tests import the package module.
@@ -526,7 +551,7 @@ pub fn build(b: *std.Build) void {
         const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});
         const compile_fail = b.addTest(.{
             .name = name,
-            .max_rss = suite.compile_rss,
+            .max_rss = Suite.compile_fail_rss,
             .root_module = suite.createModule(b.path(case[0]), &.{.{ .name = "zerde", .module = tests_root_mod }}),
         });
         compile_fail.expect_errors = .{ .contains = case[1] };
