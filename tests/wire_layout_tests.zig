@@ -206,7 +206,7 @@ test "the root of a wire read keeps no padding" {
     _ = try decoder.finish();
     // Where the value is read, before it is returned by value: all of it, before the first chunk.
     var region_arena = std.heap.FixedBufferAllocator.init(&region);
-    const sink: zerde.wire.WireSink = .{ .base = 0, .memory = .{ .base = 0, .regions = &.{} }, .arena = &region_arena };
+    const sink: zerde.wire.WireSink = .{ .memory = .{ .base = 0, .regions = &.{} }, .arena = &region_arena };
     const Reading = zerde.resumable.Reading(zerde.wire.WireSink, WdPad, serde, wd_strict, false);
     var reading: Reading = undefined;
     @memset(std.mem.asBytes(&reading), 0x53);
@@ -218,7 +218,7 @@ test "the wire sink and toWire zero every byte they do not set" {
     const Wire = zerde.wire.Wire;
     var region: [256]u8 align(16) = undefined;
     var arena = std.heap.FixedBufferAllocator.init(&region);
-    const sink: zerde.wire.WireSink = .{ .base = @intFromPtr(&region), .memory = .{ .base = @intFromPtr(&region), .regions = &.{&region} }, .arena = &arena };
+    const sink: zerde.wire.WireSink = .{ .memory = .{ .base = @intFromPtr(&region), .regions = &.{&region} }, .arena = &arena };
     const zero = @as([64]u8, @splat(0));
     const dirty = struct {
         fn make(comptime T: type) T {
@@ -245,7 +245,7 @@ test "the wire sink and toWire zero every byte they do not set" {
     try std.testing.expectEqualSlices(u8, zero[0..@sizeOf(Wire(WdChoice))], std.mem.asBytes(&bare));
 
     @memset(&region, 0x53);
-    const items = try zerde.wire.toWire([]const WdPad, arena.allocator(), @intFromPtr(&region), &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } });
+    const items = try support.toWire([]const WdPad, arena.allocator(), sink.memory, &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } });
     const bytes = try sink.memory.resolve(items, 8, 4);
     try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0 }, bytes);
 }

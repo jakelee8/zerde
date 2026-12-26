@@ -58,7 +58,7 @@ test "an enum is an integer of a width an extern struct accepts, whatever its ta
     var arena = std.heap.FixedBufferAllocator.init(&arena_buffer);
     var region: Region = .{};
     const mem = region.memory();
-    const w = try wire.toWire(Holder, arena.allocator(), mem.base, .{ .s = .c, .n = .down, .w = .big, .count = 1 });
+    const w = try support.toWire(Holder, arena.allocator(), mem, .{ .s = .c, .n = .down, .w = .big, .count = 1 });
     try std.testing.expectEqual(@as(u8, 2), w.s);
     try std.testing.expectEqual(@as(i8, -3), w.n);
     const back = try wire.fromWire(Holder, null, arena.allocator(), mem, w);
@@ -203,7 +203,7 @@ test "a list of scalars is not copied into the wire layout" {
     const values = [_]u32{ 4, 5, 6 };
     var scratch: [64]u8 align(16) = undefined;
     var none = std.heap.FixedBufferAllocator.init(&scratch);
-    const span = try wire.toWire([]const u32, none.allocator(), @intFromPtr(&values), &values);
+    const span = try support.toWire([]const u32, none.allocator(), .{ .base = @intFromPtr(&values), .regions = &.{std.mem.sliceAsBytes(&values)} }, &values);
     try std.testing.expectEqual(wire.Span{ .offset = 0, .len = 3 }, span);
     const back = try wire.fromWire([]const u32, null, none.allocator(), .{ .base = @intFromPtr(&values), .regions = &.{std.mem.sliceAsBytes(&values)} }, span);
     try std.testing.expectEqual(@intFromPtr(&values), @intFromPtr(back.ptr));

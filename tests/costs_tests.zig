@@ -171,7 +171,7 @@ test "every value of a non-exhaustive enum has a place on the wire, named or not
             try std.testing.expectEqual(@as(Tag, number), got.code);
             const back = try wire.fromWire(T, null, arena.allocator(), memory, got);
             try std.testing.expectEqual(@as(Tag, number), @backingInt(back.code));
-            try std.testing.expectEqual(got, try wire.toWire(T, arena.allocator(), base, back));
+            try std.testing.expectEqual(got, try support.toWire(T, arena.allocator(), memory, back));
         }
     }
 }

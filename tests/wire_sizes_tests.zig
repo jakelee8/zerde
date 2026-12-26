@@ -191,7 +191,7 @@ test "a bool on the wire is 0 or 1, and anything else is refused, alone or in a 
     var region: Region = .{};
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[256..]);
     const mem = region.memory();
-    const good = try wire.toWire(Flags, arena.allocator(), mem.base, .{ .flag = true, .flags = &.{ true, false, true }, .pair = .{ false, true } });
+    const good = try support.toWire(Flags, arena.allocator(), mem, .{ .flag = true, .flags = &.{ true, false, true }, .pair = .{ false, true } });
     try std.testing.expectEqual(@as(u8, 1), good.flag);
     try std.testing.expectEqual(@as([2]u8, .{ 0, 1 }), good.pair);
     const back = try wire.fromWire(Flags, null, arena.allocator(), mem, good);
@@ -720,7 +720,7 @@ test "the lists below a list with no bound of its own are charged at their own e
     const value: BudgetTop = .{ .rows = try budgetRows(arena_state.allocator(), 2) };
     var region: Region = .{};
     var build = std.heap.FixedBufferAllocator.init(region.bytes[0..8192]);
-    const w = try wire.toWire(BudgetTop, build.allocator(), region.base(), value);
+    const w = try support.toWire(BudgetTop, build.allocator(), region.memory(), value);
     // encode: the rebuild takes the array of two rows and the two arrays of 512 bytes.
     const bound = comptime wire.encodeArenaSize(zerde.json, BudgetTop, .{}, read);
     const peak = try rebuildPeak(BudgetTop, zerde.json, read, region.memory(), w);
@@ -782,15 +782,15 @@ test "the shared budget of a list is charged at the size and alignment of the la
 test "toWire writes the presence byte 1 and the index of the variant as its tag" {
     var region: Region = .{};
     var build = std.heap.FixedBufferAllocator.init(region.bytes[0..1024]);
-    const some = try wire.toWire(?u32, build.allocator(), region.base(), 7);
+    const some = try support.toWire(?u32, build.allocator(), region.memory(), 7);
     try std.testing.expectEqual(@as(u8, 1), some.present);
     try std.testing.expectEqual(@as(u32, 7), some.value);
-    try std.testing.expectEqual(@as(u8, 0), (try wire.toWire(?u32, build.allocator(), region.base(), null)).present);
+    try std.testing.expectEqual(@as(u8, 0), (try support.toWire(?u32, build.allocator(), region.memory(), null)).present);
     const Choice = union(enum) { a: u8, b: u16, c: u32, d };
-    const c = try wire.toWire(Choice, build.allocator(), region.base(), .{ .c = 9 });
+    const c = try support.toWire(Choice, build.allocator(), region.memory(), .{ .c = 9 });
     try std.testing.expectEqual(@as(u8, 2), c.tag);
     try std.testing.expectEqual(@as(u32, 9), c.payload.c);
-    try std.testing.expectEqual(@as(u8, 3), (try wire.toWire(Choice, build.allocator(), region.base(), .d)).tag);
+    try std.testing.expectEqual(@as(u8, 3), (try support.toWire(Choice, build.allocator(), region.memory(), .d)).tag);
 }
 
 test "lists that share the budget are charged by the most, not the sum, of what one item of it can cost" {

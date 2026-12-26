@@ -540,6 +540,13 @@ pub const Region = struct {
     }
 };
 
+/// `wire.toWire` of `value` that returns the wire value.
+pub fn toWire(comptime T: type, value_allocator: std.mem.Allocator, memory: wire.Memory, value: T) !wire.Wire(T) {
+    var out: wire.Wire(T) = undefined;
+    try wire.toWire(T, value_allocator, memory, value, &out);
+    return out;
+}
+
 /// `wire.decode` into what is left of `arena`, which advances past what the value takes, with the reader's scratch apart: for a
 /// test that reads several values into one buffer, or whose sizes have no bound.
 pub fn decodeArena(comptime Format: type, comptime T: type, arena: *std.heap.FixedBufferAllocator, base: usize, input: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !wire.Wire(T) {

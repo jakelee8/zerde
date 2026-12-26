@@ -49,6 +49,8 @@ const Instant = @import("timestamp.zig").Timestamp;
 const root = @import("root.zig");
 const cbor = @import("cbor.zig");
 const json = @import("json.zig");
+const bulk = @import("bulk.zig");
+const sorted = @import("sorted.zig");
 const resumable = @import("resumable.zig");
 const sizing = @import("sizing.zig");
 const growth = sizing.growth;
@@ -244,23 +246,6 @@ fn variantIndex(comptime T: type, comptime name: []const u8) u8 {
     unreachable;
 }
 
-/// The span of `bytes`, as an offset from `base`.
-pub fn spanOf(base: usize, bytes: []const u8) Error!Span {
-    if (bytes.len == 0) return .{ .offset = 0, .len = 0 };
-    const address = @intFromPtr(bytes.ptr);
-    if (address < base) return error.OffsetOutOfRange;
-    const offset = address - base;
-    const end = std.math.add(usize, offset, bytes.len) catch return error.OffsetOutOfRange;
-    if (end > std.math.maxInt(u32)) return error.OffsetOutOfRange;
-    return .{ .offset = @intCast(offset), .len = @intCast(bytes.len) };
-}
-
-/// The span of the wire items of a list: it counts elements, not bytes.
-fn listSpan(base: usize, items: anytype) Error!Span {
-    const bytes = try spanOf(base, std.mem.sliceAsBytes(items));
-    return .{ .offset = bytes.offset, .len = @intCast(items.len) };
-}
-
 /// The ranges of memory a span may point into, and what its offsets are relative to.
 pub const Memory = struct {
     base: usize,
@@ -285,6 +270,28 @@ pub const Memory = struct {
         return error.OffsetOutOfRange;
     }
 
+    /// The span of `bytes`, which a region must hold: the inverse of `resolve`. Bytes outside the regions, and an offset or an
+    /// end that does not fit `u32` or lies before `base`, are `error.OffsetOutOfRange`. No bytes are the empty span.
+    pub inline fn spanOf(self: Memory, bytes: []const u8) Error!Span {
+        if (bytes.len == 0) return .{ .offset = 0, .len = 0 };
+        const start = @intFromPtr(bytes.ptr);
+        if (start < self.base) return error.OffsetOutOfRange;
+        const offset = start - self.base;
+        const end = std.math.add(usize, offset, bytes.len) catch return error.OffsetOutOfRange;
+        if (end > std.math.maxInt(u32)) return error.OffsetOutOfRange;
+        for (self.regions) |region| {
+            const low = @intFromPtr(region.ptr);
+            if (start >= low and start + bytes.len <= low + region.len) return .{ .offset = @intCast(offset), .len = @intCast(bytes.len) };
+        }
+        return error.OffsetOutOfRange;
+    }
+
+    /// The span of the wire items of a list: it counts items, not bytes.
+    pub inline fn listSpanOf(self: Memory, items: anytype) Error!Span {
+        const bytes = try self.spanOf(std.mem.sliceAsBytes(items));
+        return .{ .offset = bytes.offset, .len = @intCast(items.len) };
+    }
+
     /// The bytes a span of bytes names.
     pub fn bytesOf(self: Memory, span: Span) Error![]const u8 {
         return self.resolve(span, 1, 1);
@@ -306,51 +313,107 @@ fn isScalarList(comptime Elem: type) bool {
     return kind == .int or kind == .float or kind == .byte_array;
 }
 
-/// Copies a typed value into its wire layout. Arrays are written into `allocator`, contiguously,
-/// and spans point at them; text, byte strings and lists of scalars are spans of the memory `value` already has.
-pub fn toWire(comptime T: type, allocator: Allocator, base: usize, value: T) (Allocator.Error || Error)!Wire(T) {
-    var out: Wire(T) = undefined;
-    try toWireInto(T, false, allocator, base, value, &out);
-    return out;
+/// Writes `value` into its wire layout in `dest`, whose padding and unused union bytes are zeroed, and points every span of it
+/// into `memory`. Text, byte strings, `Raw` items and lists of scalars that lie in a region are named where they are; any other
+/// is copied into `allocator`, and every array of structs, unions, optionals, enums, bools or arrays is allocated there, so the
+/// allocator must give memory that a region holds (`error.OffsetOutOfRange` otherwise). Nothing is freed, on an error either:
+/// use an arena or a fixed buffer. After an error `dest` is not to be used.
+///
+/// It refuses what the other writes refuse, so a program that reads the layout can rely on the same facts whether `decode` or
+/// `toWire` made it: text that is not UTF-8 (`error.InvalidUtf8`), a `Raw` that is not one item (the errors of a write of it), a
+/// `SortedMap` out of order (`error.DuplicateField`, `error.NonDeterministicEncoding`), a `Timestamp` out of range
+/// (`error.TimestampOutOfRange`) and more than 128 open containers (`error.WireNestingTooDeep`, or the format's nesting error
+/// for a `Raw` that nests too deeply with those around it). Bounds and a `check` are not applied, as in the other writes.
+///
+/// `sizes(.resumable, T, serde_cfg, cbor_cfg).output` bytes of `allocator` are enough for a value whose strict CBOR frame a
+/// resumable read with that config accepts: that read allocates the same lists, and copies at least the same texts, byte strings
+/// and `Raw` items. The bounds of the type alone are not enough, because the size also rests on each limit of the config:
+/// `max_depth`, `max_items`, `max_string_len` and `max_input_bytes`.
+pub fn toWire(comptime T: type, allocator: Allocator, memory: Memory, value: T, dest: *Wire(T)) !void {
+    var counts: Counts = .{};
+    try place(T, &counts, allocator, memory, value, dest);
 }
 
-/// `toWire` into `dest`, whose padding and unused union bytes are zeroed. With `copy`, what `toWire` points at in `value` is
-/// copied into `allocator` first, so that no span points outside it.
-fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base: usize, value: T, dest: *Wire(T)) (Allocator.Error || Error)!void {
+/// The span of the `items` where they lie, when a region of `memory` holds them, and of a copy in `allocator` otherwise.
+inline fn placedSpan(comptime E: type, allocator: Allocator, memory: Memory, items: []const E) !Span {
+    return memory.listSpanOf(items) catch try memory.listSpanOf(try allocator.dupe(E, items));
+}
+
+fn place(comptime T: type, counts: *Counts, allocator: Allocator, memory: Memory, value: T, dest: *Wire(T)) anyerror!void {
     @setEvalBranchQuota(1_000_000);
     @memset(std.mem.asBytes(dest), 0);
     switch (comptime reflect.kindOf(T)) {
         .bool => dest.* = @intFromBool(value),
         .int, .float, .byte_array => dest.* = value,
         .timestamp => try putTime(dest, value),
-        .text => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value) else value),
-        .byte_string, .raw => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value.bytes) else value.bytes),
+        .text => {
+            if (!bulk.validUtf8(value)) return error.InvalidUtf8;
+            dest.* = try placedSpan(u8, allocator, memory, value);
+        },
+        .byte_string => dest.* = try placedSpan(u8, allocator, memory, value.bytes),
+        .raw => {
+            switch (T.zerde_raw_format) {
+                .cbor => try cbor.verifyItem(value.bytes, false, false, counts.depth),
+                .json => try json.verifyText(value.bytes, counts.depth),
+            }
+            dest.* = try placedSpan(u8, allocator, memory, value.bytes);
+        },
         .list => {
+            try enter(null, counts);
+            defer leave(counts);
             const Elem = @typeInfo(T).pointer.child;
-            // The typed array of a scalar already has the wire layout: point at it.
+            // The typed array of a scalar already has the wire layout.
             if (comptime isScalarList(Elem)) {
-                dest.* = try listSpan(base, if (copy) try allocator.dupe(Elem, value) else value);
+                dest.* = try placedSpan(Elem, allocator, memory, value);
                 return;
             }
             const items = try allocator.alloc(Wire(Elem), value.len);
-            for (value, items) |item, *slot| try toWireInto(Elem, copy, allocator, base, item, slot);
-            dest.* = try listSpan(base, items);
+            for (value, items) |item, *slot| try place(Elem, counts, allocator, memory, item, slot);
+            dest.* = try memory.listSpanOf(items);
         },
-        .array => for (value, dest) |item, *slot| try toWireInto(@typeInfo(T).array.child, copy, allocator, base, item, slot),
+        .array => {
+            try enter(null, counts);
+            defer leave(counts);
+            for (value, dest) |item, *slot| try place(@typeInfo(T).array.child, counts, allocator, memory, item, slot);
+        },
         .optional => if (value) |present| {
             dest.present = 1;
-            try toWireInto(@typeInfo(T).optional.child, copy, allocator, base, present, &dest.value);
+            try place(@typeInfo(T).optional.child, counts, allocator, memory, present, &dest.value);
         },
         .@"enum" => dest.* = @intCast(@backingInt(value)),
         .@"packed" => dest.* = @intCast(meta.packedToInt(T, value)),
-        .@"struct", .sorted_map => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
-            try toWireInto(FieldType, copy, allocator, base, @field(value, name), &@field(dest, name));
+        .@"struct" => {
+            try enter(null, counts);
+            defer leave(counts);
+            inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
+                // An extras field without bytes holds no item, as a write takes it.
+                const held = if (comptime meta.isExtrasField(T, name)) typed.extrasBytes(@field(value, name)).len != 0 else true;
+                if (held) try place(FieldType, counts, allocator, memory, @field(value, name), &@field(dest, name));
+            }
+        },
+        // A sorted map is one container, and its entries are not containers of their own.
+        .sorted_map => {
+            try enter(null, counts);
+            defer leave(counts);
+            const entries = value.entries;
+            const items = try allocator.alloc(Wire(T.Entry), entries.len);
+            for (entries, items, 0..) |entry, *slot, index| {
+                if (index > 0) try sorted.checkNext(entries[index - 1].key, entry.key);
+                @memset(std.mem.asBytes(slot), 0);
+                try place([]const u8, counts, allocator, memory, entry.key, &slot.key);
+                try place(T.Value, counts, allocator, memory, entry.value, &slot.value);
+            }
+            dest.entries = try memory.listSpanOf(items);
         },
         .@"union" => switch (value) {
             inline else => |payload, tag| {
                 dest.tag = variantIndex(T, @tagName(tag));
                 if (@TypeOf(payload) != void) {
-                    try toWireInto(@TypeOf(payload), copy, allocator, base, payload, &@field(dest.payload, @tagName(tag)));
+                    // An untagged union is not a container: it opens no level (`reflect.levels`).
+                    const counted = comptime reflect.levels(T) == 1;
+                    if (counted) try enter(null, counts);
+                    defer if (counted) leave(counts);
+                    try place(@TypeOf(payload), counts, allocator, memory, payload, &@field(dest.payload, @tagName(tag)));
                 }
             },
         },
@@ -559,7 +622,7 @@ pub fn decode(
     var arena = std.heap.FixedBufferAllocator.init(output);
     var work = std.heap.FixedBufferAllocator.init(scratch);
     const regions = [2][]const u8{ input, output };
-    const sink: WireSink = .{ .base = base, .memory = .{ .base = base, .regions = &regions }, .arena = &arena };
+    const sink: WireSink = .{ .memory = .{ .base = base, .regions = &regions }, .arena = &arena };
     var deserializer = try Format.sliceDeserializer(work.allocator(), input, format_cfg);
     defer deserializer.deinit(work.allocator());
     deserializer.can_borrow_strings = true;
@@ -571,7 +634,6 @@ pub fn decode(
 /// Builds the fixed layout as the typed walk reads, for `typed.deserializeInto`: what `typed.TypedSink`
 /// does for the Zig value. Arrays are written into the arena, over the output buffer, at their exact size, and a span names them.
 pub const WireSink = struct {
-    base: usize,
     memory: Memory,
     arena: *std.heap.FixedBufferAllocator,
 
@@ -597,7 +659,7 @@ pub const WireSink = struct {
     }
 
     pub fn text(self: WireSink, comptime _: type, bytes: []const u8) !Span {
-        return spanOf(self.base, bytes);
+        return self.memory.spanOf(bytes);
     }
 
     /// The text a `text` result names. The key of a sorted entry was just placed in a region `memory` covers (a sorted
@@ -612,7 +674,7 @@ pub const WireSink = struct {
     }
 
     pub fn bytesOf(self: WireSink, comptime _: type, bytes: []const u8) !Span {
-        return spanOf(self.base, bytes);
+        return self.memory.spanOf(bytes);
     }
 
     /// A text or a byte string left in the stream (`StreamResumable`): its span is where it is in the stream, not in memory.
@@ -625,7 +687,7 @@ pub const WireSink = struct {
 
     /// The span of a list counts elements, not bytes.
     pub fn list(self: WireSink, comptime T: type, items: []Wire(@typeInfo(T).pointer.child)) !Span {
-        return listSpan(self.base, items);
+        return self.memory.listSpanOf(items);
     }
 
     /// Makes `dest` the present optional and gives its value to read into; with `init` false it is present already.
@@ -661,7 +723,7 @@ pub const WireSink = struct {
 
     /// The default is in static memory, which no region of a wire read holds: what a span would point at is copied into the output.
     pub fn fromDefault(self: WireSink, comptime T: type, allocator: Allocator, value: T, dest: *Wire(T)) !void {
-        try toWireInto(T, true, allocator, self.base, value, dest);
+        try toWire(T, allocator, self.memory, value, dest);
     }
 
     /// Code that reads the wire bytes sees every one of them, so no padding keeps what the output held before.
@@ -728,10 +790,10 @@ pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_c
 }
 
 /// A wire value as a typed-layer field: reads a `T` through the decode hook, so a message that holds
-/// fixed-layout parts can be read by `typed.deserialize` as a whole. Like `decode` it needs the
-/// deserializer's allocator to be a fixed buffer: nothing is freed. The hook takes the base from
-/// `reader.userData()`, the word a caller sets on a deserializer it builds itself
-/// (`d.user_data = base`; 0 by default, which is right on wasm32).
+/// fixed-layout parts can be read by `typed.deserialize` as a whole. The hook places the value with `toWire`, in the memory that
+/// a caller sets on a CBOR or JSON deserializer it builds itself (`d.wire_memory = &memory`); without one it is
+/// `error.OffsetOutOfRange`. The deserializer's allocator must be a fixed buffer, as nothing is freed, and a region of the memory
+/// must hold it.
 pub fn Hooked(comptime T: type) type {
     return HookedWith(T, .{});
 }
@@ -742,8 +804,11 @@ pub fn HookedWith(comptime T: type, comptime serde_cfg: anytype) type {
         value: Wire(T),
 
         pub fn zerdeDecode(allocator: Allocator, reader: anytype) anyerror!@This() {
+            const memory = reader.wireMemory() orelse return error.OffsetOutOfRange;
             const value = try reader.readTyped(T, allocator, serde_cfg);
-            return .{ .value = try toWire(T, allocator, reader.userData(), value) };
+            var self: @This() = undefined;
+            try toWire(T, allocator, memory.*, value, &self.value);
+            return self;
         }
     };
 }
@@ -1086,7 +1151,6 @@ fn ResumableIn(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg:
             self.arena = std.heap.FixedBufferAllocator.init(output);
             self.regions = .{output};
             self.reading = Reading.init(.{
-                .base = base,
                 .memory = .{ .base = base, .regions = &self.regions },
                 .arena = &self.arena,
             }, self.arena.allocator());
@@ -1168,8 +1232,8 @@ fn placedDefault(comptime T: type, comptime name: []const u8, comptime limits: L
     unreachable;
 }
 
-/// What the default `value` takes where it is placed, each allocation with what its alignment can cost: by `toWireInto` with
-/// `copy`, which copies everything a span points at, or with `rebuilt` by `fromWire`, which allocates only the lists that are
+/// What the default `value` takes where it is placed, each allocation with what its alignment can cost: by `toWire`, which copies
+/// everything a span points at that no region holds, or with `rebuilt` by `fromWire`, which allocates only the lists that are
 /// not lists of scalars.
 fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 {
     @setEvalBranchQuota(1_000_000);

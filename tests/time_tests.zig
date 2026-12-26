@@ -340,7 +340,7 @@ test "a resumable write puts a time out whole, and the wire layout holds it" {
 
     var region: support.Region = .{};
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const w = try zerde.wire.toWire(T, arena.allocator(), region.base(), value);
+    const w = try support.toWire(T, arena.allocator(), region.memory(), value);
     try std.testing.expectEqual(@as(i64, -1), (try region.memory().listOf(W, w.many))[1].seconds);
     try std.testing.expectEqual(@as(u32, 999_999_999), (try region.memory().listOf(W, w.many))[1].nanoseconds);
     var plain: std.heap.ArenaAllocator = .init(allocator);
@@ -349,7 +349,7 @@ test "a resumable write puts a time out whole, and the wire layout holds it" {
     var wrong = w;
     wrong.at.nanoseconds = 1_000_000_000;
     try std.testing.expectError(error.InvalidTimestamp, zerde.wire.fromWire(T, null, plain.allocator(), region.memory(), wrong));
-    try std.testing.expectError(error.TimestampOutOfRange, zerde.wire.toWire(Timestamp, plain.allocator(), region.base(), .{ .nanoseconds = std.math.maxInt(i96) }));
+    try std.testing.expectError(error.TimestampOutOfRange, support.toWire(Timestamp, plain.allocator(), region.memory(), .{ .nanoseconds = std.math.maxInt(i96) }));
 }
 
 test "a diagnostic of a time names a text" {
@@ -521,6 +521,6 @@ test "the padding of a wire time is zero, however the layout was made" {
     try expectZeroPadding(try region.memory().listOf(W, (try decoder.finish()).value.many));
 
     var other = std.heap.FixedBufferAllocator.init(region.bytes[8192..]);
-    const copied = try zerde.wire.toWire(T, other.allocator(), region.base(), value);
+    const copied = try support.toWire(T, other.allocator(), region.memory(), value);
     try expectZeroPadding(try region.memory().listOf(W, copied.many));
 }

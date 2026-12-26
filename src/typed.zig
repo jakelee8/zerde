@@ -1049,7 +1049,7 @@ pub fn assertDeclaredOrder(comptime T: type, comptime cfg: anytype, comptime enc
 }
 
 /// The bytes of an extras field, which is `Raw` or `?Raw`; none for a null.
-fn extrasBytes(extras: anytype) []const u8 {
+pub fn extrasBytes(extras: anytype) []const u8 {
     return switch (@typeInfo(@TypeOf(extras))) {
         .optional => if (extras) |raw| raw.bytes else &.{},
         else => extras.bytes,

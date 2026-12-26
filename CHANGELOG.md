@@ -4,6 +4,8 @@
 
 ### Breaking
 
+- `wire.toWire(T, allocator, memory, value, dest)` takes a `wire.Memory` and writes into `dest`; it took the base address and returned the value. It names what lies in a region where it is and copies the rest into `allocator`, which a region must hold, so a span can no longer lie outside `memory`. It refuses text that is not UTF-8, a `Raw` that is not one item, a `SortedMap` that is out of order and more than 128 open containers, as the other writes do. `wire.Memory` gets `spanOf` and `listSpanOf`, and `wire.spanOf` is removed. `wire.WireSink` has no `base` field.
+- `wire.Hooked` takes the memory from a deserializer's `wire_memory` (`d.wire_memory = &memory`), which a pull reader gives as `wireMemory()`; it took the base from `user_data`. Without one it is `error.OffsetOutOfRange`.
 - `wire.sizes(mode, T, serde_cfg, format_cfg)` takes the place of `wire.maxArenaSize`, `regionSizes`, `resumableRegionSizes`, `maxResumableArenaSize`, `streamRegionSizes` and `maxStreamArenaSize`. `mode` is `.{ .whole = Format }`, `.resumable` or `.stream`, and the result has `output`, `scratch` and `total()`. A resumable or stream size of a type with a `json.Raw` is a compile error, as the read is.
 - `wire.decode(Format, T, output, scratch, base, input, serde_cfg, format_cfg)` returns `wire.Decoded(T)` and takes the place of `wire.decodeInto`. The form with one `FixedBufferAllocator` is removed: cut one buffer at `output`. A failed decode leaves nothing to restore.
 - A 64-bit member of a `wire.Wire(T)` is aligned to 8 bytes on 32-bit x86 too, as on every other target; it was aligned to 4 there, so offsets and sizes differed.

@@ -486,8 +486,10 @@ pub fn JsonDeserializer(comptime Config: type) type {
         parser: Parser,
         owns_input: bool,
         can_borrow_strings: bool,
-        /// A word the caller keeps with the deserializer, for decode hooks to read (`PullReader.userData`).
+        /// A word the caller keeps with the deserializer, for its own decode hooks to read (`PullReader.userData`).
         user_data: usize = 0,
+        /// The memory that the spans of a `wire.Hooked` field point into (`PullReader.wireMemory`).
+        wire_memory: ?*const @import("wire.zig").Memory = null,
         /// Where the key of the last member `nextObjectFieldIndex` called unknown starts.
         last_key: usize = 0,
         stack: [meta.max_nesting]ReadContainer = undefined,
@@ -1055,10 +1057,14 @@ pub fn PullReader(comptime Config: type) type {
             return value;
         }
 
-        /// The caller's word set on the deserializer (`user_data`), such as the base address of the
-        /// spans a wire type writes.
+        /// The caller's word set on the deserializer (`user_data`), for its own hooks.
         pub fn userData(self: *const Self) usize {
             return self.d.user_data;
+        }
+
+        /// The memory set on the deserializer (`wire_memory`), which a `wire.Hooked` field places its value in.
+        pub fn wireMemory(self: *const Self) ?*const @import("wire.zig").Memory {
+            return self.d.wire_memory;
         }
 
         /// The next event, or null after the value is complete.
@@ -2533,7 +2539,7 @@ fn effectiveBorrowStrings(cfg: anytype) bool {
 /// Checks, without allocating, that `text` is exactly one JSON value (whitespace around it allowed)
 /// that the writer may put out as it is inside `depth` open containers: well-formed, strings valid, nesting within 128
 /// with those around it. A repeated member name is not looked for: that needs an allocation.
-fn verifyText(text: []const u8, depth: usize) !void {
+pub fn verifyText(text: []const u8, depth: usize) !void {
     var parser: Parser = .{ .input = text, .checked = true };
     try parser.skipValueTrusted(depth);
     parser.skipWhitespace();

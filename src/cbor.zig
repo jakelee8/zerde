@@ -589,8 +589,10 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The kinds of map key (`MapKeyKind`) and of simple value (`SimpleKind`) the config allows, one bit each.
         key_kinds: u16 = all_kinds,
         simple_kinds: u16 = all_kinds,
-        /// A word the caller keeps with the deserializer, for decode hooks to read (`PullReader.userData`).
+        /// A word the caller keeps with the deserializer, for its own decode hooks to read (`PullReader.userData`).
         user_data: usize = 0,
+        /// The memory that the spans of a `wire.Hooked` field point into (`PullReader.wireMemory`).
+        wire_memory: ?*const @import("wire.zig").Memory = null,
         /// `canonicalItem` writes the deterministic encoding (preferred floats; no tags) instead of
         /// the form that compares keys.
         canon_det: bool = false,
@@ -1909,7 +1911,7 @@ fn skipTrusted(input: []const u8, index: *usize, depth: usize) !void {
 /// item a strict read accepts (RFC 8949 §4.2.1 and §4.2.2; no tag), which includes map keys that
 /// ascend strictly, so none repeats. Without it a repeated key is not looked for: that needs an
 /// allocation, which `validate` has.
-fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: usize) !void {
+pub fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: usize) !void {
     try verifyAs(input, depth, deterministic, refuse_zero, .write);
 }
 
@@ -2436,10 +2438,14 @@ pub fn PullReader(comptime Config: type) type {
             return value;
         }
 
-        /// The caller's word set on the deserializer (`user_data`), such as the base address of the
-        /// spans a wire type writes.
+        /// The caller's word set on the deserializer (`user_data`), for its own hooks.
         pub fn userData(self: *const Self) usize {
             return self.d.user_data;
+        }
+
+        /// The memory set on the deserializer (`wire_memory`), which a `wire.Hooked` field places its value in.
+        pub fn wireMemory(self: *const Self) ?*const @import("wire.zig").Memory {
+            return self.d.wire_memory;
         }
 
         /// The next event, or null after the item is complete.

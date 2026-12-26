@@ -341,15 +341,23 @@ test "a wire value from outside is not trusted: spans outside the memory or misa
     // A zero length is no memory: it needs no region and makes no pointer.
     const none: wire.Memory = .{ .base = 0, .regions = &.{} };
     try std.testing.expectEqual(@as(usize, 0), (try none.bytesOf(.{ .offset = 0, .len = 0 })).len);
-    // spanOf and the base.
+    // spanOf, the inverse of resolve: a region must hold the bytes, after the base and within 32 bits of it.
     const text = "hello";
-    const span = try wire.spanOf(@intFromPtr(text), text[1..4]);
-    try std.testing.expectEqual(@as(u32, 1), span.offset);
     const here: wire.Memory = .{ .base = @intFromPtr(text), .regions = &.{text} };
+    const span = try here.spanOf(text[1..4]);
+    try std.testing.expectEqual(@as(u32, 1), span.offset);
     try std.testing.expectEqualStrings("ell", try here.bytesOf(span));
-    try std.testing.expectEqual(wire.Span{ .offset = 0, .len = 0 }, try wire.spanOf(1234, &.{}));
-    try std.testing.expectError(error.OffsetOutOfRange, wire.spanOf(@intFromPtr(text) -% 0xffff_fffe, text[0..5]));
-    try std.testing.expectError(error.OffsetOutOfRange, wire.spanOf(@intFromPtr(text) + 1, text));
+    try std.testing.expectEqual(wire.Span{ .offset = 0, .len = 0 }, try here.spanOf(&.{}));
+    const far: wire.Memory = .{ .base = @intFromPtr(text) -% 0xffff_fffe, .regions = &.{text} };
+    try std.testing.expectError(error.OffsetOutOfRange, far.spanOf(text[0..5]));
+    const past: wire.Memory = .{ .base = @intFromPtr(text) + 1, .regions = &.{text} };
+    try std.testing.expectError(error.OffsetOutOfRange, past.spanOf(text));
+    // Bytes that no region holds whole: beside it, and half in it.
+    const part: wire.Memory = .{ .base = @intFromPtr(text), .regions = &.{text[0..3]} };
+    try std.testing.expectError(error.OffsetOutOfRange, part.spanOf(text[3..5]));
+    try std.testing.expectError(error.OffsetOutOfRange, part.spanOf(text[2..4]));
+    const upper: wire.Memory = .{ .base = @intFromPtr(text), .regions = &.{text[2..]} };
+    try std.testing.expectError(error.OffsetOutOfRange, upper.spanOf(text[1..3]));
 }
 
 test "the rules of the schema apply to a wire decode, and an offset that does not fit is an error" {
@@ -397,7 +405,7 @@ test "the rules of the schema apply to a wire decode, and an offset that does no
     try std.testing.expectError(error.TrailingCharacters, support.decodeArena(zerde.cbor, WireMsg, &arena, region.base(), trailing[0 .. len + 1], .{}, cfg));
 }
 
-test "a wire type read through the typed layer: Hooked, user_data and readTyped" {
+test "a wire type read through the typed layer: Hooked, wire_memory and readTyped" {
     const Holder = struct {
         id: u8,
         effect: wire.Hooked(WireEffect),
@@ -417,17 +425,18 @@ test "a wire type read through the typed layer: Hooked, user_data and readTyped"
     var d = try zerde.cbor.sliceDeserializer(fixed.allocator(), region.bytes[0..len], .{});
     defer d.deinit(fixed.allocator());
     d.can_borrow_strings = true;
-    d.user_data = region.base();
+    const memory = region.memory();
+    d.wire_memory = &memory;
     const holder = try zerde.typed.deserialize(Holder, fixed.allocator(), &d, .{});
     try d.finish();
     try std.testing.expectEqual(@as(u8, 3), holder.id);
     try std.testing.expectEqual(@as(u8, 0), holder.effect.value.tag);
     try std.testing.expectEqualStrings("k1", try region.memory().bytesOf(holder.effect.value.payload.put.key));
-    // Without user_data the base is 0, which a native address cannot be offset from.
+    // Without a memory there is no place for the value.
     var plain = try zerde.cbor.sliceDeserializer(fixed.allocator(), region.bytes[0..len], .{});
     defer plain.deinit(fixed.allocator());
     plain.can_borrow_strings = true;
-    if (@sizeOf(usize) > 4) try std.testing.expectError(error.OffsetOutOfRange, zerde.typed.deserialize(Holder, fixed.allocator(), &plain, .{}));
+    try std.testing.expectError(error.OffsetOutOfRange, zerde.typed.deserialize(Holder, fixed.allocator(), &plain, .{}));
     // A call site's config for the inner type: HookedWith.
     const Renamed = struct { first_name: []const u8 };
     const Named = struct { person: wire.HookedWith(Renamed, .{ .rename_all = zerde.FieldCase.camelCase }) };
@@ -438,7 +447,8 @@ test "a wire type read through the typed layer: Hooked, user_data and readTyped"
     var named_d = try zerde.json.sliceDeserializer(named_arena.allocator(), named_region.bytes[0..named_input.len], .{});
     defer named_d.deinit(named_arena.allocator());
     named_d.can_borrow_strings = true;
-    named_d.user_data = named_region.base();
+    const named_memory = named_region.memory();
+    named_d.wire_memory = &named_memory;
     const named = try zerde.typed.deserialize(Named, named_arena.allocator(), &named_d, .{});
     try std.testing.expectEqualStrings("Ada", try named_region.memory().bytesOf(named.person.value.first_name));
     // readTyped only before the first event.

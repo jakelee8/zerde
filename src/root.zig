@@ -17,7 +17,7 @@ const yaml_impl = @import("yaml.zig");
 const zon_impl = @import("zon.zig");
 const diagnostic_impl = @import("diagnostic.zig");
 const meta = @import("meta.zig");
-/// The typed walk, for a caller that builds its own deserializer (to set `user_data`, say).
+/// The typed walk, for a caller that builds its own deserializer (to set `wire_memory`, say).
 pub const typed = @import("typed.zig");
 
 pub const FieldCase = meta.FieldCase;

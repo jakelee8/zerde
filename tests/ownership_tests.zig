@@ -266,7 +266,8 @@ test "a hooked wire type takes a string default in a borrowing read" {
     var d = try zerde.json.sliceDeserializer(fixed.allocator(), region.bytes[0..input.len], .{});
     defer d.deinit(fixed.allocator());
     d.can_borrow_strings = true;
-    d.user_data = region.base();
+    const memory = region.memory();
+    d.wire_memory = &memory;
     const holder = try zerde.typed.deserialize(Holder, fixed.allocator(), &d, .{});
     try std.testing.expectEqualStrings("default", try region.memory().bytesOf(holder.inner.value.name));
 }

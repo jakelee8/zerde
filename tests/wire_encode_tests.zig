@@ -315,10 +315,10 @@ const enc_read = .{ .limits = .{ .max_string_len = 8, .max_items = 100 } };
 fn aliasedSet(region: *Region, arena: *std.heap.FixedBufferAllocator, rows: u32, per_row: u32) !wire.Wire(EncSet) {
     const pairs = try arena.allocator().alloc(wire.Wire(EncPair), per_row);
     for (pairs, 0..) |*pair, index| pair.* = .{ .a = @intCast(index), .b = 9 };
-    const inner = try wire.spanOf(region.base(), std.mem.sliceAsBytes(pairs));
+    const inner = try region.memory().spanOf(std.mem.sliceAsBytes(pairs));
     const spans = try arena.allocator().alloc(wire.Span, rows);
     for (spans) |*span| span.* = .{ .offset = inner.offset, .len = per_row };
-    const outer = try wire.spanOf(region.base(), std.mem.sliceAsBytes(spans));
+    const outer = try region.memory().spanOf(std.mem.sliceAsBytes(spans));
     return .{ .rows = .{ .offset = outer.offset, .len = rows } };
 }
 
@@ -328,7 +328,7 @@ test "encode takes no more of its arena than encodeArenaSize, and fails one byte
     // Four rows of four pairs, as the bounds allow, built from typed values.
     const row = [_]EncPair{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 }, .{ .a = 5, .b = 6 }, .{ .a = 7, .b = 8 } };
     const value: EncSet = .{ .rows = &.{ &row, &row, &row, &row } };
-    const w = try wire.toWire(EncSet, build.allocator(), region.base(), value);
+    const w = try support.toWire(EncSet, build.allocator(), region.memory(), value);
     const mem = region.memory();
     var expected: std.Io.Writer.Allocating = .init(allocator);
     defer expected.deinit();
@@ -400,7 +400,7 @@ fn nodeChain(region: *Region, arena: *std.heap.FixedBufferAllocator, count: usiz
     for (1..count) |_| {
         const node = try arena.allocator().alloc(wire.Wire(EncNode), 1);
         node[0] = next;
-        const span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(node));
+        const span = try region.memory().spanOf(std.mem.sliceAsBytes(node));
         next = .{ .kids = .{ .offset = span.offset, .len = 1 } };
     }
     return next;
@@ -433,7 +433,7 @@ test "encode refuses nesting past max_depth with the format's own error, also fo
     try std.testing.expectError(error.JsonNestingTooDeep, support.decodeArena(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 7 } }));
     // A node whose kids are the array that holds it: the recursion ends at the limit, at the default and at a small one.
     const self_array = try build.allocator().alloc(wire.Wire(EncNode), 1);
-    const self_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(self_array));
+    const self_span = try region.memory().spanOf(std.mem.sliceAsBytes(self_array));
     self_array[0] = .{ .kids = .{ .offset = self_span.offset, .len = 1 } };
     try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{}));
     try std.testing.expectError(error.CborNestingTooDeep, wire.encode(zerde.cbor, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3 } }));
@@ -466,7 +466,7 @@ test "a scalar list needs no bound for encode, and is held to its max_len" {
     // Everything a span names is in the region.
     const xs = try build.allocator().dupe(u32, &.{ 1, 2, 3 });
     const names = [_][]const u8{ try build.allocator().dupe(u8, "a"), try build.allocator().dupe(u8, "b") };
-    const w = try wire.toWire(Scalars, build.allocator(), region.base(), .{ .xs = xs, .names = &names });
+    const w = try support.toWire(Scalars, build.allocator(), region.memory(), .{ .xs = xs, .names = &names });
     var spare = std.heap.FixedBufferAllocator.init(region.bytes[4096..][0..1024]);
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
@@ -483,7 +483,7 @@ test "a scalar list needs no bound for encode, and is held to its max_len" {
         xs: []const u32,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .xs = .{ .max_len = 2 } } };
     };
-    const capped = try wire.toWire(Capped, build.allocator(), region.base(), .{ .xs = xs });
+    const capped = try support.toWire(Capped, build.allocator(), region.memory(), .{ .xs = xs });
     try std.testing.expectError(error.LengthOutOfBounds, wire.encode(zerde.json, Capped, &spare, region.memory(), capped, &out.writer, .{}, .{}, .{}));
 }
 
@@ -558,7 +558,7 @@ test "encode counts an array and a union as containers, and holds a union's payl
     // The struct, the union's one-entry map and its payload: three levels.
     const Chosen = struct { choice: EncChoice };
     const pairs = try build.allocator().dupe(wire.Wire(EncPair), &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 }, .{ .a = 5, .b = 6 } });
-    const span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(pairs));
+    const span = try region.memory().spanOf(std.mem.sliceAsBytes(pairs));
     var chosen: wire.Wire(Chosen) = std.mem.zeroes(wire.Wire(Chosen));
     chosen.choice.tag = 0;
     chosen.choice.payload.pairs = .{ .offset = span.offset, .len = 2 };
@@ -576,11 +576,11 @@ test "encode counts an array and a union as containers, and holds a union's payl
     const LargeEntry = zerde.SortedMap(zerde.SortedMap(u8)).Entry;
     const keys = try build.allocator().dupe(u8, "abc");
     const small_entries = try build.allocator().alloc(wire.Wire(SmallEntry), 3);
-    for (small_entries, 0..) |*entry, index| entry.* = .{ .key = try wire.spanOf(region.base(), keys[index..][0..1]), .value = 1 };
-    const small_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(small_entries));
+    for (small_entries, 0..) |*entry, index| entry.* = .{ .key = try region.memory().spanOf(keys[index..][0..1]), .value = 1 };
+    const small_span = try region.memory().spanOf(std.mem.sliceAsBytes(small_entries));
     const large_entries = try build.allocator().alloc(wire.Wire(LargeEntry), 3);
-    for (large_entries, 0..) |*entry, index| entry.* = .{ .key = try wire.spanOf(region.base(), keys[index..][0..1]), .value = .{ .entries = .{ .offset = small_span.offset, .len = 1 } } };
-    const large_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(large_entries));
+    for (large_entries, 0..) |*entry, index| entry.* = .{ .key = try region.memory().spanOf(keys[index..][0..1]), .value = .{ .entries = .{ .offset = small_span.offset, .len = 1 } } };
+    const large_span = try region.memory().spanOf(std.mem.sliceAsBytes(large_entries));
     const limits = .{ .limits = .{ .max_depth = 8, .max_items = 100 } };
     var maps: wire.Wire(Nested) = .{ .m = .{ .entries = .{ .offset = large_span.offset, .len = 2 } } };
     try wire.encode(zerde.json, Nested, &spare, mem, maps, &out.writer, .{}, .{}, limits);

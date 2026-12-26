@@ -177,7 +177,7 @@ test "a packed struct with a check is checked on every read, and one with hooks 
     var region: Region = .{};
     var arena = std.heap.FixedBufferAllocator.init(&region.bytes);
     try std.testing.expectError(error.LowAboveHigh, support.decodeArena(zerde.json, Doc, &arena, region.base(), "{\"range\":18}", .{}, .{}));
-    const sink: wire.WireSink = .{ .base = 0, .memory = region.memory(), .arena = &arena };
+    const sink: wire.WireSink = .{ .memory = region.memory(), .arena = &arena };
     try std.testing.expectError(error.LowAboveHigh, sink.check(PackedChecked, arena.allocator(), &@as(u8, 0x12)));
     try sink.check(PackedChecked, arena.allocator(), &@as(u8, 0x21));
     // A hook wins over the integer form.
@@ -198,7 +198,7 @@ test "a packed struct on the wire is its backing integer, widened, and fromWire 
     var region: Region = .{};
     const memory = region.memory();
     const flags: PackedFlags = .{ .read = true, .level = 6 };
-    const as_wire = try wire.toWire(PackedFlags, arena_state.allocator(), region.base(), flags);
+    const as_wire = try support.toWire(PackedFlags, arena_state.allocator(), region.memory(), flags);
     try std.testing.expectEqual(@as(u8, @backingInt(flags)), as_wire);
     try std.testing.expectEqual(flags, try wire.fromWire(PackedFlags, null, arena_state.allocator(), memory, as_wire));
     // A set padding bit, an exhaustive enum's unnamed pattern, the same one nested.
@@ -212,7 +212,7 @@ test "a packed struct on the wire is its backing integer, widened, and fromWire 
     try std.testing.expectEqual(PackedNegative{ .a = -4 }, try wire.fromWire(PackedNegative, null, arena_state.allocator(), memory, -4));
     // A negative backing value through the wire and back.
     const negative: PackedSigned = .{ .low = 1, .high = -2 };
-    const negative_wire = try wire.toWire(PackedSigned, arena_state.allocator(), region.base(), negative);
+    const negative_wire = try support.toWire(PackedSigned, arena_state.allocator(), region.memory(), negative);
     try std.testing.expect(negative_wire < 0);
     try std.testing.expectEqual(negative, try wire.fromWire(PackedSigned, null, arena_state.allocator(), memory, negative_wire));
 }
@@ -327,7 +327,7 @@ test "a packed struct with an inferred backing integer round trips and is refuse
     var region: Region = .{};
     const memory = region.memory();
     const good: PackedInferred = .{ .a = 1, .b = 2 };
-    const as_wire = try wire.toWire(PackedInferred, arena_state.allocator(), region.base(), good);
+    const as_wire = try support.toWire(PackedInferred, arena_state.allocator(), region.memory(), good);
     try std.testing.expectEqual(@as(u8, 0x21), as_wire);
     try std.testing.expectEqual(good, try wire.fromWire(PackedInferred, null, arena_state.allocator(), memory, as_wire));
     try std.testing.expectError(error.InvalidValue, wire.fromWire(PackedInferredPadded, null, arena_state.allocator(), memory, 2));
