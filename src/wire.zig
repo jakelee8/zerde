@@ -80,15 +80,25 @@ pub const Span = extern struct {
 pub fn Opt(comptime V: type) type {
     return extern struct {
         present: u8,
-        value: V,
+        value: V align(memberAlign(V)),
     };
 }
 
 /// The layout of a `zerde.Timestamp`: seconds since 1970 and the nanoseconds after them.
 pub const Timestamp = extern struct {
-    seconds: i64,
+    seconds: i64 align(8),
     nanoseconds: u32,
 };
+
+/// The alignment of a member of the wire type `W`: 8 for a 64-bit integer or float and for an array of them, which some targets
+/// align to 4, so that a layout is the same on every target.
+fn memberAlign(comptime W: type) usize {
+    return switch (@typeInfo(W)) {
+        .int, .float => if (@bitSizeOf(W) == 64) 8 else @alignOf(W),
+        .array => |info| memberAlign(info.child),
+        else => @alignOf(W),
+    };
+}
 
 /// The fixed-layout type of schema type `T`.
 pub fn Wire(comptime T: type) type {
@@ -192,11 +202,13 @@ fn StructWire(comptime T: type) type {
     if (info.is_tuple) @compileError("a tuple has no wire layout: " ++ @typeName(T));
     comptime var names: [info.field_names.len][]const u8 = undefined;
     comptime var types: [info.field_names.len]type = undefined;
+    comptime var attrs: [info.field_names.len]std.builtin.Type.Struct.FieldAttributes = undefined;
     inline for (info.field_names, info.field_types, 0..) |name, FieldType, index| {
         names[index] = name;
         types[index] = Wire(FieldType);
+        attrs[index] = .{ .@"align" = memberAlign(types[index]) };
     }
-    return @Struct(.@"extern", null, &names, &types, &@splat(.{}));
+    return @Struct(.@"extern", null, &names, &types, &attrs);
 }
 
 fn UnionWire(comptime T: type) type {
@@ -205,17 +217,19 @@ fn UnionWire(comptime T: type) type {
     if (info.field_names.len > 256) @compileError("a wire union has at most 256 variants: " ++ @typeName(T));
     comptime var names: [info.field_names.len][]const u8 = undefined;
     comptime var types: [info.field_names.len]type = undefined;
+    comptime var attrs: [info.field_names.len]std.builtin.Type.Union.FieldAttributes = undefined;
     comptime var count = 0;
     inline for (info.field_names, info.field_types) |name, PayloadType| {
         if (PayloadType == void) continue;
         names[count] = name;
         types[count] = Wire(PayloadType);
+        attrs[count] = .{ .@"align" = memberAlign(types[count]) };
         count += 1;
     }
     const Payload = if (count == 0)
         extern union { unused: u8 }
     else
-        @Union(.@"extern", null, names[0..count], types[0..count], &@splat(.{}));
+        @Union(.@"extern", null, names[0..count], types[0..count], attrs[0..count]);
     return extern struct {
         tag: u8,
         payload: Payload,
@@ -800,15 +814,15 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
     switch (kind) {
         .list => {
             const element = comptime describe(@typeInfo(T).pointer.child, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element };
         },
         .array => {
             const element = comptime describe(@typeInfo(T).array.child, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element, .len = @typeInfo(T).array.len };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element, .len = @typeInfo(T).array.len };
         },
         .optional => {
             const element = comptime describe(@typeInfo(T).optional.child, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element, .value_offset = @offsetOf(W, "value") };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element, .value_offset = @offsetOf(W, "value") };
         },
         .@"struct" => {
             const info = reflect.fields(T, cfg);
@@ -817,7 +831,7 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
                 members[index] = .{ .name = field.name, .wire = field.wire, .offset = @offsetOf(W, field.name), .node = describe(field.type, cfg) };
             }
             const final = members;
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .members = &final };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .members = &final };
         },
         .@"union" => {
             const info = reflect.variants(T, cfg);
@@ -831,14 +845,14 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
                 };
             }
             const final = members;
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .members = &final, .value_offset = @offsetOf(W, "payload") };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .members = &final, .value_offset = @offsetOf(W, "payload") };
         },
         // The span of the pairs is at offset 0, and counts them.
         .sorted_map => {
             const element = comptime describe(T.Entry, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element };
         },
-        .bool, .int, .float, .text, .byte_string, .byte_array, .raw, .native, .timestamp, .pointer, .@"enum", .@"packed", .hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W) },
+        .bool, .int, .float, .text, .byte_string, .byte_array, .raw, .native, .timestamp, .pointer, .@"enum", .@"packed", .hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W) },
     }
 }
 

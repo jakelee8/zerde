@@ -1937,6 +1937,14 @@ MUTANTS = [
     ('wire.zig', '        assertStreamChecks(child.type,', '        if (child.role != .payload) assertStreamChecks(child.type,'),
     ('wire.zig', '        assertStreamChecks(child.type,', '        if (child.role != .value) assertStreamChecks(child.type,'),
     ('wire.zig', '    if (depth > limits.max_depth) return;\n    if (comptime reflect.kindOf(T)', '    if (comptime reflect.kindOf(T)'),
+    # the layout of a wire type is the same on every target
+    ('wire.zig', '.int, .float => if (@bitSizeOf(W) == 64) 8 else @alignOf(W),', '.int, .float => @alignOf(W),'),
+    ('wire.zig', '.array => |info| memberAlign(info.child),', '.array => @alignOf(W),'),
+    ('wire.zig', 'value: V align(memberAlign(V)),', 'value: V,'),
+    ('wire.zig', 'seconds: i64 align(8),', 'seconds: i64,'),
+    ('wire.zig', 'attrs[index] = .{ .@"align" = memberAlign(types[index]) };', 'attrs[index] = .{};'),
+    ('wire.zig', 'attrs[count] = .{ .@"align" = memberAlign(types[count]) };', 'attrs[count] = .{};'),
+    ('wire.zig', '.hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W) },', '.hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W) },'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

@@ -344,6 +344,16 @@ pub fn build(b: *std.Build) void {
         .{ .name = "yaml_suite_support", .module = yaml_suite_support_mod },
     }));
 
+    // The layout of a wire type is comptime, so a compile for 32-bit x86, which aligns a 64-bit integer to 4 bytes, checks it
+    // from any host, and without libc and code it takes no run.
+    const wire_align = b.addObject(.{ .name = "wire_align", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/wire_align.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux }),
+        .optimize = .debug,
+        .imports = &.{.{ .name = "zerde", .module = zerde_mod }},
+    }) });
+    suite.addPart("wire_align", &wire_align.step);
+
     // Each file is one compile. The files compile and run in parallel, and the tests of one file run in sequence, so the slow ones are in files of
     // their own.
     inline for (.{
