@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const typed = @import("typed.zig");
+const reflect = @import("reflect.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
 
 /// Global rename strategies understood by the typed layer.
@@ -93,11 +94,9 @@ pub fn unionRepr(comptime T: type) UnionRepr {
     return .external;
 }
 
-/// The compile errors of a union's representation: a call-site `union_repr`, and for an untagged union the options that name
-/// variants (its variants have no names on the wire).
-pub fn checkUnionRepr(comptime T: type, comptime cfg: anytype) void {
+/// The compile errors of an untagged union: the options that name variants (its variants have no names on the wire).
+pub fn checkUnionRepr(comptime T: type) void {
     comptime {
-        if (cfgHasField(cfg, "union_repr")) @compileError("union_repr is a property of the union type (`pub const serde = .{ .union_repr = .untagged }`), not of a call: " ++ @typeName(T));
         if (unionRepr(T) != .untagged) return;
         if (serdeHasField(T, "rename_all")) @compileError("an untagged union has no variant names, so rename_all has no meaning: " ++ @typeName(T));
         for (@typeInfo(T).@"union".field_names) |name| {
@@ -144,6 +143,21 @@ pub const Bounds = struct {
         return self.min_len == 0 and self.max_len == std.math.maxInt(usize) and self.min == null and self.max == null and self.elem == null and self.validate == null;
     }
 };
+
+/// The bounds of an item of a list, and of a value of a sorted map, whose own bounds are `bounds`: its `elem`.
+pub fn elemBounds(comptime bounds: Bounds) Bounds {
+    return if (bounds.elem) |elem| elem.* else .{};
+}
+
+/// The most bytes of a `Raw` item that a read takes, or null for no bound: its `max_len` and the limit of the read's config
+/// that holds for the item as a whole. A resumable read holds the item as it holds a string, to `max_string_len`. A whole
+/// read applies that one to each string inside the item and not to the item, which only `max_input_bytes` holds. So the size
+/// of a read and the read itself take it from here.
+pub fn rawLimit(resumable: bool, max_len: ?u64, max_string_len: ?u64, max_input_bytes: ?u64) ?u64 {
+    const whole = if (resumable) max_string_len else max_input_bytes;
+    const own = max_len orelse return whole;
+    return if (whole) |limit| @min(own, limit) else own;
+}
 
 // ---- structs by position ------------------------------------------------------------------------------------------
 
@@ -206,19 +220,10 @@ pub fn PackedInt(comptime T: type) type {
     return @typeInfo(T).@"struct".backing_integer.?;
 }
 
-/// The serde options that mean something for a struct's members only, which a packed struct does not have.
-const struct_only_options = [_][]const u8{ "rename_all", "fields", "extras", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "struct_repr" };
-
-/// The compile errors of a packed struct, over each field of it and of each packed struct nested in it.
+/// The compile errors of a packed struct that is written as its integer, over each field of it and of each packed struct
+/// nested in it. Its serde options are `checkConfig`'s.
 pub fn checkPacked(comptime T: type) void {
     const info = @typeInfo(T).@"struct";
-    if (comptime @hasDecl(T, "serde")) {
-        inline for (struct_only_options) |option| {
-            if (comptime serdeHasField(T, option)) {
-                @compileError("`" ++ option ++ "` applies to the members of a struct, and a packed struct is one integer: " ++ @typeName(T));
-            }
-        }
-    }
     inline for (info.field_names, info.field_types) |name, FieldType| {
         switch (@typeInfo(FieldType)) {
             .@"union" => @compileError("a packed union has no checked form, since its members are views of the same bits and the bits may name no value of one of them: " ++ @typeName(T) ++ "." ++ name),
@@ -389,24 +394,57 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 
 // ---- options that do nothing ----------------------------------------------------------------------------------------
 
-/// The options of a type's `serde`. A call takes them too, except `extras`.
+/// The options of a type's `serde`. A call takes them too, except those of a type only (`type_only`), as a policy for whatever
+/// it reaches, used or not; what its `fields` names, it has to find.
 const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
-const call_options = serde_options[0 .. serde_options.len - 1];
+
+/// The options that say what one type is, which no call states.
+const type_only = [_][]const u8{ "union_repr", "struct_repr", "extras" };
+
+/// Which options each kind of type has. A type states no other, and a packed struct, which is one integer, states none.
+const kind_options = .{
+    .@"struct" = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "struct_repr", "bytes", "fields", "extras" },
+    .@"union" = [_][]const u8{ "rename_all", "deny_null_lists", "union_repr", "bytes", "fields" },
+    .@"enum" = [_][]const u8{"enum_repr"},
+};
+
+/// Whether the type `T`, which declares a `serde`, has the option `option`: by its kind (`kind_options`), and `bytes` also by
+/// an encode hook, whose encoder takes the choice.
+fn hasOption(comptime T: type, comptime option: []const u8) bool {
+    if (typed.hasHook(T, "zerdeEncode") and std.mem.eql(u8, option, "bytes")) return true;
+    return switch (@typeInfo(T)) {
+        .@"struct" => !isPacked(T) and contains(&kind_options.@"struct", option),
+        .@"union" => contains(&kind_options.@"union", option),
+        .@"enum" => contains(&kind_options.@"enum", option),
+        else => false,
+    };
+}
+
+fn kindName(comptime T: type) []const u8 {
+    return switch (@typeInfo(T)) {
+        .@"struct" => if (isPacked(T)) "a packed struct" else "this struct",
+        .@"union" => "a union",
+        .@"enum" => "an enum",
+        else => "this type",
+    };
+}
+
 /// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
 const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
 const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_options;
 
 /// Refuses, when it is compiled, an option that no code would look at: a misspelled name, or a field that the type does not
 /// have. It covers the `serde` of every type that `T` reaches and the config of the call, so a limit is never dropped in silence.
-/// `hook` is the one that replaces the walk: `zerdeDecode` for a read, `zerdeEncode` for a write.
-pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []const u8) void {
+/// `direction` is `.read` or `.write`, whose hook replaces the walk.
+pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: reflect.Hooks) void {
     comptime {
         @setEvalBranchQuota(10_000_000);
-        const types = reachable(T, hook);
+        const types = reachable(T, direction);
         for (types) |Reached| {
             if (!hasSerde(Reached)) continue;
             for (fieldNames(@TypeOf(Reached.serde))) |option| {
                 if (!contains(&serde_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(Reached));
+                if (!hasOption(Reached, option)) @compileError("`" ++ option ++ "` is no option of " ++ kindName(Reached) ++ ": " ++ @typeName(Reached));
             }
             if (!serdeHasField(Reached, "fields")) continue;
             for (fieldNames(@TypeOf(Reached.serde.fields))) |name| {
@@ -420,9 +458,9 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []con
                 }
             }
         }
-        if (cfgHasField(cfg, "struct_repr")) @compileError("struct_repr is a property of the struct type (`pub const serde = .{ .struct_repr = .array }`), not of a call: " ++ @typeName(T));
         for (fieldNames(@TypeOf(cfg))) |option| {
-            if (!contains(call_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(T));
+            if (!contains(&serde_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(T));
+            if (contains(&type_only, option)) @compileError("`" ++ option ++ "` is an option of a type, not of a call: " ++ @typeName(T));
         }
         if (!cfgHasField(cfg, "fields")) return;
         for (fieldNames(@TypeOf(cfg.fields))) |name| {
@@ -562,26 +600,15 @@ pub fn isOneValue(comptime T: type) bool {
     return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp or typed.isNativeItem(T);
 }
 
-/// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with the
-/// hook `hook`, or a struct that `isOneValue` names.
-fn reachable(comptime T: type, comptime hook: []const u8) []const type {
+/// Every type a walk of `T` in the direction of `hooks` can come to, `T` first (`reflect.inside`).
+fn reachable(comptime T: type, comptime hooks: reflect.Hooks) []const type {
     var types: []const type = &.{T};
     var at: usize = 0;
     while (at < types.len) : (at += 1) {
-        const Reached = types[at];
-        if (typed.hasHook(Reached, hook)) continue;
-        const inner: []const type = switch (@typeInfo(Reached)) {
-            .optional => |info| &.{info.child},
-            .array => |info| &.{info.child},
-            .pointer => |info| &.{info.child},
-            .@"struct" => |info| if (isOneValue(Reached)) &.{} else info.field_types,
-            .@"union" => |info| info.field_types,
-            else => &.{},
-        };
-        for (inner) |Child| {
+        for (reflect.inside(types[at], hooks)) |inner| {
             for (types) |Known| {
-                if (Known == Child) break;
-            } else types = types ++ &[_]type{Child};
+                if (Known == inner.type) break;
+            } else types = types ++ &[_]type{inner.type};
         }
     }
     return types;
@@ -597,7 +624,8 @@ fn hasSerde(comptime T: type) bool {
 /// The type of the field or variant `name` of `T`, or null when it has none.
 fn memberType(comptime T: type, comptime name: []const u8) ?type {
     switch (@typeInfo(T)) {
-        .@"struct" => |info| if (!isOneValue(T) and !info.is_tuple and hasField(T, name)) return @FieldType(T, name),
+        // A sorted map is a map of its keys: `entries` is no member of it.
+        .@"struct" => |info| if (!isOneValue(T) and !typed.isSortedMap(T) and !info.is_tuple and hasField(T, name)) return @FieldType(T, name),
         .@"union" => |info| if (contains(info.field_names, name)) return @FieldType(T, name),
         else => {},
     }

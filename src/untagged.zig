@@ -49,12 +49,6 @@ pub fn formOf(comptime F: type) Form {
     return if (@hasDecl(F, "form")) F.form else .{};
 }
 
-/// How many levels of nesting a union adds to a walk that counts them: a tagged union is a container on the wire (a map of
-/// one entry) and an untagged union is not.
-pub fn unionDepth(comptime T: type) usize {
-    return if (comptime meta.unionRepr(T) == .untagged) 0 else 1;
-}
-
 /// What an untagged union does with the kinds of value.
 pub const Plan = struct {
     /// The kinds each variant takes, in declaration order.

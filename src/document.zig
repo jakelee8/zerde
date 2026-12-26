@@ -200,55 +200,37 @@ pub const Storage = struct {
     }
 
     /// Adds a member to a table of this document.
-    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, OutOfMemory }!void {
+    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, StringTooLong, OutOfMemory }!void {
         try self.count(2);
+        // Without a limit a parse pays one branch here, not a look at each node.
+        if (self.max_string_len != std.math.maxInt(usize)) {
+            if (key.bytes.len > self.max_string_len) return error.StringTooLong;
+            try self.checkStringLen(value);
+        }
         // Most tables of a long dotted path have one member, so the first takes the room of one.
         if (table.entries.capacity == 0) try table.entries.ensureTotalCapacityPrecise(self.allocator, 1);
         try table.add(self.allocator, key, value);
     }
 
     /// Adds an item to an array of this document.
-    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, OutOfMemory }!void {
+    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, StringTooLong, OutOfMemory }!void {
         try self.count(1);
+        if (self.max_string_len != std.math.maxInt(usize)) try self.checkStringLen(item);
         if (array.items.capacity == 0) try array.items.ensureTotalCapacityPrecise(self.allocator, 1);
         try array.items.append(self.allocator, item);
     }
 
-    /// The first place in the input of a key, a text or a local time, which a read keeps as its text, that is longer than
-    /// `max_string_len`; null when none is. These are slices of the input: a decoded string is held to the limit in `keep`.
-    /// One pass over the whole tree, so that a read that states no limit pays nothing while it parses.
-    fn tooLong(self: *const Storage, root: Node) ?[*]const u8 {
-        var first: ?[*]const u8 = self.longText(root);
-        var tables = self.tables;
-        while (tables) |table| : (tables = table.older) {
-            for (table.entries.items) |entry| {
-                if (entry.key.bytes.len > self.max_string_len) first = earlier(first, entry.key.bytes.ptr);
-                if (self.longText(entry.value)) |at| first = earlier(first, at);
-            }
-        }
-        var arrays = self.arrays;
-        while (arrays) |array| : (arrays = array.older) {
-            for (array.items.items) |item| {
-                if (self.longText(item)) |at| first = earlier(first, at);
-            }
-        }
-        return first;
-    }
-
-    /// Where the text of `node` starts, when it is longer than `max_string_len`.
-    fn longText(self: *const Storage, node: Node) ?[*]const u8 {
-        const text = switch (node) {
-            .string, .binary => |token| token.bytes,
-            .bool_word => |word| word.text,
-            .datetime => |time| if (time.offset) return null else time.text,
-            else => return null,
+    /// Refuses a node that is a text, a byte string or a local time, which a read keeps as its text, past `max_string_len`.
+    /// A string of the document comes into the tree by `addEntry`, `addItem` or as its root, and nowhere else is one checked:
+    /// the text a byte string is decoded from is none.
+    pub noinline fn checkStringLen(self: *const Storage, node: Node) error{StringTooLong}!void {
+        const len = switch (node) {
+            .string, .binary => |token| token.bytes.len,
+            .bool_word => |word| word.text.len,
+            .datetime => |time| if (time.offset) return else time.text.len,
+            else => return,
         };
-        return if (text.len > self.max_string_len) text.ptr else null;
-    }
-
-    fn earlier(first: ?[*]const u8, at: [*]const u8) [*]const u8 {
-        const other = first orelse return at;
-        return if (@intFromPtr(at) < @intFromPtr(other)) at else other;
+        if (len > self.max_string_len) return error.StringTooLong;
     }
 
     fn count(self: *Storage, items: usize) error{TooManyItems}!void {
@@ -262,9 +244,7 @@ pub const Storage = struct {
     }
 
     /// Takes over the bytes of `builder`, a string that is not in the input.
-    /// A decoded string has no place in the input to report, so it is held to `max_string_len` here, where the parser stands.
-    pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) (Allocator.Error || error{StringTooLong})![]const u8 {
-        if (builder.items.len > self.max_string_len) return error.StringTooLong;
+    pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) Allocator.Error![]const u8 {
         try self.strings.ensureUnusedCapacity(self.allocator, 1);
         const bytes = try builder.toOwnedSlice(self.allocator);
         self.strings.appendAssumeCapacity(bytes);
@@ -345,10 +325,6 @@ pub fn Deserializer(comptime Dialect: type) type {
             }
             try storage.count(1); // the root
             const parsed = try Dialect.parse(&storage, input, &offset);
-            if (comptime meta.namesLimit(@TypeOf(cfg), "max_string_len")) if (storage.tooLong(parsed.root)) |at| {
-                offset = @intFromPtr(at) - @intFromPtr(input.ptr);
-                return error.StringTooLong;
-            };
             return .{
                 .storage = storage,
                 .input = input,

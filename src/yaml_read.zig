@@ -246,9 +246,15 @@ const Parser = struct {
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
+        const first = self.current.?.content;
         const root = try self.parseBlock();
         // A line that no node took is misplaced, or continues a scalar that a comment ended.
         if (self.current != null) return error.InvalidYamlIndentation;
+        // A scalar root enters no collection that would check it.
+        self.storage.checkStringLen(root) catch |err| {
+            self.failure_offset = self.offsetOf(first);
+            return err;
+        };
         return .{ .root = root };
     }
 

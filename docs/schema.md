@@ -31,7 +31,14 @@ Supported typed-layer options today:
 - per-field `optional`: `.lenient` (the default), `.nullable` or `.absent`; see [Optional fields](#optional-fields)
 - per-field `min`, `max`, `min_len`, `max_len`, `elem`, `validate` and `validate_bytes`; see [Bounds and `check`](#bounds-and-check)
 
-An option that no code would look at is a compile error: a misspelled name (`deny_unknown_field`), `serde.fields` of a field that the type does not have, `optional` on a field that is not optional, and a bound that does not fit the field's type (`max` on a text). This holds for the `serde` of every type that the call reaches, for the call's own config and for the format's options, so a limit is never dropped in silence.
+An option is checked when the call is compiled, so a limit is never dropped in silence:
+
+- An option of a type is about that type, and its kind must have it. A struct takes `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `field_order`, `declared_in_order`, `struct_repr`, `bytes`, `fields` and `extras`. A union takes `rename_all`, `union_repr`, `bytes` and `fields`. An enum takes `enum_repr`. Any other is a compile error, such as `struct_repr` on an enum. A type with a `zerdeEncode` hook takes `bytes` too, which its encoder writes by.
+- A general option of a call (`bytes`, `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `field_order`, `declared_in_order`, `enum_repr`) is a policy for whatever the call reaches. It compiles for every type, also when no type that it reaches uses it, so one config serves many types.
+- An option of a call that names something (`fields.<name>`, and each option below it) has to find it, in some type that the call reaches.
+- A misspelled name (`deny_unknown_field`) is a compile error, and so is an option of a type only in a call (`struct_repr`, `union_repr`, `extras`).
+
+A field's options must fit the field: `optional` on a field that is not optional and a bound that does not fit its type (`max` on a text) are compile errors. A format's options that the format does not have are compile errors too. These rules hold for the `serde` of every type that the call reaches.
 
 An example with both levels:
 
@@ -299,7 +306,8 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 
 `zerde.reflect` describes a schema type as the typed layer sees it, for generators (declarations, grammars, printers) that should not re-derive its rules. Everything is comptime and takes the `cfg` that a read or write takes (`.{}` for none), because call-site overrides and `rename_all` change the wire form:
 
-- `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it).
+- `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `sorted_map`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it). `sorted_map` is a `SortedMap(V)`, a map of text keys to `V`, with no members either.
+- `inside(T, hooks)` gives the type and the role (`item`, `field`, `payload`, `key`, `value`, `target`) of each value inside a value of `T`; `hooks` (`.read`, `.write`, `.either`) says which hooks end the walk, and an extras field is marked. `children(T, bounds, cfg)` adds the bounds that a value of `T` with `bounds` gives each of them, and leaves out an extras field. `levels(T)` is 1 for a kind that opens a container and 0 for any other.
 - `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
 - `structRepr(T)` is `.map` or `.array`, a [struct by position](#structs-by-position), whose `wire` keys are the names a read takes in a map.
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.

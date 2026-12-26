@@ -210,6 +210,8 @@ const Suite = struct {
         "packed_tests",
         "property_tests",
         "union_tests",
+        "wire_kinds_lists_tests",
+        "wire_kinds_members_tests",
     };
 
     /// For a source that must not compile, which stops before any code is made.
@@ -344,6 +346,16 @@ pub fn build(b: *std.Build) void {
         .{ .name = "yaml_suite_support", .module = yaml_suite_support_mod },
     }));
 
+    // The layout of a wire type is comptime, so a compile for 32-bit x86, which aligns a 64-bit integer to 4 bytes, checks it
+    // from any host, and without libc and code it takes no run.
+    const wire_align = b.addObject(.{ .name = "wire_align", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/wire_align.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux }),
+        .optimize = .debug,
+        .imports = &.{.{ .name = "zerde", .module = zerde_mod }},
+    }) });
+    suite.addPart("wire_align", &wire_align.step);
+
     // Each file is one compile. The files compile and run in parallel, and the tests of one file run in sequence, so the slow ones are in files of
     // their own.
     inline for (.{
@@ -395,6 +407,8 @@ pub fn build(b: *std.Build) void {
         "untagged_wire_tests",
         "values_tests",
         "wire_encode_tests",
+        "wire_kinds_lists_tests",
+        "wire_kinds_members_tests",
         "wire_layout_tests",
         "wire_sizes_tests",
         "wire_tests",
@@ -415,7 +429,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/packed_enum_target_sized.zig", "no field is an enum of usize, isize or a C integer type: packed_enum_target_sized.Bad.w" },
         .{ "tests/compile_fail/packed_nested.zig", "so no field is usize, isize or a C integer type: packed_nested.Inner.c" },
         .{ "tests/compile_fail/packed_bounds.zig", "bounds do not apply to a packed struct, which is one integer: packed_bounds.Flags" },
-        .{ "tests/compile_fail/packed_serde.zig", "and a packed struct is one integer: packed_serde.Renamed" },
+        .{ "tests/compile_fail/packed_serde.zig", "`rename_all` is no option of a packed struct: packed_serde.Renamed" },
         .{ "tests/compile_fail/packed_wide.zig", "a backing integer of at most 64 bits: packed_wide.Wide" },
         .{ "tests/compile_fail/stream_check_text.zig", "and this one's struct holds some: stream_check_text.Checked" },
         .{ "tests/compile_fail/stream_check_list.zig", "and this one's struct holds some: stream_check_list.Checked" },
@@ -427,6 +441,13 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/stream_check_array.zig", "and this one's struct holds some: stream_check_array.Checked" },
         .{ "tests/compile_fail/stream_check_union.zig", "and this one's struct holds some: stream_check_union.Checked" },
         .{ "tests/compile_fail/stream_check_map.zig", "and this one's struct holds some: stream_check_map.Checked" },
+        .{ "tests/compile_fail/fields_sorted_map.zig", "a sorted map is a map of its keys and has no members: sorted.SortedMap(u8)" },
+        .{ "tests/compile_fail/stream_check_map_root.zig", "and this one's struct holds some: stream_check_map_root.Inner" },
+        .{ "tests/compile_fail/option_map_entries.zig", "serde.fields of this call names `entries`, which no type it reaches has: option_map_entries.Bad" },
+        .{ "tests/compile_fail/option_map_key.zig", "serde.fields of this call names `key`, which no type it reaches has: option_map_key.Bad" },
+        .{ "tests/compile_fail/option_map_value.zig", "serde.fields of this call names `value`, which no type it reaches has: option_map_value.Bad" },
+        .{ "tests/compile_fail/wire_raw_unbounded.zig", "has no bound a decode can rely on: typed.RawOf(.cbor)" },
+        .{ "tests/compile_fail/option_behind_decode_hook.zig", "`rename_al` is not a serde option: option_behind_decode_hook.Inner" },
         .{ "tests/compile_fail/stream_check_depth.zig", "and this one's struct holds some: stream_check_depth.Inner" },
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },
         .{ "tests/compile_fail/wire_wide_open_enum.zig", "a non-exhaustive enum on the wire needs a tag type of at most 64 bits: wire_wide_open_enum.Wide" },
@@ -454,6 +475,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/untagged_call_site_write.zig", "not of a call: untagged_call_site_write.Plain" },
         .{ "tests/compile_fail/untagged_optional_null_write.zig", "would read back as none: untagged_optional_null_write.Scalar" },
         .{ "tests/compile_fail/untagged_rename_all.zig", "has no variant names, so rename_all has no meaning: untagged_rename_all.Bad" },
+        .{ "tests/compile_fail/untagged_rename_write.zig", "has no variant names, so rename_all has no meaning: untagged_rename_write.Bad" },
         .{ "tests/compile_fail/untagged_key.zig", "has no variant names, so `key` of `text` has no meaning: untagged_key.Bad" },
         .{ "tests/compile_fail/untagged_target_usize.zig", "so the variant of a number would depend on the target: untagged_target_usize.Bad" },
         .{ "tests/compile_fail/untagged_target_isize.zig", "so the variant of a number would depend on the target: untagged_target_isize.Bad" },
@@ -468,8 +490,13 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/time_option.zig", "serde.fields of this call names `nanoseconds`, which no type it reaches has: time_option.Event" },
         .{ "tests/compile_fail/option_type.zig", "`deny_unknown_field` is not a serde option: option_type.Bad" },
         .{ "tests/compile_fail/option_type_nested.zig", "`rename` is not a serde option: option_type_nested.Bad" },
+        .{ "tests/compile_fail/option_kind_packed.zig", "`bytes` is no option of a packed struct: option_kind_packed.Bad" },
+        .{ "tests/compile_fail/option_kind_struct.zig", "`enum_repr` is no option of this struct: option_kind_struct.Bad" },
+        .{ "tests/compile_fail/option_kind_enum.zig", "`struct_repr` is no option of an enum: option_kind_enum.Bad" },
+        .{ "tests/compile_fail/option_kind_union.zig", "`deny_unknown_fields` is no option of a union: option_kind_union.Bad" },
+        .{ "tests/compile_fail/option_call_union_repr.zig", "not of a call: u8" },
         .{ "tests/compile_fail/option_call.zig", "`omit_nulls` is not a serde option: option_call.Bad" },
-        .{ "tests/compile_fail/option_call_extras.zig", "`extras` is not a serde option: option_call_extras.Bad" },
+        .{ "tests/compile_fail/option_call_extras.zig", "`extras` is an option of a type, not of a call: option_call_extras.Bad" },
         .{ "tests/compile_fail/option_field_name.zig", "serde.fields names `nam`, which is no field of: option_field_name.Bad" },
         .{ "tests/compile_fail/option_field_name_call.zig", "serde.fields of this call names `nam`, which no type it reaches has: option_field_name_call.Bad" },
         .{ "tests/compile_fail/option_field.zig", "`max_length` is not an option of a field: option_field.Bad" },
@@ -552,7 +579,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/by_position_key.zig", "a struct by position has no keys: by_position_key.Bad.a" },
         .{ "tests/compile_fail/by_position_absent.zig", "so a field of a struct by position is never absent: by_position_absent.Bad.a" },
         .{ "tests/compile_fail/by_position_call.zig", "not of a call: by_position_call.Bad" },
-        .{ "tests/compile_fail/by_position_packed.zig", "and a packed struct is one integer: by_position_packed.Bad" },
+        .{ "tests/compile_fail/by_position_packed.zig", "`struct_repr` is no option of a packed struct: by_position_packed.Bad" },
         .{ "tests/compile_fail/by_position_list_variant.zig", "so an untagged union cannot tell them apart (a tagged union can): by_position_list_variant.Bad" },
         .{ "tests/compile_fail/by_position_unbounded.zig", "set deny_unknown_fields: by_position_unbounded.Bad" },
     }) |case| {
