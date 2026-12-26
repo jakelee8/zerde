@@ -1959,7 +1959,7 @@ MUTANTS = [
     ('bin.zig', '_ = T;\n            try self.items_left.take(1);', '_ = T;\n            _ = self;'),
     ('bin.zig', 'if (len > self.max_string_len.get()) return error.StringTooLong;', ''),
     ('bin.zig', 'if (self.openDepth() >= self.max_depth.get()) return error.BinaryNestingTooDeep;', 'if (self.openDepth() >= self.array_stack.len) return error.BinaryNestingTooDeep;'),
-    ('zon_read.zig', 'if (input.len > max_slice_bytes) return error.InputTooLarge;', ''),
+    ('zon_read.zig', 'if (len > max_slice_bytes) return error.InputTooLarge;', '_ = len;'),
     ('zon_read.zig', 'try self.takeItems(1, token);', ''),
     ('zon_read.zig', 'try self.takeItems(fields.len, token);', ''),
     ('zon_read.zig', 'try self.checkStringLen(discard.fullCount(), token);', ''),

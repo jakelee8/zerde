@@ -32,6 +32,15 @@ pub const ReadConfig = struct {
 /// The longest slice, which the 32-bit indexes of Zig's parser need a bound on.
 const max_slice_bytes = 128 * 1024 * 1024;
 
+fn checkSliceLen(len: usize) error{InputTooLarge}!void {
+    if (len > max_slice_bytes) return error.InputTooLarge;
+}
+
+test "a slice has a fixed bound, at the length the parser's indexes allow" {
+    try checkSliceLen(max_slice_bytes);
+    try std.testing.expectError(error.InputTooLarge, checkSliceLen(max_slice_bytes + 1));
+}
+
 /// The most containers open at once, and the most tokens foreign to ZON a document may hold (`checkTokens`).
 const max_nesting = (meta.Limits{}).max_depth;
 
@@ -95,7 +104,7 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !ZonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    if (input.len > max_slice_bytes) return error.InputTooLarge;
+    try checkSliceLen(input.len);
     return ZonDeserializer(@TypeOf(cfg)).init(allocator, try allocator.dupeSentinel(u8, input, 0), cfg);
 }
 

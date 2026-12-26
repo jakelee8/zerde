@@ -675,4 +675,5 @@ test {
     _ = @import("wasm.zig");
     _ = @import("yaml.zig");
     _ = @import("zon.zig");
+    _ = @import("zon_read.zig");
 }
