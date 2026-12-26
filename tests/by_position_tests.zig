@@ -296,7 +296,7 @@ fn readInChunks(comptime T: type, arena: std.mem.Allocator, input: []const u8, c
     return decoder.finish();
 }
 
-const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 64 };
+const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
 
 test "a resumable read and write of a struct by position stop at every token" {
     // Longer than one window, so the write stops at many tokens of the arrays.
@@ -420,7 +420,7 @@ test "a wire read of a struct by position keeps its layout, and a strict one nee
         b: []const u8 = "def",
         pub const serde = .{ .struct_repr = .array };
     };
-    const limits = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8 };
+    const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } };
     const sizes = comptime wire.resumableRegionSizes(T, .{}, limits);
     var output: [sizes.output]u8 align(8) = undefined;
     const input = hex("8207626869");
@@ -510,7 +510,7 @@ test "a resumable read and the wire layout of a time and a literal in a struct b
         try std.testing.expectEqualDeep(value, try readInChunks(Doc, arena.allocator(), input, cut));
     }
 
-    const limits = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 16 };
+    const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 16 } };
     const sizes = comptime wire.regionSizes(zerde.cbor, Doc, .{}, limits);
     var output: [sizes.output]u8 align(8) = undefined;
     var scratch: [sizes.scratch]u8 = undefined;
@@ -547,7 +547,7 @@ test "a strict wire read of a struct by position charges no default, and a lenie
         pub const serde = .{ .struct_repr = .array, .deny_unknown_fields = true };
         pub fn check(_: @This()) !void {}
     };
-    const limits = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 64 };
+    const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
     inline for (.{ .{ With, Without }, .{ HoldsWith, HoldsWithout } }) |pair| {
         try std.testing.expectEqual(
             comptime wire.regionSizes(zerde.cbor, pair[1], .{}, limits),
@@ -559,7 +559,7 @@ test "a strict wire read of a struct by position charges no default, and a lenie
         );
     }
     // A lenient read takes the map, which may leave the default to be copied.
-    const lenient = .{ .max_string_len = 64, .max_items = 64, .max_input_bytes = 4096 };
+    const lenient = .{ .limits = .{ .max_string_len = 64, .max_items = 64, .max_input_bytes = 4096 } };
     const with = comptime wire.regionSizes(zerde.cbor, With, .{}, lenient);
     const without = comptime wire.regionSizes(zerde.cbor, Without, .{}, lenient);
     try std.testing.expect(with.output >= without.output + 5000);

@@ -125,19 +125,19 @@ pub fn Reader(comptime Config: type) type {
         }
 
         pub fn maxDepth(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_depth", @as(usize, cbor.max_nesting));
+            return meta.limitOf(self.cfg, "max_depth");
         }
 
         pub fn maxItems(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_items", @as(usize, std.math.maxInt(usize)));
+            return meta.limitOf(self.cfg, "max_items");
         }
 
         pub fn maxStringLen(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_string_len", @as(usize, std.math.maxInt(usize)));
+            return meta.limitOf(self.cfg, "max_string_len");
         }
 
         pub fn maxInputBytes(self: *const Self) usize {
-            return cbor.readOption(self.cfg, "max_input_bytes", (cbor.ReadConfig{}).max_input_bytes);
+            return meta.limitOf(self.cfg, "max_input_bytes");
         }
 
         /// The bytes the stream may still hold: what `max_input_bytes` allows past the bytes taken.

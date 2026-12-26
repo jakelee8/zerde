@@ -34,8 +34,8 @@ const Commit = struct {
     pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .effects = .{ .max_len = 4096 } } };
 };
 
-const read_cbor = .{ .mode = zerde.cbor.Mode.strict, .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 };
-const read_json = .{ .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 };
+const read_cbor = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 } };
+const read_json = .{ .limits = .{ .max_items = 40_000, .max_string_len = 1 << 20, .max_input_bytes = 8 << 20 } };
 
 const corpora = [_][]const u8{ @embedFile("wire_corpus_code"), @embedFile("wire_corpus_more_code"), @embedFile("wire_corpus_prose") };
 

@@ -254,13 +254,14 @@ Each `ReadConfig` has `limits: Limits = .{}` in place of its own copies. Each li
 
 - **Items** count as in CBOR: every value, containers included, and every key. The binary format has no keys and counts every value that it reads.
 - **Depth** is a lower number for the bound of 128 that each format has, at the places where that one holds. In TOML these are the arrays and inline tables of the parser, and each table that a read opens.
-- **String length** counts the decoded bytes of a text, a key or a byte string.
+- **String length** counts the decoded bytes of a text, a key or a byte string. The data of a native item that a `Value` or a field keeps counts as a byte string: a MessagePack extension other than a timestamp, a BSON binary, code, symbol, regular expression or namespace, what a CBOR tag holds and a TOML local time. An item of a fixed size, such as an ObjectId, does not count.
+- **Input bytes** bound what is read from a reader or a stream, and `wire.decode` applies them too. A slice is in memory already.
 
 The default and the upper bound of a limit are read from `Limits` in one place, for the readers and for the sizes. A `max_depth` above 128 is a compile error in both.
 
 A call that does not name a limit pays nothing: the reader looks for the name at compile time, as CBOR does now.
 
-ZON has 128 MiB as its default today, for slices too. Its reader gets the common default for a read from a reader. For a slice, 128 MiB stays as a fixed bound inside `zon_read.zig`, because Zig's parser uses 32-bit indexes.
+A ZON read from a reader takes the common default. A ZON slice has a fixed bound of 128 MiB inside `zon_read.zig` and no other, because Zig's parser uses 32-bit indexes.
 
 ## 14. A dynamic write with options
 

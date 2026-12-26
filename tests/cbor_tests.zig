@@ -140,7 +140,7 @@ test "a lenient struct read takes a key through tag 55799, as a union read does"
     try expectCborError(Probe, error.DuplicateField, &.{ 0xa1, 0x61, 'x', 0xa2, 0xc1, 0x61, 'x', 0x01, 0xc1, 0xd9, 0xd9, 0xf7, 0x61, 'x', 0x02 });
     try expectProfile(struct { r: zerde.cbor.Raw }, .{}, error.DuplicateField, &.{ 0xa1, 0x61, 'r', 0xa2, 0x61, 'x', 0x01, 0xd9, 0xd9, 0xf7, 0x61, 'x', 0x02 });
     // The tag head is counted once: map, tag, key and value are four items.
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x41, 0x00, 0x01 }, .{}, .{ .max_items = 4 });
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x41, 0x00, 0x01 }, .{}, .{ .limits = .{ .max_items = 4 } });
     // An unknown key behind the tag goes to the extras under its text.
     const extras = try zerde.cbor.parseSlice(WithExtras, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x64, 'n', 'a', 'm', 'e', 0x61, 'n', 0xd9, 0xd9, 0xf7, 0x61, 'z', 0x02 });
     defer zerde.free(allocator, extras);

@@ -108,7 +108,7 @@ test "the binary format holds a list of items without size to its input limit" {
     const Nothing = struct {};
     try std.testing.expectEqual(@as(usize, 1000), (try zerde.parseSlice(zerde.bin, []const Nothing, allocator, "\xe8\x07")).len);
     try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSlice(zerde.bin, []const Nothing, allocator, "\xff\xff\xff\xff\x0f"));
-    try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSliceWith(zerde.bin, []const Nothing, allocator, "\xe8\x07", .{}, .{ .max_input_bytes = 999 }));
+    try std.testing.expectError(error.LengthOutOfBounds, zerde.parseSliceWith(zerde.bin, []const Nothing, allocator, "\xe8\x07", .{}, .{ .limits = .{ .max_input_bytes = 999 } }));
 }
 
 test "a list that grows as it is read has every item, whole and in chunks" {
@@ -172,7 +172,7 @@ test "a resumable wire read allocates a long list once, so a region of the docum
         items: []const Item,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .items = .{ .max_len = 10_000 } } };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_items = 40_000, .max_string_len = 8, .max_input_bytes = 200_000 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 40_000, .max_string_len = 8, .max_input_bytes = 200_000 } };
     const sizes = comptime wire.resumableRegionSizes(T, .{}, read);
     // 10,000 spans take 80 KB, more than the first allocation of a list that grows.
     const items: [10_000]Item = @splat(.{ .s = "x" });

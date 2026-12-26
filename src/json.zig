@@ -31,14 +31,8 @@ pub const Raw = typed.RawOf(.json);
 
 /// Reader-side limits and aliasing policy.
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
+    limits: meta.Limits = .{},
     borrow_strings: bool = false,
-    /// Most containers open at once, at most 128 (`error.JsonNestingTooDeep`).
-    max_depth: usize = 128,
-    /// Most values in the whole input, object keys and values each counted (`error.TooManyItems`).
-    max_items: usize = std.math.maxInt(usize),
-    /// Longest string in bytes after its escapes are decoded (`error.StringTooLong`).
-    max_string_len: usize = std.math.maxInt(usize),
     /// Do not check that text is UTF-8 (`error.InvalidUtf8`): for an item known to be valid already,
     /// such as one this library wrote and a store authenticated, where checking again costs more than
     /// the rest of the read. Input that has not been checked once must not be read this way.
@@ -102,18 +96,10 @@ pub fn fieldOrderPolicy(comptime cfg: anytype) meta.FieldOrderPolicy {
     return .{};
 }
 
-/// The container stack is fixed at 128, so a larger `max_depth` cannot be honoured.
-fn checkLimits(comptime cfg: anytype) void {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_depth") and cfg.max_depth > 128) {
-        @compileError("max_depth is at most 128, the depth of the container stack");
-    }
-}
-
 /// Reader-backed deserializer. The reader payload is copied and owned by the backend.
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     var deserializer = JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
     deserializer.skipByteOrderMark();
     return deserializer;
@@ -122,7 +108,6 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
 /// Slice-backed deserializer. The raw bytes are borrowed from the caller.
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     var deserializer = JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
     deserializer.skipByteOrderMark();
     return deserializer;
@@ -534,9 +519,9 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
-                .parser = .{ .input = input, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
-                .max_depth = readLimit(cfg, "max_depth", 128),
-                .max_items = readLimit(cfg, "max_items", std.math.maxInt(usize)),
+                .parser = .{ .input = input, .max_string_len = meta.limitOf(cfg, "max_string_len"), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
+                .max_depth = meta.limitOf(cfg, "max_depth"),
+                .max_items = meta.limitOf(cfg, "max_items"),
                 .owns_input = owns_input,
                 .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
             };
@@ -1023,7 +1008,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
 /// text event is valid until the next call. The input must outlive the reader.
 pub fn pullReader(allocator: Allocator, input: []const u8, comptime cfg: anytype) !PullReader(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     return PullReader(@TypeOf(cfg)).init(allocator, input, cfg);
 }
 
@@ -1806,10 +1790,10 @@ pub fn canonicalize(allocator: Allocator, bytes: []const u8) ![]u8 {
     return canonicalizeWith(allocator, bytes, .{});
 }
 
-/// `canonicalize` with the read limits of a `ReadConfig`: `max_depth`, `max_items`, `max_string_len` and `max_input_bytes`
+/// `canonicalize` with the read limits of a `ReadConfig`: `limits`
 /// (`error.StreamTooLong`).
 pub fn canonicalizeWith(allocator: Allocator, bytes: []const u8, comptime read_cfg: anytype) ![]u8 {
-    if (bytes.len > effectiveMaxInputBytes(read_cfg)) return error.StreamTooLong;
+    if (bytes.len > meta.limitOf(read_cfg, "max_input_bytes")) return error.StreamTooLong;
     var reader = try sliceDeserializer(allocator, bytes, read_cfg);
     defer reader.deinit(allocator);
     return canonicalizeFrom(allocator, &reader);
@@ -2431,11 +2415,6 @@ fn quotedName(comptime name: []const u8) []const u8 {
     return &literal;
 }
 
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return 16 * 1024 * 1024;
-}
-
 /// A member of an extras object being written: its key literal and value text, and where the next member starts.
 const ExtraMember = struct { key: []const u8, value: []const u8, next: usize };
 
@@ -2459,7 +2438,6 @@ pub fn itemScratch(comptime n: u64) u64 {
 /// own object, which is large (the container stack), and `itemScratch`.
 pub fn pullReaderScratch(comptime cfg: anytype, comptime n: u64) u64 {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     const object = @sizeOf(JsonDeserializer(@TypeOf(cfg))) + @alignOf(JsonDeserializer(@TypeOf(cfg))) - 1;
     return object + itemScratch(n);
 }
@@ -2546,11 +2524,6 @@ fn parseFiniteFloat(comptime T: type, slice: []const u8) error{ InvalidNumber, F
     const value = float_text.parsePlain(T, slice) catch return error.InvalidNumber;
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;
-}
-
-fn readLimit(cfg: anytype, comptime name: []const u8, default: usize) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), name)) return @field(cfg, name);
-    return default;
 }
 
 fn effectiveBorrowStrings(cfg: anytype) bool {

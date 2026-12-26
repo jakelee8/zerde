@@ -15,7 +15,7 @@ const StringToken = typed.StringToken;
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
+    limits: meta.Limits = .{},
     borrow_strings: bool = false,
     /// Skips the UTF-8 check of text and keys, for input that has been checked already.
     trusted_text: bool = false,
@@ -42,7 +42,7 @@ pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BinSerializer(@
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BinDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     return BinDeserializer(@TypeOf(cfg)).initOwned(input, cfg);
 }
 
@@ -191,25 +191,35 @@ pub fn BinDeserializer(comptime Config: type) type {
         pointer_depth: usize = 0,
         /// What the lists of items that take no input have claimed of `max_input_bytes`.
         claimed: usize = 0,
+        max_depth: meta.Held(Config, "max_depth"),
+        max_string_len: meta.Held(Config, "max_string_len"),
+        /// What is left of `max_items`: each value that is read takes one.
+        items_left: meta.Held(Config, "max_items"),
 
         const Self = @This();
 
         fn initBorrowed(input: []const u8, cfg: Config) Self {
-            return .{
-                .input = input,
-                .cfg = cfg,
-                .owns_input = false,
-                .can_borrow_strings = effectiveBorrowStrings(cfg),
-            };
+            return init(input, cfg, false);
         }
 
         fn initOwned(input: []const u8, cfg: Config) Self {
+            return init(input, cfg, true);
+        }
+
+        fn init(input: []const u8, cfg: Config, owns_input: bool) Self {
             return .{
                 .input = input,
                 .cfg = cfg,
-                .owns_input = true,
-                .can_borrow_strings = false,
+                .owns_input = owns_input,
+                .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
+                .max_depth = .of(cfg),
+                .max_string_len = .of(cfg),
+                .items_left = .of(cfg),
             };
+        }
+
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.max_string_len.get();
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -251,25 +261,30 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         fn checkNesting(self: *Self) !void {
-            if (self.openDepth() >= self.array_stack.len) return error.BinaryNestingTooDeep;
+            if (self.openDepth() >= self.max_depth.get()) return error.BinaryNestingTooDeep;
         }
 
-        /// A list whose items take no input is held by no byte of it. All of them together may take `max_input_bytes`,
+        /// A list whose items take no input is held by no byte of it. All of them together may take `limits.max_input_bytes`,
         /// each item counted with the `weight` of its memory, and as one at least.
         pub fn claimFreeItems(self: *Self, count: usize, weight: usize) !void {
-            if (count > (effectiveMaxInputBytes(self.cfg) - self.claimed) / weight) return error.LengthOutOfBounds;
+            if (count > (meta.limitOf(self.cfg, "max_input_bytes") - self.claimed) / weight) return error.LengthOutOfBounds;
             self.claimed += count * weight;
         }
 
+        /// A null counts as a value; a value that is present is counted when it is read.
         pub fn readOptionalPresent(self: *Self) !bool {
             return switch (try self.readByte()) {
-                0x00 => false,
+                0x00 => {
+                    try self.items_left.take(1);
+                    return false;
+                },
                 0x01 => true,
                 else => error.InvalidOptionalTag,
             };
         }
 
         pub fn readBool(self: *Self) !bool {
+            try self.items_left.take(1);
             return switch (try self.readByte()) {
                 0x00 => false,
                 0x01 => true,
@@ -278,9 +293,15 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn readInt(self: *Self, comptime T: type) !T {
+            try self.items_left.take(1);
+            return self.decodeInt(T);
+        }
+
+        /// The integer of `readInt`, which a time and a tag are made of.
+        fn decodeInt(self: *Self, comptime T: type) !T {
             return switch (@typeInfo(T)) {
                 .comptime_int => blk: {
-                    const value = try self.readInt(i64);
+                    const value = try self.decodeInt(i64);
                     break :blk value;
                 },
                 .int => |info| blk: {
@@ -297,8 +318,13 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn readFloat(self: *Self, comptime T: type) !T {
+            try self.items_left.take(1);
+            return self.decodeFloat(T);
+        }
+
+        fn decodeFloat(self: *Self, comptime T: type) !T {
             return switch (@typeInfo(T)) {
-                .comptime_float => @as(T, @floatCast(try self.readFloat(f64))),
+                .comptime_float => @as(T, @floatCast(try self.decodeFloat(f64))),
                 .float => |info| switch (info.bits) {
                     16 => @as(T, @bitCast(try self.readLittle(u16))),
                     32 => @as(T, @bitCast(try self.readLittle(u32))),
@@ -311,17 +337,20 @@ pub fn BinDeserializer(comptime Config: type) type {
 
         pub fn readEnumTag(self: *Self, comptime T: type) !T {
             const tag_type = @typeInfo(T).@"enum".tag_type;
+            // A union's tag counts as the union, whose payload counts for itself.
             const raw = try self.readInt(tag_type);
             return std.enums.fromInt(T, raw) orelse error.InvalidEnumTag;
         }
 
         pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
             _ = allocator;
-            const seconds = try self.readInt(i64);
-            return Timestamp.join(seconds, try self.readInt(u32));
+            try self.items_left.take(1);
+            const seconds = try self.decodeInt(i64);
+            return Timestamp.join(seconds, try self.decodeInt(u32));
         }
 
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
+            try self.items_left.take(1);
             const token = try self.readLengthPrefixedBytes(allocator);
             if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(token.bytes)) return error.InvalidUtf8;
             return token;
@@ -330,6 +359,7 @@ pub fn BinDeserializer(comptime Config: type) type {
         /// A byte field is a byte string, and nothing else (`typed.ByteItem`).
         pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
             _ = max;
+            try self.items_left.take(1);
             return .{ .bytes = try self.readLengthPrefixedBytes(allocator) };
         }
 
@@ -343,6 +373,7 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn beginArrayLen(self: *Self) !?usize {
+            try self.items_left.take(1);
             const len = try self.readLen();
             try self.checkNesting();
             self.array_stack[self.array_stack_len] = .{ .remaining = len };
@@ -366,8 +397,8 @@ pub fn BinDeserializer(comptime Config: type) type {
         }
 
         pub fn beginStructOrdered(self: *Self, comptime T: type) !void {
-            _ = self;
             _ = T;
+            try self.items_left.take(1);
         }
 
         pub fn endStructOrdered(self: *Self, comptime T: type) !void {
@@ -378,6 +409,7 @@ pub fn BinDeserializer(comptime Config: type) type {
         fn readLengthPrefixedBytes(self: *Self, allocator: Allocator) !StringToken {
             _ = allocator;
             const len = try self.readLen();
+            if (len > self.max_string_len.get()) return error.StringTooLong;
             if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
             const bytes = self.input[self.index .. self.index + len];
             self.index += len;
@@ -550,11 +582,6 @@ fn writeLittle(writer: *std.Io.Writer, value: anytype) !void {
         buffer[index] = @as(u8, @truncate(value >> @as(std.math.Log2Int(Int), @intCast(index * 8))));
     }
     try writer.writeAll(&buffer);
-}
-
-fn effectiveMaxInputBytes(cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return (ReadConfig{}).max_input_bytes;
 }
 
 fn effectiveBorrowStrings(cfg: anytype) bool {

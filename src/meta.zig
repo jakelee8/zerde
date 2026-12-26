@@ -473,7 +473,8 @@ fn checkFieldOptions(comptime T: type, comptime Options: type) void {
     }
 }
 
-/// Refuses, when it is compiled, a format option that `Config` does not have; `extra` names those a function reads besides.
+/// Refuses, when it is compiled, a format option that `Config` does not have, and in its `limits` one that `Limits` does not
+/// have or a `max_depth` above its default; `extra` names the options a function reads besides.
 pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra: []const []const u8) void {
     comptime {
         @setEvalBranchQuota(100_000);
@@ -482,7 +483,75 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
                 @compileError("`" ++ option ++ "` is not an option of: " ++ @typeName(Config));
             }
         }
+        if (!hasField(@TypeOf(cfg), "limits")) return;
+        for (fieldNames(@TypeOf(cfg.limits))) |name| {
+            if (!hasField(Limits, name)) @compileError("`" ++ name ++ "` is not a limit of: " ++ @typeName(Limits));
+        }
+        if (limitOf(cfg, "max_depth") > (Limits{}).max_depth) {
+            @compileError(std.fmt.comptimePrint("max_depth is at most {d}, the depth of the container stacks", .{(Limits{}).max_depth}));
+        }
     }
+}
+
+// ---- limits of a read ----------------------------------------------------------------------------------------------
+
+/// What a read takes at most. Each `ReadConfig` has them as `limits`, and each holds in every format:
+/// `.{ .limits = .{ .max_depth = 8 } }`. A read whose config does not name a limit does not count for it.
+pub const Limits = struct {
+    /// Most bytes of input that a read from a reader, or of a stream in chunks, takes.
+    max_input_bytes: usize = 16 * 1024 * 1024,
+    /// Most containers open at once, at most the default, which the container stacks have room for.
+    max_depth: usize = 128,
+    /// Most items in the whole input: every value, containers included, and every key.
+    max_items: usize = std.math.maxInt(usize),
+    /// Longest text, key or byte string in bytes, as decoded.
+    max_string_len: usize = std.math.maxInt(usize),
+};
+
+/// Whether a read config of type `Config` names the limit `name` in its `limits`.
+pub fn namesLimit(comptime Config: type, comptime name: []const u8) bool {
+    return comptime hasField(Config, "limits") and hasField(@FieldType(Config, "limits"), name);
+}
+
+/// The limit `name` of `cfg`: what it names, else the default of `Limits`.
+pub inline fn limitOf(cfg: anytype, comptime name: []const u8) usize {
+    if (comptime namesLimit(@TypeOf(cfg), name)) return @field(cfg.limits, name);
+    return @field(Limits{}, name);
+}
+
+/// Every limit of `cfg` (`limitOf`).
+pub fn limitsOf(cfg: anytype) Limits {
+    return .{
+        .max_input_bytes = limitOf(cfg, "max_input_bytes"),
+        .max_depth = limitOf(cfg, "max_depth"),
+        .max_items = limitOf(cfg, "max_items"),
+        .max_string_len = limitOf(cfg, "max_string_len"),
+    };
+}
+
+/// A limit that a reader holds only where its config names it, so that a read that does not is compiled with the default.
+pub fn Held(comptime Config: type, comptime name: []const u8) type {
+    return struct {
+        pub const named = namesLimit(Config, name);
+        value: if (named) usize else void,
+
+        pub inline fn of(cfg: Config) @This() {
+            return .{ .value = if (comptime named) @field(cfg.limits, name) else {} };
+        }
+
+        pub inline fn get(self: @This()) usize {
+            if (comptime named) return self.value;
+            return @field(Limits{}, name);
+        }
+
+        /// Takes `count` items from those that are left of `max_items`.
+        pub inline fn take(self: *@This(), count: usize) error{TooManyItems}!void {
+            comptime std.debug.assert(std.mem.eql(u8, name, "max_items"));
+            if (comptime !named) return;
+            if (count > self.value) return error.TooManyItems;
+            self.value -= count;
+        }
+    };
 }
 
 /// Whether the walk treats the struct `T` as one value and not by its fields: a packed struct, a `Raw`, a `ByteString`, a

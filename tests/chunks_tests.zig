@@ -111,7 +111,7 @@ const ChunkWire = struct {
 };
 
 test "a resumable decode into the wire layout holds a Raw, a sorted map and its keys in the bound of the region" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 200, .max_input_bytes = 4096 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 200, .max_input_bytes = 4096 } };
     const meta = sampleChunkMeta();
     var value: ChunkWire = undefined;
     inline for (@typeInfo(ChunkWire).@"struct".field_names) |name| @field(value, name) = @field(meta, name);
@@ -119,7 +119,7 @@ test "a resumable decode into the wire layout holds a Raw, a sorted map and its 
     try std.testing.expect(used > value.raw.bytes.len);
     // The Raw and the keys are charged: without a bound for the Raw's string the type has none, and the bound follows the config.
     const sizes = comptime wire.resumableRegionSizes(ChunkWire, .{}, read);
-    const lenient = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 200, .max_input_bytes = 1024 };
+    const lenient = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 200, .max_input_bytes = 1024 } };
     try std.testing.expect(wire.resumableRegionSizes(ChunkWire, .{}, lenient).output <= sizes.output);
     try std.testing.expect(sizes.output > wire.regionSizes(zerde.cbor, ChunkWire, .{}, read).output);
 }
@@ -198,8 +198,8 @@ test "a resumable read keeps to the limits of the config across chunks" {
     };
     // {"v": [[1, 2], [3]]}: the heads are the map, its key, the array, two arrays inside it and three numbers: eight items, three containers deep.
     const nested = [_]u8{ 0xa1, 0x61, 'v', 0x82, 0x82, 0x01, 0x02, 0x81, 0x03 };
-    const items_ok = .{ .mode = zerde.cbor.Mode.strict, .max_items = 8 };
-    const items_short = .{ .mode = zerde.cbor.Mode.strict, .max_items = 7 };
+    const items_ok = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 8 } };
+    const items_short = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 7 } };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -211,8 +211,8 @@ test "a resumable read keeps to the limits of the config across chunks" {
     for (1..nested.len) |cut| try one_by_one.append(allocator, cut);
     try std.testing.expectError(error.TooManyItems, readInChunks(Nested, .{}, items_short, arena, &nested, one_by_one.items));
     // Depth: the map, the array and the arrays inside it are three containers.
-    _ = try readInChunks(Nested, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_depth = 3 }, arena, &nested, &.{5});
-    try expectRefusedInChunks(Nested, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_depth = 2 }, error.CborNestingTooDeep, &nested);
+    _ = try readInChunks(Nested, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 3 } }, arena, &nested, &.{5});
+    try expectRefusedInChunks(Nested, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 2 } }, error.CborNestingTooDeep, &nested);
 
     // A string over max_string_len, and over a field's own max_len, which says which.
     const Texts = struct {
@@ -222,11 +222,11 @@ test "a resumable read keeps to the limits of the config across chunks" {
     };
     // Keys of a map are in order of their encoded form: "plain" (5) before "capped" (6).
     const texts = [_]u8{ 0xa2, 0x65, 'p', 'l', 'a', 'i', 'n', 0x64, 'a', 'b', 'c', 'd', 0x66, 'c', 'a', 'p', 'p', 'e', 'd', 0x60 };
-    try expectRefusedInChunks(Texts, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 3 }, error.StringTooLong, &texts);
+    try expectRefusedInChunks(Texts, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 3 } }, error.StringTooLong, &texts);
     const capped_long = [_]u8{ 0xa2, 0x65, 'p', 'l', 'a', 'i', 'n', 0x60, 0x66, 'c', 'a', 'p', 'p', 'e', 'd', 0x63, 'a', 'b', 'c' };
-    try expectRefusedInChunks(Texts, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8 }, error.LengthOutOfBounds, &capped_long);
+    try expectRefusedInChunks(Texts, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8 } }, error.LengthOutOfBounds, &capped_long);
     // max_len under max_string_len is the field's error; over it, the config's.
-    try expectRefusedInChunks(Texts, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 2 }, error.StringTooLong, &capped_long);
+    try expectRefusedInChunks(Texts, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 2 } }, error.StringTooLong, &capped_long);
 
     // The stream is bounded by max_input_bytes whatever the chunks are, and exactly that much is accepted.
     const Scalar = struct {
@@ -234,14 +234,14 @@ test "a resumable read keeps to the limits of the config across chunks" {
         pub const serde = .{ .deny_unknown_fields = true };
     };
     const scalar = [_]u8{ 0xa1, 0x61, 'n', 0x05 };
-    _ = try readInChunks(Scalar, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_input_bytes = scalar.len }, arena, &scalar, &.{ 1, 2, 3 });
-    try std.testing.expectError(error.InputTooLarge, readInChunks(Scalar, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_input_bytes = scalar.len - 1 }, arena, &scalar, &.{ 1, 2, 3 }));
-    var decoder = zerde.resumable.Decoder(Scalar, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_input_bytes = scalar.len }).init(.{}, arena);
+    _ = try readInChunks(Scalar, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_input_bytes = scalar.len } }, arena, &scalar, &.{ 1, 2, 3 });
+    try std.testing.expectError(error.InputTooLarge, readInChunks(Scalar, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_input_bytes = scalar.len - 1 } }, arena, &scalar, &.{ 1, 2, 3 }));
+    var decoder = zerde.resumable.Decoder(Scalar, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_input_bytes = scalar.len } }).init(.{}, arena);
     try std.testing.expect(!(try decoder.feed(scalar[0..3])));
     try std.testing.expectError(error.InputTooLarge, decoder.feed(&[_]u8{ 0x05, 0x00 }));
     // A container that claims more than the stream may still hold is refused at its head, as the whole read refuses one that
     // claims more than the input has.
-    try std.testing.expectError(error.UnexpectedEndOfInput, readInChunks(Nested, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_input_bytes = nested.len - 1 }, arena, &nested, one_by_one.items));
+    try std.testing.expectError(error.UnexpectedEndOfInput, readInChunks(Nested, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_input_bytes = nested.len - 1 } }, arena, &nested, one_by_one.items));
 }
 
 test "a resumable read refuses a length the stream cannot hold before it allocates for it" {
@@ -252,7 +252,7 @@ test "a resumable read refuses a length the stream cannot hold before it allocat
     };
     // A list of a million items, and a string of a million bytes, in a stream that may be 4 KiB.
     const list_claim = [_]u8{ 0xa1, 0x64, 'l', 'i', 's', 't', 0x9a, 0x00, 0x0f, 0x42, 0x40 };
-    const small = .{ .mode = zerde.cbor.Mode.strict, .max_input_bytes = 4096 };
+    const small = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_input_bytes = 4096 } };
     const text_claim = [_]u8{ 0xa1, 0x64, 't', 'e', 'x', 't', 0x7a, 0x00, 0x0f, 0x42, 0x40 };
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     for ([_][]const u8{ &list_claim, &text_claim }) |input| {
@@ -383,7 +383,7 @@ test "a resumable read of a type that wraps each container in an optional and tw
         defer input.deinit(allocator);
         for (0..depth - 1) |_| try input.appendSlice(allocator, &.{ 0xa1, 0x65, 'i', 'n', 'n', 'e', 'r' });
         try input.append(allocator, 0xa0);
-        const read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = depth };
+        const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = depth } };
         var arena_state = std.heap.ArenaAllocator.init(allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -558,11 +558,11 @@ test "a resumable read of a Raw keeps to its bounds, and the containers of one a
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .a = .{ .max_len = 16 } } };
     };
     const both = [_]u8{ 0xa2, 0x61, 'a', 0x81, 0x81, 0x80, 0x61, 'b', 0x81, 0x81, 0x60 };
-    const four = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 4 };
+    const four = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 4 } };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     for (0..both.len + 1) |cut| _ = try readInChunks(Both, .{}, four, arena_state.allocator(), &both, &.{cut});
-    try expectRefusedInChunks(Both, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_depth = 3 }, error.CborNestingTooDeep, &both);
+    try expectRefusedInChunks(Both, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 3 } }, error.CborNestingTooDeep, &both);
 }
 
 test "a resumable decoder says when the value is complete, refuses what follows it, and repeats an error" {
@@ -608,7 +608,7 @@ test "a resumable decode charges the strings and the Raw it copies, and its regi
         s: []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .s = .{ .max_len = 500 } } };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 1000 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 1000 } };
     // The whole-input strict read keeps nothing in the output for either; the resumable one copies them.
     try std.testing.expect(wire.regionSizes(zerde.cbor, CopiedRaw, .{}, read).output < 1000);
     try std.testing.expect(wire.resumableRegionSizes(CopiedRaw, .{}, read).output >= 1000);
@@ -691,8 +691,8 @@ test "a resumable read counts the items of the whole stream where it reads them,
     const mixed = [_]u8{ 0xa2, 0x61, 'a', 0x81, 0x01, 0x61, 'b', 0x02 };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    _ = try readInChunks(Budget, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_items = 6 }, arena_state.allocator(), &mixed, &.{4});
-    try expectRefusedInChunks(Budget, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_items = 5 }, error.TooManyItems, &mixed);
+    _ = try readInChunks(Budget, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 6 } }, arena_state.allocator(), &mixed, &.{4});
+    try expectRefusedInChunks(Budget, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 5 } }, error.TooManyItems, &mixed);
     // A list that claims more items than the budget has left is refused at its head, with nothing allocated for it.
     const Big = struct {
         list: []const u64,
@@ -701,7 +701,7 @@ test "a resumable read counts the items of the whole stream where it reads them,
     const claim = [_]u8{ 0xa1, 0x64, 'l', 'i', 's', 't', 0x9a, 0x00, 0x0f, 0x42, 0x40 };
     var counting = std.testing.FailingAllocator.init(arena_state.allocator(), .{});
     for (0..claim.len + 1) |cut| {
-        const got = chunkedOutcome(Big, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_items = 100 }, counting.allocator(), &claim, &.{cut});
+        const got = chunkedOutcome(Big, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 100 } }, counting.allocator(), &claim, &.{cut});
         try std.testing.expectEqual(error.TooManyItems, got.err);
     }
     try std.testing.expectEqual(@as(usize, 0), counting.allocated_bytes);

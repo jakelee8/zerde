@@ -42,7 +42,7 @@ const ObjectFieldLookup = typed.ObjectFieldLookup;
 pub const FieldCase = meta.FieldCase;
 
 /// Most containers that may be open at once, in a typed read and in a skipped value alike.
-pub const max_nesting = 128;
+pub const max_nesting = (meta.Limits{}).max_depth;
 
 /// The tag of self-described CBOR (RFC 8949 §3.4.6), which has no meaning to a reader.
 const self_described_tag = 55799;
@@ -64,7 +64,7 @@ pub const MapKeyKind = enum { unsigned, negative, bytes, text, array, map, tagge
 pub const SimpleKind = enum { boolean, null_value, undefined_value, unassigned };
 
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
+    limits: meta.Limits = .{},
     borrow_strings: bool = false,
     /// Refuse NaN and the infinities in any float, including in skipped values and keys
     /// (`error.NonFiniteFloat`). RFC 8949 §3.3 makes them values, so the default reads them; a
@@ -97,12 +97,6 @@ pub const ReadConfig = struct {
     /// the read. Bytes that are not UTF-8 are then handed on as text, so it is never for input that
     /// has not been checked once.
     trusted_text: bool = false,
-    /// Most containers open at once, at most `max_nesting`.
-    max_depth: usize = max_nesting,
-    /// Most data items in the whole input, map keys and values each counted (`error.TooManyItems`).
-    max_items: usize = std.math.maxInt(usize),
-    /// Longest text or byte string in bytes, after its chunks are joined (`error.StringTooLong`).
-    max_string_len: usize = std.math.maxInt(usize),
 };
 
 /// Which encodings a read accepts.
@@ -271,14 +265,12 @@ pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) CborSerializer(
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !CborDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     return CborDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !CborDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     return CborDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
 
@@ -634,10 +626,10 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The encoded form of a key, which a type that declares its fields in order is checked against (`typed.assertDeclaredOrder`).
         pub const keyEncoder = encodeKey;
 
-        /// A read whose configuration does not name `mode` is lenient, and one that does not name `max_items` counts no
+        /// A read whose configuration does not name `mode` is lenient, and one that does not name `limits.max_items` counts no
         /// items: both are decided when it is compiled, so the default read carries no check for either on each head.
         const may_be_strict = meta.hasField(Config, "mode");
-        const counts_items = meta.hasField(Config, "max_items");
+        const counts_items = meta.namesLimit(Config, "max_items");
         const restricts_tags = meta.hasField(Config, "allowed_tags");
         const restricts_keys = meta.hasField(Config, "allowed_key_kinds");
         const restricts_simple = meta.hasField(Config, "allowed_simple_values");
@@ -677,9 +669,9 @@ pub fn CborDeserializer(comptime Config: type) type {
                 .key_kinds = allowedKinds(Config, cfg, "allowed_key_kinds", MapKeyKind),
                 .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
                 .trusted_text = readOption(cfg, "trusted_text", false),
-                .max_depth = limit(cfg, "max_depth", max_nesting),
-                .max_items = limit(cfg, "max_items", std.math.maxInt(usize)),
-                .max_string_len = limit(cfg, "max_string_len", std.math.maxInt(usize)),
+                .max_depth = meta.limitOf(cfg, "max_depth"),
+                .max_items = meta.limitOf(cfg, "max_items"),
+                .max_string_len = meta.limitOf(cfg, "max_string_len"),
             };
         }
 
@@ -2059,10 +2051,9 @@ pub fn validateScratch(comptime n: u64) u64 {
 /// the reader holds at a time, joined from its chunks, which is at most the item.
 pub fn pullReaderScratch(comptime cfg: anytype, comptime n: u64) u64 {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     const object = @sizeOf(CborDeserializer(@TypeOf(cfg))) + @alignOf(CborDeserializer(@TypeOf(cfg))) - 1;
     if (readOption(cfg, "mode", Mode.lenient) == .strict) return object;
-    return object + itemScratch(n, @min(limit(cfg, "max_depth", max_nesting), n / 4 + 1)) + n;
+    return object + itemScratch(n, @min(meta.limitOf(cfg, "max_depth"), n / 4 + 1)) + n;
 }
 
 /// `validate`, refusing -0.0 (`error.NegativeZero`) when `refuse_zero`, for an item inside `depth` open containers.
@@ -2400,7 +2391,6 @@ fn moreItems(input: []const u8, index: *usize) !bool {
 /// unless they were in chunks, and are valid until the next call. The input must outlive the reader.
 pub fn pullReader(allocator: Allocator, input: []const u8, comptime cfg: anytype) !PullReader(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     return PullReader(@TypeOf(cfg)).init(allocator, input, cfg);
 }
 
@@ -3341,25 +3331,9 @@ fn writeBigEndian(writer: *std.Io.Writer, value: anytype) !void {
     try writer.writeAll(&buffer);
 }
 
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return (ReadConfig{}).max_input_bytes;
-}
-
 pub fn readOption(cfg: anytype, comptime name: []const u8, default: anytype) @TypeOf(default) {
     if (comptime meta.hasField(@TypeOf(cfg), name)) return @field(cfg, name);
     return default;
-}
-
-fn limit(cfg: anytype, comptime name: []const u8, default: usize) usize {
-    return readOption(cfg, name, default);
-}
-
-/// The container stack is fixed at `max_nesting`, so a larger `max_depth` cannot be honoured.
-fn checkLimits(comptime cfg: anytype) void {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_depth") and cfg.max_depth > max_nesting) {
-        @compileError("max_depth is at most 128, the depth of the container stack");
-    }
 }
 
 /// Whether a head with a length argument is written in the fewest bytes (RFC 8949 §4.2.1).

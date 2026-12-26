@@ -677,12 +677,12 @@ test "canonicalize refuses what the reader refuses" {
 }
 
 test "canonicalizeWith applies the read limits" {
-    try std.testing.expectError(error.JsonNestingTooDeep, json.canonicalizeWith(allocator, "[[[1]]]", .{ .max_depth = 2 }));
-    try expectCanonicalizeWith("[[[1]]]", "[ [ [ 1 ] ] ]", .{ .max_depth = 3 });
-    try std.testing.expectError(error.TooManyItems, json.canonicalizeWith(allocator, "[1,2,3]", .{ .max_items = 3 }));
-    try std.testing.expectError(error.StringTooLong, json.canonicalizeWith(allocator, "\"abcd\"", .{ .max_string_len = 3 }));
-    try std.testing.expectError(error.StreamTooLong, json.canonicalizeWith(allocator, "[1,2,3]", .{ .max_input_bytes = 6 }));
-    try expectCanonicalizeWith("[1,2,3]", "[1, 2, 3]", .{ .max_input_bytes = 9 });
+    try std.testing.expectError(error.JsonNestingTooDeep, json.canonicalizeWith(allocator, "[[[1]]]", .{ .limits = .{ .max_depth = 2 } }));
+    try expectCanonicalizeWith("[[[1]]]", "[ [ [ 1 ] ] ]", .{ .limits = .{ .max_depth = 3 } });
+    try std.testing.expectError(error.TooManyItems, json.canonicalizeWith(allocator, "[1,2,3]", .{ .limits = .{ .max_items = 3 } }));
+    try std.testing.expectError(error.StringTooLong, json.canonicalizeWith(allocator, "\"abcd\"", .{ .limits = .{ .max_string_len = 3 } }));
+    try std.testing.expectError(error.StreamTooLong, json.canonicalizeWith(allocator, "[1,2,3]", .{ .limits = .{ .max_input_bytes = 6 } }));
+    try expectCanonicalizeWith("[1,2,3]", "[1, 2, 3]", .{ .limits = .{ .max_input_bytes = 9 } });
     var deep: [300]u8 = undefined;
     @memset(deep[0..129], '[');
     @memset(deep[129..258], ']');

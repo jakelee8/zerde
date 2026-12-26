@@ -178,21 +178,21 @@ test "every CBOR entry point applies mode, limits and refuse_non_finite" {
     const nan = [_]u8{ 0xa1, 0x61, 'a', 0xf9, 0x7e, 0x00 };
     try std.testing.expectError(error.NonFiniteFloat, zerde.cbor.parseSliceAliasedWith(struct { a: f64 }, allocator, &nan, .{}, .{ .refuse_non_finite = true }));
     const text = [_]u8{ 0xa1, 0x61, 'a', 0x63, 'x', 'y', 'z' };
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceAliasedWith(struct { a: []const u8 }, allocator, &text, .{}, .{ .max_string_len = 2 }));
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceAliasedWith(OneA, allocator, &.{ 0xa1, 0x61, 'a', 0x01 }, .{}, .{ .max_items = 1 }));
-    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceAliasedWith(struct { a: zerde.cbor.Raw }, allocator, &.{ 0xa1, 0x61, 'a', 0x81, 0x01 }, .{}, .{ .max_depth = 1 }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceAliasedWith(struct { a: []const u8 }, allocator, &text, .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceAliasedWith(OneA, allocator, &.{ 0xa1, 0x61, 'a', 0x01 }, .{}, .{ .limits = .{ .max_items = 1 } }));
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceAliasedWith(struct { a: zerde.cbor.Raw }, allocator, &.{ 0xa1, 0x61, 'a', 0x81, 0x01 }, .{}, .{ .limits = .{ .max_depth = 1 } }));
 }
 
 test "an array in a map inside a CBOR key counts each of its items once" {
     // {{[1]: 2}: 3} is six items.
     const input = [_]u8{ 0xa1, 0xa1, 0x81, 0x01, 0x02, 0x03 };
-    _ = try zerde.cbor.parseSliceWith(struct {}, allocator, &input, .{}, .{ .max_items = 6 });
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(struct {}, allocator, &input, .{}, .{ .max_items = 5 }));
+    _ = try zerde.cbor.parseSliceWith(struct {}, allocator, &input, .{}, .{ .limits = .{ .max_items = 6 } });
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(struct {}, allocator, &input, .{}, .{ .limits = .{ .max_items = 5 } }));
 }
 
 test "every JSON entry point applies the limits" {
     const input = "{\"a\":1}";
-    const limits = .{ .max_items = 1 };
+    const limits = .{ .limits = .{ .max_items = 1 } };
     const E = error.TooManyItems;
     try std.testing.expectError(E, zerde.json.parseSliceWith(OneA, allocator, input, .{}, limits));
     try std.testing.expectError(E, zerde.json.parseSliceAliasedWith(OneA, allocator, input, .{}, limits));
@@ -212,8 +212,8 @@ test "every JSON entry point applies the limits" {
     }) |_| {}
     try std.testing.expect(failed);
     // Depth and string length reach the aliased read too.
-    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceAliasedWith(struct { a: zerde.json.Raw }, allocator, "{\"a\":[1]}", .{}, .{ .max_depth = 1 }));
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceAliasedWith(struct { a: []const u8 }, allocator, "{\"a\":\"xyz\"}", .{}, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceAliasedWith(struct { a: zerde.json.Raw }, allocator, "{\"a\":[1]}", .{}, .{ .limits = .{ .max_depth = 1 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceAliasedWith(struct { a: []const u8 }, allocator, "{\"a\":\"xyz\"}", .{}, .{ .limits = .{ .max_string_len = 2 } }));
     try std.testing.expectEqual(@as(u8, 1), (try zerde.json.parseSliceAliasedWith(OneA, allocator, input, .{}, .{})).a);
 }
 

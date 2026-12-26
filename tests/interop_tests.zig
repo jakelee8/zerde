@@ -410,17 +410,17 @@ test "a byte list is held to max_len and max_string_len as a byte string is" {
     inline for (.{ zerde.json, zerde.cbor }) |Format| {
         const input = if (Format == zerde.json) "[1,2,3]" else "\x83\x01\x02\x03";
         inline for (.{ zerde.ByteString, [3]u8 }) |T| {
-            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, call, .{ .max_string_len = 2 }));
+            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, call, .{ .limits = .{ .max_string_len = 2 } }));
         }
     }
     // The count stops at the limit, before a later item is read.
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, .{ .limits = .{ .max_string_len = 2 } }));
     // The smaller limit names the error.
-    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .max_string_len = 2 });
+    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .limits = .{ .max_string_len = 2 } });
     try std.testing.expectError(error.StringTooLong, read);
     // A list whose length is stated and passes both is named as a byte string of that length is.
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, .{ .max_string_len = 2 }));
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, .{ .limits = .{ .max_string_len = 2 } }));
 }
 
 test "a diagnostic names the item of a byte list" {
@@ -458,7 +458,7 @@ test "a wire read of the largest list of bytes fits the size of a byte string, w
     const json = "{\"b\":[" ++ items ++ "]}";
     // A size needs a bound of the field or of the config (`max_len` or `max_string_len`); in the last case that bound is far
     // above what the input can hold, so `max_input_bytes` is what the size is computed from.
-    inline for (.{ .{ Bounded, .{} }, .{ Free, .{ .max_string_len = 1000 } }, .{ Free, .{ .max_string_len = 1 << 30, .max_input_bytes = json.len } } }) |case| {
+    inline for (.{ .{ Bounded, .{} }, .{ Free, .{ .limits = .{ .max_string_len = 1000 } } }, .{ Free, .{ .limits = .{ .max_string_len = 1 << 30, .max_input_bytes = json.len } } } }) |case| {
         const bound = comptime zerde.wire.maxArenaSize(zerde.json, case[0], .{}, case[1]);
         const used = try support.decodeWithin(zerde.json, case[0], bound, json, case[1]);
         try std.testing.expect(used >= 1000 and used <= bound);

@@ -97,11 +97,11 @@ test "a CBOR pull reader checks what a typed read does" {
     var tagged = try zerde.cbor.pullReader(allocator, &.{ 0xc1, 0x00 }, .{});
     defer tagged.deinit();
     try std.testing.expectError(error.UnexpectedTag, tagged.next());
-    var deep = try zerde.cbor.pullReader(allocator, &.{ 0x81, 0x81, 0x00 }, .{ .max_depth = 1 });
+    var deep = try zerde.cbor.pullReader(allocator, &.{ 0x81, 0x81, 0x00 }, .{ .limits = .{ .max_depth = 1 } });
     defer deep.deinit();
     _ = try deep.next();
     try std.testing.expectError(error.CborNestingTooDeep, deep.next());
-    var many = try zerde.cbor.pullReader(allocator, &.{ 0x82, 0x01, 0x02 }, .{ .max_items = 2 });
+    var many = try zerde.cbor.pullReader(allocator, &.{ 0x82, 0x01, 0x02 }, .{ .limits = .{ .max_items = 2 } });
     defer many.deinit();
     _ = try many.next();
     _ = try many.next();
@@ -163,7 +163,7 @@ test "a JSON pull reader checks syntax, UTF-8, limits and trailing text" {
     var bad = try zerde.json.pullReader(allocator, "\"\xff\"", .{});
     defer bad.deinit();
     try std.testing.expectError(error.InvalidUtf8, bad.next());
-    var deep = try zerde.json.pullReader(allocator, "[[1]]", .{ .max_depth = 1 });
+    var deep = try zerde.json.pullReader(allocator, "[[1]]", .{ .limits = .{ .max_depth = 1 } });
     defer deep.deinit();
     _ = try deep.next();
     try std.testing.expectError(error.JsonNestingTooDeep, deep.next());
@@ -190,18 +190,18 @@ test "a JSON pull reader checks syntax, UTF-8, limits and trailing text" {
 
 test "a pull reader counts each item once against max_items" {
     // A map, a key and its value are three items; an array key is refused, so keys are scalars.
-    var reader = try zerde.cbor.pullReader(allocator, &.{ 0xa1, 0x01, 0x00 }, .{ .max_items = 3 });
+    var reader = try zerde.cbor.pullReader(allocator, &.{ 0xa1, 0x01, 0x00 }, .{ .limits = .{ .max_items = 3 } });
     defer reader.deinit();
     while (try reader.next()) |_| {}
-    var tight = try zerde.cbor.pullReader(allocator, &.{ 0xa1, 0x01, 0x00 }, .{ .max_items = 2 });
+    var tight = try zerde.cbor.pullReader(allocator, &.{ 0xa1, 0x01, 0x00 }, .{ .limits = .{ .max_items = 2 } });
     defer tight.deinit();
     _ = try tight.next();
     _ = try tight.next();
     try std.testing.expectError(error.TooManyItems, tight.next());
-    var json = try zerde.json.pullReader(allocator, "{\"a\":[1]}", .{ .max_items = 4 });
+    var json = try zerde.json.pullReader(allocator, "{\"a\":[1]}", .{ .limits = .{ .max_items = 4 } });
     defer json.deinit();
     while (try json.next()) |_| {}
-    var json_tight = try zerde.json.pullReader(allocator, "{\"a\":[1]}", .{ .max_items = 3 });
+    var json_tight = try zerde.json.pullReader(allocator, "{\"a\":[1]}", .{ .limits = .{ .max_items = 3 } });
     defer json_tight.deinit();
     _ = try json_tight.next();
     _ = try json_tight.next();
@@ -647,7 +647,7 @@ test "a decode hook reads under the read's mode and limits" {
     // Strict CBOR refuses an indefinite array inside a hook, as it does anywhere.
     try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.parseSliceWith(Doc, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x65, 'm', 'a', 'y', 'b', 'e', 0x9f, 0xff, 0x64, 'c', 'm', 'd', 's', 0x80 }, .{}, strict));
     // A depth limit counts the container the hook opens.
-    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(Doc, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x65, 'm', 'a', 'y', 'b', 'e', 0x80, 0x64, 'c', 'm', 'd', 's', 0x80 }, .{}, .{ .max_depth = 1 }));
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(Doc, allocator, &.{ 0xa3, 0x62, 'i', 'd', 0x01, 0x65, 'm', 'a', 'y', 'b', 'e', 0x80, 0x64, 'c', 'm', 'd', 's', 0x80 }, .{}, .{ .limits = .{ .max_depth = 1 } }));
 }
 
 /// A wire type that owns memory, with a hook to release it.

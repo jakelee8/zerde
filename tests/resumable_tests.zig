@@ -247,7 +247,7 @@ test "a resumable read and write size their buffers by a union's names on the wi
         pub const serde = .{ .deny_unknown_fields = true };
     };
     const value: T = .{ .list = &.{ .{ .maxRetryCount = 3 }, .{ .other = 4 }, .plainVariantName } };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_items = 64, .max_string_len = 256, .max_input_bytes = 1024 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 256, .max_input_bytes = 1024 } };
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });

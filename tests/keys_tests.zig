@@ -49,7 +49,7 @@ test "figures: a field's own limit against the config's" {
         s: []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .s = .{ .max_len = 100 } } };
     };
-    try std.testing.expectEqual(@as(usize, 50 + 256), wire.maxArenaSize(zerde.json, Both, .{}, .{ .max_string_len = 50 }));
+    try std.testing.expectEqual(@as(usize, 50 + 256), wire.maxArenaSize(zerde.json, Both, .{}, .{ .limits = .{ .max_string_len = 50 } }));
 }
 
 test "a union that recurses through a list is charged down to max_depth and no further" {
@@ -57,7 +57,7 @@ test "a union that recurses through a list is charged down to max_depth and no f
         t: RecTree,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const cfg = .{ .max_depth = 11, .max_items = 64 };
+    const cfg = .{ .limits = .{ .max_depth = 11, .max_items = 64 } };
     const bound = comptime wire.maxArenaSize(zerde.cbor, Holder3, .{}, cfg);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
@@ -89,7 +89,7 @@ const Holder60 = struct {
 };
 
 test "a union key of 60 or 200 characters, escaped or chunked, leaves nothing behind it: 300 elements fit the bound" {
-    const cfg = .{ .max_items = 400, .max_string_len = 256 };
+    const cfg = .{ .limits = .{ .max_items = 400, .max_string_len = 256 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Holder60, .{}, cfg);
     // JSON: every character of the key an escape (\u0061), then a payload of 300 numbers.
     var json_input: std.ArrayList(u8) = .empty;
@@ -155,7 +155,7 @@ const WideNames = struct {
 };
 
 test "a struct's field names, escaped or chunked, are matched without being allocated, before a 300-element payload" {
-    const cfg = .{ .max_items = 400, .max_string_len = 256 };
+    const cfg = .{ .limits = .{ .max_items = 400, .max_string_len = 256 } };
     const bound = comptime wire.maxArenaSize(zerde.json, WideNames, .{}, cfg);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
@@ -259,8 +259,8 @@ test "a key read without allocating is as strictly checked as one that is alloca
     // A chunk of another kind, text that is not UTF-8 in a definite key, and a key past max_string_len in escapes.
     try std.testing.expectError(error.InvalidStringChunk, zerde.cbor.parseSlice(Holder5, allocator, &.{ 0xa1, 0x61, 'u', 0xa1, 0x7f, 0x41, 'a', 0xff, 0x07 }));
     try std.testing.expectError(error.InvalidUtf8, zerde.cbor.parseSlice(Holder5, allocator, &.{ 0xa1, 0x61, 'u', 0xa1, 0x61, 0xff, 0x07 }));
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Holder5, allocator, "{\"u\":{\"\\u0061\\u0062\\u0063\\u0064\":7}}", .{}, .{ .max_string_len = 3 }));
-    const ok = try zerde.json.parseSliceWith(Holder5, allocator, "{\"u\":{\"\\u0061\\u0062\\u0063\\u0064\":7}}", .{}, .{ .max_string_len = 4 });
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Holder5, allocator, "{\"u\":{\"\\u0061\\u0062\\u0063\\u0064\":7}}", .{}, .{ .limits = .{ .max_string_len = 3 } }));
+    const ok = try zerde.json.parseSliceWith(Holder5, allocator, "{\"u\":{\"\\u0061\\u0062\\u0063\\u0064\":7}}", .{}, .{ .limits = .{ .max_string_len = 4 } });
     try std.testing.expectEqual(@as(u8, 7), ok.u.abcd);
 }
 
@@ -278,7 +278,7 @@ test "a key no field declares is refused as it is read, and allocates nothing" {
     // (In an arena of 16 bytes, under the 24 a record of the key would take.)
     try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, 16, &.{ 0xa1, 0x63, 'z', 'z', 'z', 0x01 }, .{}));
     try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, 16, &.{ 0xa1, 0x05, 0x01 }, .{}));
-    try std.testing.expectError(error.StringTooLong, decodeWithin(zerde.cbor, Tiny200, bound, chunked.items, .{ .max_string_len = 100 }));
+    try std.testing.expectError(error.StringTooLong, decodeWithin(zerde.cbor, Tiny200, bound, chunked.items, .{ .limits = .{ .max_string_len = 100 } }));
     // Where members are not denied the key is checked and recorded as before: a repeated unknown key is refused.
     const Open = struct {
         a: u8,
@@ -297,8 +297,8 @@ test "an escaped string ends at max_string_len, and a long key is no name, in JS
         pub const serde = .{ .deny_unknown_fields = true };
     };
     // The run after the last escape is what takes the key over the limit.
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Holder6, allocator, "{\"u\":{\"\\u0061bcd\":7}}", .{}, .{ .max_string_len = 3 }));
-    const exact = try zerde.json.parseSliceWith(Holder6, allocator, "{\"u\":{\"\\u0061bcd\":7}}", .{}, .{ .max_string_len = 4 });
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Holder6, allocator, "{\"u\":{\"\\u0061bcd\":7}}", .{}, .{ .limits = .{ .max_string_len = 3 } }));
+    const exact = try zerde.json.parseSliceWith(Holder6, allocator, "{\"u\":{\"\\u0061bcd\":7}}", .{}, .{ .limits = .{ .max_string_len = 4 } });
     try std.testing.expectEqual(@as(u8, 7), exact.u.abcd);
     // The characters that fit are not a name when more follow: "abcd" then "e" is not "abcd".
     try std.testing.expectError(error.InvalidEnumTag, zerde.json.parseSlice(Holder6, allocator, "{\"u\":{\"ab\\u0063\\u0064\\u0065\":7}}"));

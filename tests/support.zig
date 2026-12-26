@@ -115,7 +115,7 @@ pub const Resumed = struct {
     pub const serde = .{ .fields = .{ .tail = .{ .optional = .absent } } };
 };
 
-pub const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 256 };
+pub const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } };
 
 /// The value `input` reads as when it arrives in pieces cut at `cuts` (ascending offsets), from an arena.
 pub fn readInChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) !T {

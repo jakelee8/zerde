@@ -430,9 +430,9 @@ test "max_items counts the keys and values of a TOML and a YAML document, as in 
         .{ zerde.json, "{\"a\":[1,2],\"t\":{\"b\":3}}" }, .{ zerde.toml, "a = [1, 2]\n[t]\nb = 3\n" }, .{ zerde.toml, "a = [1, 2]\nt.b = 3\n" }, .{ zerde.yaml, "a: [1, 2]\nt:\n  b: 3\n" }, .{ zerde.yaml, "a:\n  - 1\n  - 2\nt:\n  b: 3\n" },
     }) |case| {
         const Items = struct { a: [2]u16, t: struct { b: u8 } };
-        const got = try zerde.parseSliceWith(case[0], Items, allocator, case[1], .{}, .{ .max_items = 9 });
+        const got = try zerde.parseSliceWith(case[0], Items, allocator, case[1], .{}, .{ .limits = .{ .max_items = 9 } });
         try std.testing.expectEqual(@as(u8, 3), got.t.b);
-        try std.testing.expectError(error.TooManyItems, zerde.parseSliceWith(case[0], Items, allocator, case[1], .{}, .{ .max_items = 8 }));
+        try std.testing.expectError(error.TooManyItems, zerde.parseSliceWith(case[0], Items, allocator, case[1], .{}, .{ .limits = .{ .max_items = 8 } }));
     }
 }
 

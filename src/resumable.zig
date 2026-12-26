@@ -122,11 +122,8 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const ty
 
 /// The deepest nesting a read of `cfg` allows, which fixes the size of its state.
 fn depthOf(comptime cfg: anytype) usize {
-    if (comptime @hasField(@TypeOf(cfg), "max_depth")) {
-        if (cfg.max_depth > cbor.max_nesting) @compileError("max_depth is at most 128, the depth of the container stack");
-        return cfg.max_depth;
-    }
-    return cbor.max_nesting;
+    comptime meta.checkOptions(cbor.ReadConfig, cfg, &.{});
+    return meta.limitOf(cfg, "max_depth");
 }
 
 /// The frames a read holds while it is in a value of type `T` until it reaches the first container inside, that one included: an
