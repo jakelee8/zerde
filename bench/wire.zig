@@ -169,8 +169,7 @@ fn measureStreams(io: std.Io, out: *std.Io.Writer, allocator: std.mem.Allocator,
         var chunks: usize = 0;
         start = std.Io.Clock.Timestamp.now(io, .awake);
         for (0..iterations) |_| {
-            var decoder: wire.Resumable(Commit, .{}, read_cbor) = undefined;
-            decoder.init(region, @intFromPtr(region.ptr));
+            var decoder: wire.Resumable(Commit, .{}, read_cbor) = .init(region, @intFromPtr(region.ptr));
             var at: usize = 0;
             chunks = 0;
             while (at < stored.len) {
@@ -200,8 +199,7 @@ fn measureStreams(io: std.Io, out: *std.Io.Writer, allocator: std.mem.Allocator,
         var used: usize = 0;
         start = std.Io.Clock.Timestamp.now(io, .awake);
         for (0..iterations) |_| {
-            var decoder: wire.StreamResumable(Commit, .{}, read_cbor) = undefined;
-            decoder.init(stream_region, @intFromPtr(stream_region.ptr));
+            var decoder: wire.StreamResumable(Commit, .{}, read_cbor) = .init(stream_region, @intFromPtr(stream_region.ptr));
             var at: usize = 0;
             while (at < stored.len) {
                 const end = @min(at + chunk_len, stored.len);

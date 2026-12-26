@@ -155,13 +155,13 @@ pub fn raw(comptime Sink: type, comptime T: type, allocator: Allocator, deserial
     if (!leaf.started) {
         // No item is longer than what the stream may still hold, so neither is its buffer, whatever it grows through.
         const limit = meta.rawLimit(true, bounds.max_len, deserializer.maxStringLen(), null).?;
-        rc.scan = .{ .allocator = allocator, .cap = @intCast(@min(limit, deserializer.inputLeft())) };
+        rc.scan = .{ .cap = @intCast(@min(limit, deserializer.inputLeft())) };
         leaf.started = true;
     }
-    try deserializer.scanItem(&rc.scan);
+    try deserializer.scanItem(allocator, &rc.scan);
     try cbor.verifyStrict(rc.scan.buf[0..rc.scan.filled], !deserializer.trustedText());
     try typed.checkLength(bounds, rc.scan.filled);
-    const bytes = try rc.scan.finish();
+    const bytes = try rc.scan.finish(allocator);
     leaf.* = .{};
     // The block comes off the end of the output arena, which has no region of its own for it, and is given back at once.
     if (comptime bounds.validate != null) try typed.runValidate(Sink, bounds, allocator, bytes);
@@ -361,7 +361,7 @@ fn beginItems(s: anytype, comptime Item: type, allocator: Allocator, level: *Rea
     // The bytes the stream still holds are not known, only what its limit allows.
     level.cap = if (comptime @hasDecl(@TypeOf(s), "fixed_regions")) count else sizing.firstItems(count, @sizeOf(Item), null, 1);
     const items = try allocator.alloc(Item, level.cap);
-    s.fresh(items);
+    @TypeOf(s).fresh(items);
     level.items = @ptrCast(items.ptr);
     level.count = count;
     level.phase = 1;

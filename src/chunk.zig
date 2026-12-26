@@ -39,12 +39,12 @@ fn headRoom(initial: u8) usize {
     });
 }
 
-/// An item being copied out as it is read: its bytes in `buf` (grown through `allocator`, never past `cap`), and
+/// An item being copied out as it is read: its bytes in `buf` (never past `cap`), and
 /// where the scan is in it. The state is `remaining` for each open container and the bytes of a string still to
-/// come: a fixed size, whatever the item.
+/// come: a fixed size, whatever the item. The allocator of `buf` is an argument of each call that grows it, so the scan holds
+/// no address inside a decoder that moves.
 pub fn RawScan(comptime depth: usize) type {
     return struct {
-        allocator: Allocator,
         buf: []u8 = &.{},
         filled: usize = 0,
         cap: usize,
@@ -60,12 +60,12 @@ pub fn RawScan(comptime depth: usize) type {
 
         /// Room for `n` bytes more at `filled`: `error.LengthOutOfBounds` past `cap`, else the buffer grows by half
         /// again, or to what is needed. A buffer that is the allocator's last allocation grows where it is.
-        fn room(self: *Self, n: usize) ![]u8 {
+        fn room(self: *Self, allocator: Allocator, n: usize) ![]u8 {
             const needed = std.math.add(usize, self.filled, n) catch return error.LengthOutOfBounds;
             if (needed > self.cap) return error.LengthOutOfBounds;
             if (needed > self.buf.len) {
                 const grown = @max(needed, @min(self.cap, self.buf.len + self.buf.len / 2 + 64));
-                self.buf = try self.allocator.realloc(self.buf, grown);
+                self.buf = try allocator.realloc(self.buf, grown);
             }
             return self.buf[self.filled..][0..n];
         }
@@ -76,8 +76,8 @@ pub fn RawScan(comptime depth: usize) type {
         }
 
         /// The item's bytes, in an allocation of exactly their length.
-        pub fn finish(self: *Self) ![]u8 {
-            self.buf = try self.allocator.realloc(self.buf, self.filled);
+        pub fn finish(self: *Self, allocator: Allocator) ![]u8 {
+            self.buf = try allocator.realloc(self.buf, self.filled);
             return self.buf;
         }
     };
@@ -355,17 +355,17 @@ pub fn Reader(comptime Config: type) type {
             return view;
         }
 
-        /// Copies the next item whole into `scan.buf`, as far as the chunk goes, and returns once it is complete
+        /// Copies the next item whole into `scan.buf`, which `allocator` grows, as far as the chunk goes, and returns once it is complete
         /// (`scan.filled` bytes). The heads are checked as `takeHead` checks them, so the item is well-formed and
         /// within `max_depth`, `max_items` and `max_string_len`; what needs the item as a whole (the order of its keys,
         /// its text) is `cbor.verifyStrict`'s, on the bytes.
-        pub fn scanItem(self: *Self, scan: anytype) !void {
+        pub fn scanItem(self: *Self, allocator: Allocator, scan: anytype) !void {
             while (true) {
                 if (scan.body > 0) {
                     // The bytes of a string go on: as many as the chunk has, within the room the cap leaves.
                     const want: usize = @intCast(@min(scan.body, self.chunk.len - self.index));
                     if (want == 0) return error.NeedMore;
-                    const out = try scan.room(want);
+                    const out = try scan.room(allocator, want);
                     const n = self.takePart(out);
                     scan.filled += n;
                     scan.body -= n;
@@ -374,7 +374,7 @@ pub fn Reader(comptime Config: type) type {
                     continue;
                 }
                 const peeked = try self.peekHead();
-                const out = try scan.room(peeked.len);
+                const out = try scan.room(allocator, peeked.len);
                 const header = try self.commitHead(peeked);
                 @memcpy(out, self.head_bytes[0..self.head_len]);
                 scan.filled += self.head_len;

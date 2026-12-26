@@ -250,8 +250,7 @@ fn expectFits(comptime T: type, comptime read: anytype, value: T) !void {
     const frame = try support.deterministicBytes(T, .{}, value);
     defer allocator.free(frame);
     var output: [sizes.output]u8 align(16) = undefined;
-    var decoder: wire.Resumable(T, .{}, read) = undefined;
-    decoder.init(&output, @intFromPtr(&output));
+    var decoder: wire.Resumable(T, .{}, read) = .init(&output, @intFromPtr(&output));
     _ = try decoder.feed(frame);
     _ = try decoder.finish();
 

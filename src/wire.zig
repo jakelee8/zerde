@@ -727,7 +727,7 @@ pub const WireSink = struct {
     }
 
     /// Code that reads the wire bytes sees every one of them, so no padding keeps what the output held before.
-    pub fn fresh(_: WireSink, items: anytype) void {
+    pub fn fresh(items: anytype) void {
         @memset(std.mem.sliceAsBytes(items), 0);
     }
 
@@ -1121,8 +1121,8 @@ pub fn sizes(comptime mode: SizeMode, comptime T: type, comptime serde_cfg: anyt
 
 /// A resumable decode (see `resumable.Reading`) into `Wire(T)` in a caller region: strict CBOR fed in chunks, the arrays and every
 /// string copied into `output`, which is `sizes(.resumable, ...).output` bytes for any input the config allows. Spans are offsets
-/// from `base` as in `decode`, and point into `output` only, since no chunk is kept. It points into itself, so it is set
-/// up in place (`init`) and must not be moved. A decode that fails is not undone: `output` is the caller's to reuse.
+/// from `base` as in `decode`, and point into `output` only, since no chunk is kept. No part of it points at another, so it
+/// can be moved between two calls; `output` stays where it is. A decode that fails is not undone: `output` is the caller's to reuse.
 pub fn Resumable(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) type {
     return ResumableIn(T, serde_cfg, cbor_cfg, false);
 }
@@ -1141,30 +1141,33 @@ fn ResumableIn(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg:
     const Reading = resumable.Reading(WireSink, T, serde_cfg, cbor_cfg, in_stream);
 
     return struct {
-        arena: std.heap.FixedBufferAllocator,
-        regions: [1][]const u8,
+        output: []u8,
+        base: usize,
+        /// The bytes of `output` that are used.
+        used: usize = 0,
         reading: Reading,
 
         const Self = @This();
 
-        pub fn init(self: *Self, output: []u8, base: usize) void {
-            self.arena = std.heap.FixedBufferAllocator.init(output);
-            self.regions = .{output};
-            self.reading = Reading.init(.{
-                .memory = .{ .base = base, .regions = &self.regions },
-                .arena = &self.arena,
-            }, self.arena.allocator());
+        pub fn init(output: []u8, base: usize) Self {
+            return .{ .output = output, .base = base, .reading = Reading.init() };
         }
 
         /// The next chunk, all of it; says whether the value is complete (`resumable.Reading.feed`).
         pub fn feed(self: *Self, bytes: []const u8) anyerror!bool {
-            return self.reading.feed(bytes);
+            // What points into the decoder is made for the call, so that the decoder can move between two.
+            var arena = std.heap.FixedBufferAllocator.init(self.output);
+            arena.end_index = self.used;
+            defer self.used = arena.end_index;
+            const regions = [1][]const u8{self.output};
+            const sink: WireSink = .{ .memory = .{ .base = self.base, .regions = &regions }, .arena = &arena };
+            return self.reading.feed(sink, arena.allocator(), bytes);
         }
 
         /// The value and the bytes of `output` it uses, once `feed` has said it is complete.
         pub fn finish(self: *Self) anyerror!Decoded(T) {
             const value = try self.reading.finish();
-            return .{ .value = value, .used = self.arena.end_index };
+            return .{ .value = value, .used = self.used };
         }
     };
 }

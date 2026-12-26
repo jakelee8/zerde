@@ -263,8 +263,7 @@ test "a resumable read and write size their buffers by a union's names on the wi
         try std.testing.expectEqualDeep(value, try decoder.finish());
         inline for (.{ wire.Resumable, wire.StreamResumable }, .{ comptime wire.sizes(.resumable, T, .{}, read).output, comptime wire.sizes(.stream, T, .{}, read).output }) |Reading, output| {
             var region: Region = .{};
-            var wired: Reading(T, .{}, read) = undefined;
-            wired.init(region.bytes[0..output], region.base());
+            var wired: Reading(T, .{}, read) = .init(region.bytes[0..output], region.base());
             _ = try wired.feed(input[0..cut]);
             _ = try wired.feed(input[cut..]);
             const items = (try wired.finish()).value.list;
@@ -374,4 +373,89 @@ test "a resumable read holds a Raw item to max_string_len, as it holds a string,
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     try std.testing.expectError(error.LengthOutOfBounds, support.readInChunks(Held, .{}, cfg, arena.allocator(), &input, &.{9}));
+}
+
+const Moved = struct {
+    name: []const u8,
+    blob: zerde.ByteString,
+    fixed: [6]u8,
+    item: zerde.cbor.Raw,
+    rows: []const struct {
+        n: []const u16,
+        tag: ?[]const u8,
+        pub const serde = .{ .deny_unknown_fields = true };
+    },
+    labels: zerde.SortedMap([]const u8),
+    pick: union(enum) { word: []const u8, none },
+    mode: enum { alpha, beta },
+    at: zerde.Timestamp,
+    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .item = .{ .max_len = 512 } } };
+};
+
+const moved_value: Moved = .{
+    .name = "a name that a chunk cuts",
+    .blob = .{ .bytes = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09" },
+    .fixed = "abcdef".*,
+    // Long enough that the copy of it grows more than once.
+    .item = .{ .bytes = "\x98\x3c" ++ @as([40]u8, @splat(0x01)) ++ @as([40]u8, @bitCast(@as([20][2]u8, @splat("\x61x".*)))) },
+    .rows = &.{ .{ .n = &.{ 1, 500, 3 }, .tag = "t" }, .{ .n = &.{}, .tag = null } },
+    .labels = .{ .entries = &.{ .{ .key = "a", .value = "first" }, .{ .key = "bb", .value = "second" } } },
+    .pick = .{ .word = "chosen" },
+    .mode = .beta,
+    .at = .{ .nanoseconds = 1_700_000_000_123_456_789 },
+};
+
+/// Feeds `frame` to `decoder` in pieces of `step` bytes, and moves it to another address before each, leaving no byte of it
+/// where it was.
+fn feedMoving(slots: anytype, args: anytype, frame: []const u8, step: usize) !*@TypeOf(slots[0]) {
+    var at: usize = 0;
+    var current: usize = 0;
+    while (at < frame.len) : (at += step) {
+        const next = 1 - current;
+        @memcpy(std.mem.asBytes(&slots[next]), std.mem.asBytes(&slots[current]));
+        @memset(std.mem.asBytes(&slots[current]), 0xaa);
+        current = next;
+        const piece = frame[at..@min(at + step, frame.len)];
+        _ = try @call(.auto, @TypeOf(slots[0]).feed, .{&slots[current]} ++ args ++ .{piece});
+    }
+    return &slots[current];
+}
+
+test "a decoder that moves in memory between two calls reads what one that stays reads" {
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 512, .max_items = 256 } };
+    const frame = try support.deterministicBytes(Moved, .{}, moved_value);
+    defer allocator.free(frame);
+    for ([_]usize{ 1, 3, 7, 64 }) |step| {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const Decoder = zerde.resumable.Decoder(Moved, .{}, read);
+        var decoders: [2]Decoder = undefined;
+        decoders[0] = .init(.{}, arena.allocator());
+        const decoder = try feedMoving(&decoders, .{}, frame, step);
+        try std.testing.expectEqualDeep(moved_value, try decoder.finish());
+
+        const Reading = zerde.resumable.Reading(zerde.typed.TypedSink, Moved, .{}, read, false);
+        var readings: [2]Reading = undefined;
+        readings[0] = .init();
+        const reading = try feedMoving(&readings, .{ zerde.typed.TypedSink{}, arena.allocator() }, frame, step);
+        try std.testing.expectEqualDeep(moved_value, try reading.finish());
+
+        inline for (.{ wire.Resumable, wire.StreamResumable }) |Read| {
+            const Wired = Read(Moved, .{}, read);
+            var outputs: [2][4096]u8 align(16) = undefined;
+            var wired: [2]Wired = undefined;
+            wired[0] = .init(&outputs[0], @intFromPtr(&outputs[0]));
+            const moved = try (try feedMoving(&wired, .{}, frame, step)).finish();
+            var still: Wired = .init(&outputs[1], @intFromPtr(&outputs[1]));
+            try std.testing.expect(try still.feed(frame));
+            const stayed = try still.finish();
+            try std.testing.expectEqual(stayed.used, moved.used);
+            try std.testing.expectEqualSlices(u8, std.mem.asBytes(&stayed.value), std.mem.asBytes(&moved.value));
+            try std.testing.expectEqualSlices(u8, outputs[1][0..stayed.used], outputs[0][0..moved.used]);
+            if (Read == wire.Resumable) {
+                const memory: wire.Memory = .{ .base = @intFromPtr(&outputs[0]), .regions = &.{&outputs[0]} };
+                try std.testing.expectEqualDeep(moved_value, try wire.fromWire(Moved, null, arena.allocator(), memory, moved.value));
+            }
+        }
+    }
 }

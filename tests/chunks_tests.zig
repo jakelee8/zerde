@@ -81,8 +81,7 @@ test "a resumable decode into the wire layout is the value of the whole decode, 
     const input = try deterministicBytes(WireMsg, .{}, biggest);
     defer allocator.free(input);
     var region: Region = .{};
-    var decoder: wire.Resumable(WireMsg, .{}, chunk_read) = undefined;
-    decoder.init(region.bytes[0 .. biggest_used - 1], region.base());
+    var decoder: wire.Resumable(WireMsg, .{}, chunk_read) = .init(region.bytes[0 .. biggest_used - 1], region.base());
     try std.testing.expectError(error.OutOfMemory, decoder.feed(input));
     // The input of a whole-input decode is in the region; the resumable decode keeps none of it.
     try std.testing.expect(wire.sizes(.resumable, WireMsg, .{}, chunk_read).output < wire.sizes(.{ .whole = zerde.cbor }, WireMsg, .{}, chunk_read).output + 4096);
@@ -626,8 +625,7 @@ test "a resumable decode charges the strings and the Raw it copies, and its regi
     try input.appendSlice(allocator, raw_item.items);
     const sizes = comptime wire.sizes(.resumable, CopiedRaw, .{}, read);
     var region: Region = .{};
-    var decoder: wire.Resumable(CopiedRaw, .{}, read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.Resumable(CopiedRaw, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
     var at: usize = 0;
     while (at < input.items.len) : (at += 7) _ = try decoder.feed(input.items[at..@min(at + 7, input.items.len)]);
     const decoded = try decoder.finish();
@@ -638,12 +636,11 @@ test "a resumable decode charges the strings and the Raw it copies, and its regi
     raw_item.items[2] = 0xe6;
     input.items.len = 5;
     try input.appendSlice(allocator, raw_item.items);
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    decoder = .init(region.bytes[0..sizes.output], region.base());
     try std.testing.expectError(error.LengthOutOfBounds, decoder.feed(input.items));
     // The same for a text, which has no room beyond its bound.
     const text_sizes = comptime wire.sizes(.resumable, CopiedText, .{}, read);
-    var text_decoder: wire.Resumable(CopiedText, .{}, read) = undefined;
-    text_decoder.init(region.bytes[0..text_sizes.output], region.base());
+    var text_decoder: wire.Resumable(CopiedText, .{}, read) = .init(region.bytes[0..text_sizes.output], region.base());
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
     try text.appendSlice(allocator, &.{ 0xa1, 0x61, 's', 0x79, 0x01, 0xf4 });

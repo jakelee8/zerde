@@ -219,8 +219,7 @@ test "a validator under a resumable read takes its block from the end of the out
         var high: usize = sizes.output;
         while (low < high) {
             const middle = (low + high) / 2;
-            var decoder: wire.Resumable(T, .{}, strict_read) = undefined;
-            decoder.init(region.bytes[0..middle], region.base());
+            var decoder: wire.Resumable(T, .{}, strict_read) = .init(region.bytes[0..middle], region.base());
             if (decoder.feed(input)) |_| {
                 high = middle;
             } else |err| {
@@ -229,16 +228,14 @@ test "a validator under a resumable read takes its block from the end of the out
             }
         }
         // What it takes is the Raw copies and the array, and the validator's block on top of them for the length of one call.
-        var decoder: wire.Resumable(T, .{}, strict_read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.Resumable(T, .{}, strict_read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input);
         const used = (try decoder.finish()).used;
         // The block is exactly what the field states, and the size counts exactly that more than a read without a validator.
         try std.testing.expectEqual(used + case[1], low);
         try std.testing.expectEqual(plain.output + case[1], sizes.output);
         // The block is given back: the output holds what a read without a validator holds.
-        var bare: wire.Resumable(PlainRaws, .{}, strict_read) = undefined;
-        bare.init(region.bytes[0..plain.output], region.base());
+        var bare: wire.Resumable(PlainRaws, .{}, strict_read) = .init(region.bytes[0..plain.output], region.base());
         _ = try bare.feed(input);
         try std.testing.expectEqual((try bare.finish()).used, used);
     }
@@ -252,8 +249,7 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
     inline for (.{ 99, 100 }) |bytes| {
         const T = RawItems(zerde.cbor.Raw, .{ .max_len = 64, .validate = hungry, .validate_bytes = bytes });
         const sizes = comptime wire.sizes(.resumable, T, .{}, strict_read);
-        var decoder: wire.Resumable(T, .{}, strict_read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.Resumable(T, .{}, strict_read) = .init(region.bytes[0..sizes.output], region.base());
         if (bytes == 100) {
             _ = try decoder.feed(input);
         } else {
@@ -264,8 +260,7 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
     inline for (.{ 99, 100 }) |bytes| {
         const T = RawItems(zerde.cbor.Raw, .{ .max_len = 64, .validate = hungry, .validate_bytes = bytes });
         const sizes = comptime wire.sizes(.stream, T, .{}, strict_read);
-        var decoder: wire.StreamResumable(T, .{}, strict_read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.StreamResumable(T, .{}, strict_read) = .init(region.bytes[0..sizes.output], region.base());
         if (bytes == 100) {
             _ = try decoder.feed(input);
         } else {

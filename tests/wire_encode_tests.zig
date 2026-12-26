@@ -87,8 +87,7 @@ test "the resumable regions hold the rebuild a check needs, at every cut of the 
     var region: Region = .{};
     var peak: usize = 0;
     for (0..input.len + 1) |cut| {
-        var decoder: wire.Resumable(CheckedRows, .{}, read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.Resumable(CheckedRows, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input[0..cut]);
         _ = try decoder.feed(input[cut..]);
         const decoded = try decoder.finish();
@@ -97,11 +96,10 @@ test "the resumable regions hold the rebuild a check needs, at every cut of the 
     }
     try std.testing.expect(sizes.output < peak + 256 + 12 * 64);
     // In a region of the peak the decode succeeds, and one byte less is refused, at any cut.
-    var decoder: wire.Resumable(CheckedRows, .{}, read) = undefined;
-    decoder.init(region.bytes[0..peak], region.base());
+    var decoder: wire.Resumable(CheckedRows, .{}, read) = .init(region.bytes[0..peak], region.base());
     _ = try decoder.feed(input);
     _ = try decoder.finish();
-    decoder.init(region.bytes[0 .. peak - 1], region.base());
+    decoder = .init(region.bytes[0 .. peak - 1], region.base());
     try std.testing.expectError(error.OutOfMemory, decoder.feed(input));
     // And the stream form, where the strings stay in the stream: its struct holds text, so it has no check here, but the sizes of a
     // type without one are the lists, as before.
@@ -133,8 +131,7 @@ test "a check that reads only a Raw and a sorted map's keys works where the stri
     const sizes = comptime wire.sizes(.stream, CheckedRaw, .{}, read);
     var region: Region = .{};
     for (0..input.len + 1) |cut| {
-        var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input[0..cut]);
         _ = try decoder.feed(input[cut..]);
         const decoded = try decoder.finish();
@@ -145,8 +142,7 @@ test "a check that reads only a Raw and a sorted map's keys works where the stri
     defer allocator.free(wrong);
     const at = std.mem.indexOf(u8, wrong, "bb").?;
     wrong[at + 1] = 'c';
-    var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
     try std.testing.expectError(error.KeysNotSeen, decoder.feed(wrong));
 }
 

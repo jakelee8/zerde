@@ -426,12 +426,11 @@ test "a wire read of a struct by position keeps its layout, and a strict one nee
     const input = hex("8207626869");
     var decoder: wire.StreamResumable(T, .{}, limits) = undefined;
     var stream_output: [wire.sizes(.stream, T, .{}, limits).output]u8 align(8) = undefined;
-    decoder.init(&stream_output, 0);
+    decoder = .init(&stream_output, 0);
     _ = try decoder.feed(&input);
     const streamed = try decoder.finish();
     try std.testing.expectEqual(@as(u8, 7), streamed.value.a);
-    var resumed: wire.Resumable(T, .{}, limits) = undefined;
-    resumed.init(&output, @intFromPtr(&output));
+    var resumed: wire.Resumable(T, .{}, limits) = .init(&output, @intFromPtr(&output));
     _ = try resumed.feed(&input);
     const whole = try resumed.finish();
     const memory: wire.Memory = .{ .base = @intFromPtr(&output), .regions = &.{&output} };

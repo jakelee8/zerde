@@ -130,7 +130,7 @@ test "a resumable read keeps text and bytes apart, and sizes its state by the fr
     try expectChunked(TextOrBlob, .{ .blob = .{ .bytes = "some bytes" } });
     // An untagged union is one frame and its payload's: a struct below it is the second, and nothing is held for the steps below.
     const PointDecoder = zerde.resumable.Decoder(PointOrNumber, .{}, chunk_read);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@FieldType(@FieldType(PointDecoder, "state"), "levels")).array.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@FieldType(@FieldType(@FieldType(PointDecoder, "reading"), "state"), "levels")).array.len);
 }
 
 test "a resumable read refuses what the whole strict read refuses, and a value no variant takes" {
@@ -160,7 +160,7 @@ test "a recursive untagged union reads to the depth the config allows, and no fu
     const arena = arena_state.allocator();
     // The state holds a frame for each of the 128 arrays and each union around them, and one for the root union: 2 + 128 * 2.
     const JsonDecoder = zerde.resumable.Decoder(Json, .{}, chunk_read);
-    try std.testing.expectEqual(@as(usize, 258), @typeInfo(@FieldType(@FieldType(JsonDecoder, "state"), "levels")).array.len);
+    try std.testing.expectEqual(@as(usize, 258), @typeInfo(@FieldType(@FieldType(@FieldType(JsonDecoder, "reading"), "state"), "levels")).array.len);
     const deepest = try nest(arena, 128, .none);
     const input = try deterministicBytes(Json, deepest);
     defer allocator.free(input);
@@ -242,8 +242,8 @@ test "an untagged union has no names, so its window and its key buffer are small
 
     const TaggedDecoder = zerde.resumable.Decoder(LongNamesTagged, .{}, chunk_read);
     const UntaggedDecoder = zerde.resumable.Decoder(LongNamesUntagged, .{}, chunk_read);
-    const tagged_key = @typeInfo(@FieldType(@FieldType(TaggedDecoder, "state"), "key")).array.len;
-    const untagged_key = @typeInfo(@FieldType(@FieldType(UntaggedDecoder, "state"), "key")).array.len;
+    const tagged_key = @typeInfo(@FieldType(@FieldType(@FieldType(TaggedDecoder, "reading"), "state"), "key")).array.len;
+    const untagged_key = @typeInfo(@FieldType(@FieldType(@FieldType(UntaggedDecoder, "reading"), "state"), "key")).array.len;
     try std.testing.expect(tagged_key > 0);
     try std.testing.expectEqual(@as(usize, 0), untagged_key);
 }
@@ -401,8 +401,7 @@ test "the bounds of an untagged union count each level of nesting once, in a dec
 
     // A resumable decode of it, in a region of exactly its bound.
     const resumable_sizes = comptime wire.sizes(.resumable, Ladder, .{}, ladder_read);
-    var decoder: wire.Resumable(Ladder, .{}, ladder_read) = undefined;
-    decoder.init(region.bytes[2048..][0..resumable_sizes.output], region.base());
+    var decoder: wire.Resumable(Ladder, .{}, ladder_read) = .init(region.bytes[2048..][0..resumable_sizes.output], region.base());
     for (input) |byte| _ = try decoder.feed(&.{byte});
     try std.testing.expect((try decoder.finish()).used <= resumable_sizes.output);
 }
@@ -430,8 +429,7 @@ test "the rebuild for a check below union nesting is in regionSizes" {
     try std.testing.expectError(error.OutOfMemory, wire.decode(zerde.cbor, Checked, region.bytes[1024..][0..decoded.used], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read));
     // The same read, resumably, into a region of exactly its bound.
     const resumable_sizes = comptime wire.sizes(.resumable, Checked, .{}, checked_read);
-    var decoder: wire.Resumable(Checked, .{}, checked_read) = undefined;
-    decoder.init(region.bytes[2048..][0..resumable_sizes.output], region.base());
+    var decoder: wire.Resumable(Checked, .{}, checked_read) = .init(region.bytes[2048..][0..resumable_sizes.output], region.base());
     for (input) |byte| _ = try decoder.feed(&.{byte});
     const resumed = try decoder.finish();
     try std.testing.expect(resumed.used <= resumable_sizes.output);

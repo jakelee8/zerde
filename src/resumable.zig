@@ -201,8 +201,11 @@ fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) us
 /// layout), from strict CBOR in chunks: `cbor_cfg` must say `mode = .strict`, and its limits (`max_depth`,
 /// `max_items`, `max_string_len`, `max_input_bytes`, `trusted_text`, `refuse_non_finite`) apply to the whole stream
 /// as they do to a whole input. A struct it reaches must `deny_unknown_fields` and have no extras (`typed_resume.zig`),
-/// unless it is a struct by position, which is read as its array only; a type with a decode hook is a compile error. The
-/// allocator must be an arena or a fixed buffer: nothing a read allocated is freed on an error.
+/// unless it is a struct by position, which is read as its array only; a type with a decode hook is a compile error.
+///
+/// It holds where it is in the read and nothing else: the sink and the allocator are arguments of `feed`, and no part of it
+/// points at another, so it can move between two calls. The allocator of every call must be the same arena or fixed buffer:
+/// nothing a read allocated is freed on an error, and the value points into it.
 pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime positions: bool) type {
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));
     const depth = depthOf(cbor_cfg);
@@ -210,31 +213,29 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
     return struct {
         reader: ReaderType,
         state: StateType = .{},
-        sink: Sink,
-        allocator: Allocator,
         dest: Sink.Of(T) = undefined,
         status: enum { reading, done, failed } = .reading,
         failure: anyerror = undefined,
 
         const Self = @This();
 
-        pub fn init(sink: Sink, allocator: Allocator) Self {
-            var self: Self = .{ .reader = ReaderType.init(cbor_cfg), .sink = sink, .allocator = allocator };
-            sink.fresh(@as(*[1]Sink.Of(T), &self.dest));
+        pub fn init() Self {
+            var self: Self = .{ .reader = ReaderType.init(cbor_cfg) };
+            Sink.fresh(@as(*[1]Sink.Of(T), &self.dest));
             return self;
         }
 
         /// Takes the next chunk of input, all of it, and says whether the value is complete. Bytes after the end of
         /// the value, in this chunk or a later one, are `error.TrailingCharacters`; an error is the same for every
         /// later call.
-        pub fn feed(self: *Self, bytes: []const u8) anyerror!bool {
+        pub fn feed(self: *Self, sink: Sink, allocator: Allocator, bytes: []const u8) anyerror!bool {
             switch (self.status) {
                 .failed => return self.failure,
                 .done => return if (bytes.len != 0) self.fail(error.TrailingCharacters) else true,
                 .reading => {},
             }
             self.reader.feed(bytes) catch |err| return self.fail(err);
-            typed.deserializeResumable(self.sink, T, &self.dest, self.allocator, &self.reader, serde_cfg, &self.state) catch |err| switch (err) {
+            typed.deserializeResumable(sink, T, &self.dest, allocator, &self.reader, serde_cfg, &self.state) catch |err| switch (err) {
                 error.NeedMore => return false,
                 else => return self.fail(err),
             };
@@ -261,9 +262,30 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
     };
 }
 
-/// `Reading` into the Zig value of `T`.
+/// `Reading` into the Zig value of `T`, with the allocator that the value is built in, which must be an arena or a fixed
+/// buffer.
 pub fn Decoder(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) type {
-    return Reading(typed.TypedSink, T, serde_cfg, cbor_cfg, false);
+    const Read = Reading(typed.TypedSink, T, serde_cfg, cbor_cfg, false);
+    return struct {
+        reading: Read,
+        allocator: Allocator,
+
+        const Self = @This();
+
+        pub fn init(_: typed.TypedSink, allocator: Allocator) Self {
+            return .{ .reading = Read.init(), .allocator = allocator };
+        }
+
+        /// `Reading.feed`.
+        pub fn feed(self: *Self, bytes: []const u8) anyerror!bool {
+            return self.reading.feed(.{}, self.allocator, bytes);
+        }
+
+        /// `Reading.finish`.
+        pub fn finish(self: *Self) anyerror!T {
+            return self.reading.finish();
+        }
+    };
 }
 
 /// Whether the stored item can be rendered as JSON, which the first window decides, so that nothing is written of one that cannot: every

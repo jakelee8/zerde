@@ -634,8 +634,7 @@ pub fn expectWireChunks(comptime T: type, comptime serde_cfg: anytype, comptime 
     var region: Region = .{};
     var used: usize = 0;
     for (0..input.len + 1) |cut| {
-        var decoder: wire.Resumable(T, serde_cfg, read_cfg) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.Resumable(T, serde_cfg, read_cfg) = .init(region.bytes[0..sizes.output], region.base());
         const early = try decoder.feed(input[0..cut]);
         try std.testing.expectEqual(cut == input.len, early);
         _ = try decoder.feed(input[cut..]);

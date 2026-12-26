@@ -10,6 +10,6 @@ const Named = struct {
 test "stream resumable" {
     var decoder: zerde.wire.StreamResumable(Named, .{}, .{ .mode = zerde.cbor.Mode.strict }) = undefined;
     var output: [64]u8 = undefined;
-    decoder.init(&output, 0);
+    decoder = .init(&output, 0);
     _ = try decoder.feed("\xa0");
 }

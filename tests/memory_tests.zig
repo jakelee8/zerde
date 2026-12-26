@@ -181,8 +181,7 @@ test "a resumable wire read allocates a long list once, so a region of the docum
     try zerde.serializeWith(zerde.cbor, &out.writer, T{ .items = &items }, .{}, .{ .deterministic = true });
     const region = try allocator.alignedAlloc(u8, .@"16", sizes.output);
     defer allocator.free(region);
-    var decoder: wire.Resumable(T, .{}, read) = undefined;
-    decoder.init(region, @intFromPtr(region.ptr));
+    var decoder: wire.Resumable(T, .{}, read) = .init(region, @intFromPtr(region.ptr));
     _ = try decoder.feed(out.written());
     try std.testing.expectEqual(@as(u32, 10_000), (try decoder.finish()).value.items.len);
 }

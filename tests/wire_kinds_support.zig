@@ -155,8 +155,7 @@ pub fn check(comptime T: type, comptime serde_cfg: anytype) !void {
         try std.testing.expectEqual(@as(usize, 0), sizes.scratch);
         const output = try allocator.alignedAlloc(u8, .@"16", sizes.output);
         defer allocator.free(output);
-        var decoder: Read(T, serde_cfg, strict) = undefined;
-        decoder.init(output, @intFromPtr(output.ptr));
+        var decoder: Read(T, serde_cfg, strict) = .init(output, @intFromPtr(output.ptr));
         try std.testing.expect(try decoder.feed(input));
         _ = try decoder.finish();
     }

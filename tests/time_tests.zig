@@ -515,8 +515,7 @@ test "the padding of a wire time is zero, however the layout was made" {
     const decoded = try support.decodeArena(zerde.cbor, T, &arena, region.base(), input, .{}, cfg);
     try expectZeroPadding(try region.memory().listOf(W, decoded.many));
 
-    var decoder: zerde.wire.Resumable(T, .{}, cfg) = undefined;
-    decoder.init(region.bytes[2048..][0..zerde.wire.sizes(.resumable, T, .{}, cfg).output], region.base());
+    var decoder: zerde.wire.Resumable(T, .{}, cfg) = .init(region.bytes[2048..][0..zerde.wire.sizes(.resumable, T, .{}, cfg).output], region.base());
     _ = try decoder.feed(input);
     try expectZeroPadding(try region.memory().listOf(W, (try decoder.finish()).value.many));
 

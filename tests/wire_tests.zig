@@ -481,8 +481,7 @@ test "a literal's type has the layout of a text, and every wire read and write t
         const Decoder = if (stream) wire.StreamResumable(Tagged, .{}, cfg) else wire.Resumable(Tagged, .{}, cfg);
         const sizes = comptime if (stream) wire.sizes(.stream, Tagged, .{}, cfg) else wire.sizes(.resumable, Tagged, .{}, cfg);
         var output: [sizes.output]u8 align(16) = undefined;
-        var decoder: Decoder = undefined;
-        decoder.init(&output, @intFromPtr(&output));
+        var decoder: Decoder = .init(&output, @intFromPtr(&output));
         for (out.written(), 0..) |_, at| _ = try decoder.feed(out.written()[at..][0..1]);
         const decoded = try decoder.finish();
         try std.testing.expectEqual(@as(u32, 3), decoded.value.name.len);

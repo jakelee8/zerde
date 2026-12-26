@@ -1203,7 +1203,7 @@ pub const TypedSink = struct {
     }
 
     /// Nothing reads a Zig value's padding, so a new destination is left as it is.
-    pub fn fresh(_: TypedSink, _: anytype) void {}
+    pub fn fresh(_: anytype) void {}
 
     /// A type's own `check` runs once the struct is built, for rules across fields. Its error is
     /// returned as it is; the fields already read are released.
@@ -1290,7 +1290,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
     comptime meta.checkConfig(T, cfg, .read);
     var result: @TypeOf(sink).Of(T) = undefined;
-    sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
+    @TypeOf(sink).fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
 }
@@ -2024,7 +2024,7 @@ fn sizeBehind(comptime T: type) usize {
 fn nextSlot(s: anytype, comptime Item: type, allocator: Allocator, items: *std.ArrayList(Item)) Allocator.Error!*Item {
     if (items.items.len == items.capacity) {
         try items.ensureUnusedCapacity(allocator, 1);
-        s.fresh(items.unusedCapacitySlice());
+        @TypeOf(s).fresh(items.unusedCapacitySlice());
     }
     return &items.unusedCapacitySlice()[0];
 }
@@ -2090,7 +2090,7 @@ fn deserializePointer(
                 }
                 var items = try allocator.alloc(Out(info.child), firstItems(@TypeOf(s), Out(info.child), deserializer, len));
                 errdefer allocator.free(items);
-                s.fresh(items);
+                @TypeOf(s).fresh(items);
 
                 var initialized: usize = 0;
                 errdefer {
@@ -2558,7 +2558,7 @@ fn deserializeSortedMap(
             // Bounds are checked before the allocation they exist to limit.
             try checkLength(bounds, count);
             try items.ensureTotalCapacityPrecise(allocator, firstItems(@TypeOf(s), Out(Entry), deserializer, count));
-            s.fresh(items.unusedCapacitySlice());
+            @TypeOf(s).fresh(items.unusedCapacitySlice());
         }
     }
     var unsorted = false;
