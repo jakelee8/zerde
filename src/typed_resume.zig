@@ -8,11 +8,11 @@
 //! begun again at the same place with the next chunk and nothing is read twice.
 //!
 //! The reader is strict CBOR (`chunk.zig`), so every container states its length and every map's keys ascend. A struct by
-//! position is its array, read field by field. Any other
-//! struct is therefore read as a merge over its fields in the order of their encoded keys, whatever order they are
-//! declared in: a key names a rank, the fields of lower rank that were not named are resolved at once, and a rank
-//! that does not rise is a repeated or an unordered key. No flag is kept for a field. A key no field declares is
-//! `error.UnknownField`, so a struct read this way must `deny_unknown_fields` and have no extras.
+//! position is its array, read field by field. Any other struct is therefore read as a merge over its fields in the order
+//! of their encoded keys, whatever order they are declared in: a key names a rank, the fields of lower rank that were not
+//! named are resolved at once, and a rank that does not rise is a repeated or an unordered key. No flag is kept for a
+//! field. A key no field declares is `error.UnknownField`, so a struct read this way must `deny_unknown_fields` and have
+//! no extras.
 //!
 //! Every string, byte string and `Raw` is copied into an allocation of its own, since the chunk is gone when the
 //! read goes on, and nothing is freed on an error: the memory is an arena or a fixed buffer (`wire.Region`).
