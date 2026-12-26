@@ -133,3 +133,10 @@ test "of two strings that are too long the first is reported, a decoded one behi
         try std.testing.expectEqual(@as(?usize, case[2]), diagnostic.location.offset);
     }
 }
+
+test "a YAML root that is a string too long is reported at its start" {
+    var diagnostic: zerde.Diagnostic = .{};
+    const result = zerde.parseSliceWithDiagnostics(zerde.yaml, []const u8, allocator, "# c\nabcdef\n", &diagnostic, .{}, .{ .limits = .{ .max_string_len = 3 } });
+    try std.testing.expectError(error.StringTooLong, result);
+    try std.testing.expectEqual(@as(?usize, 4), diagnostic.location.offset);
+}

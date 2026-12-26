@@ -134,7 +134,7 @@ CBOR `ReadConfig.mode` is `.lenient` (the default; everything described above) o
 
 A strict read finds a repeated key as its neighbour and keeps no record and no sort for it. One data item has one deterministic encoding, so equal keys are adjacent in the ascending order and are compared as bytes. The bound of a `Raw` item has no key scratch. One pair of different encodings is one key: 0.0 and -0.0 (RFC 8949 §5.6.1). A map with both is `error.DuplicateField` (checked with two flags per map). A key that is an array or a map and holds a float zero anywhere inside it is `error.NonDeterministicEncoding`. This is the one input that a strict read refuses although it is well-formed and valid, because telling its repeats needs a record. A deterministic write applies the same rule to the `Raw` and extras values it puts out, and to the keys of its value writer and hook encoder.
 
-Every format takes the same limits, as `limits` of its `ReadConfig` (`zerde.Limits`), so a hostile input costs a bounded amount: `.{ .limits = .{ .max_depth = 8 } }`. A limit that a call does not name has its default, and a read of a whole input counts nothing for it.
+Every format takes the same limits, as `limits` of its `ReadConfig` (`zerde.Limits`), so a hostile input costs a bounded amount: `.{ .limits = .{ .max_depth = 8 } }`. A limit that a call does not name has its default, and a read of a whole input counts nothing for it, except in TOML and YAML: these count their items and compare `max_string_len` once for each entry and item of every read.
 
 | Limit | What it bounds | Default | Error |
 |---|---|---|---|

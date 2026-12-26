@@ -259,7 +259,7 @@ Each `ReadConfig` has `limits: Limits = .{}` in place of its own copies. Each li
 
 The default and the upper bound of a limit are read from `Limits` in one place, for the readers and for the sizes. A `max_depth` above 128 is a compile error in both.
 
-A call that does not name a limit pays nothing: the reader looks for the name at compile time, as CBOR does now.
+A call that does not name a limit pays nothing: the reader looks for the name at compile time, as CBOR does now. TOML and YAML are the exception. Their parsers count the items, and compare the limit on string length, once for each entry and item of every read. One check where a string enters the document counts its decoded bytes and reports the first string that is too long; a parser compiled for each config would be a second copy in a program with several configs.
 
 A ZON read from a reader takes the common default. A ZON slice has a fixed bound of 128 MiB inside `zon_read.zig` and no other, because Zig's parser uses 32-bit indexes.
 
@@ -321,7 +321,7 @@ For every step:
 - Each new spelling has a fixture that a real encoder wrote. The test names the encoder, its version and the call that wrote it. The encoders are Go, serde_json, ciborium, toml-rs, rmp-serde, PyYAML, msgpack-python, cbor2, pymongo, `std.zon`, and the npm packages bson and cbor-x. The repository holds the bytes and does not depend on an encoder.
 - Each new branch and each refusal has a mutant, and all mutants are killed.
 - The four test modes, the examples, the transcoder and the benchmark build pass.
-- No benchmark of a usual spelling is slower outside its noise, counted in instructions when the host is busy.
+- No benchmark of a usual spelling is slower outside its noise, counted in instructions when the host is busy. A TOML or YAML parse is the exception, by the checks of item 13.
 
 For single items:
 
