@@ -28,21 +28,21 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
-## 2026-12-25 - 45cfaca
+## 2026-12-25 - 5c78f7e
 
-Changes since previous run: the parser keeps the open collections on stacks of its own in place of recursion, so a read of 128 containers takes 40 KiB of stack where it took 476 KiB, and a float is converted one time. A parse of the benchmark's documents, which `zig-yaml` writes as block mappings in sequences, takes 9% to 11% more cycles, with 1% to 2% more instructions. A parse of the same types written by `zerde` takes 2% fewer cycles. Writes count the same instructions.
+Changes since previous run: the parser keeps the open collections on stacks of its own in place of recursion, so a read of 128 containers takes 40 KiB of stack where it took 476 KiB, and a float is converted one time. A parse of the benchmark's documents, which `zig-yaml` writes as block mappings in sequences, takes 7% more cycles, with at most 0.5% more instructions. A parse of the same types written by `zerde` takes 2% fewer cycles. Writes count the same instructions and take 1% to 2% more cycles.
 
 The cause of the extra cycles is not known. They come with block collections: flow collections alone take the same cycles. Branch mispredictions, instruction cache misses and data TLB misses do not explain them, and neither do calls, `memset` or string instructions in the parser. Failed store forwarding rises, but a parser with all its block state in locals removed the loss only for sequences of one-entry mappings, not for these documents, with more instructions. Which functions are inline changes the figure by some percent and does not remove it. The alternative, recursion with the leaf steps kept out of the recursive frame, is rejected: it takes 216 KiB of stack for 128 block mappings, and the writer of a document chooses that depth.
 
-Base is `48f165a`; tip is `45cfaca`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared and at a load average above 14), Zig `0.17.1`. The host was too busy for the timings of `bench-yaml`: the control rows moved by up to 20% between base and tip, and so did the writes, which count the same instructions. The figures are user-mode instructions and cycles of one parse or write of the benchmark's types, counted by the processor, the lowest of 15 to 20 runs.
+Base is `48f165a`; tip is `5c78f7e`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared and at a load average above 14), Zig `0.17.1`. The host was too busy for the timings of `bench-yaml`: the control rows moved by up to 20% between base and tip, and so did the writes, which count the same instructions. The figures are user-mode instructions and cycles of one parse or write of the benchmark's types, counted by the processor, the lowest of 15 to 20 runs.
 
 | Document | Row | Base instructions | Tip instructions | Base cycles | Tip cycles |
 | --- | --- | ---: | ---: | ---: | ---: |
-| small, 4 KB | parse | 262,560 | 266,334 | 62,485 | 69,495 |
-| medium, 1.25 MB | parse | 83,287,190 | 84,945,762 | 20,457,264 | 22,260,507 |
-| small, 4 KB | write | 90,582 | 90,260 | 19,971 | 19,592 |
-| medium, 1.25 MB | write | 21,225,524 | 21,158,368 | 4,564,994 | 4,833,409 |
-| `zerde`-written, 3 KB | parse | 252,967 | 250,973 | 60,336 | 58,882 |
+| small, 4 KB | parse | 262,759 | 262,579 | 57,597 | 61,597 |
+| medium, 1.25 MB | parse | 83,267,912 | 83,713,432 | 18,220,557 | 19,569,927 |
+| small, 4 KB | write | 90,582 | 90,260 | 19,533 | 19,735 |
+| medium, 1.25 MB | write | 21,225,543 | 21,158,373 | 4,515,374 | 4,597,413 |
+| `zerde`-written, 3 KB | parse | 252,967 | 249,500 | 60,021 | 58,565 |
 
 ## 2026-12-25 - 61dd8cb
 
