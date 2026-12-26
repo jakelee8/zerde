@@ -199,6 +199,7 @@ const Suite = struct {
     const large = [_][]const u8{
         "root",
         "bounds_tests",
+        "by_position_tests",
         "cbor_canonical_tests",
         "cbor_profile_tests",
         "chunks_tests",
@@ -347,6 +348,7 @@ pub fn build(b: *std.Build) void {
     inline for (.{
         "binary_tests",
         "bounds_tests",
+        "by_position_tests",
         "bytes_limit_tests",
         "bytes_tests",
         "cbor_canonical_tests",
@@ -534,6 +536,18 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/variant_kinds_bin.zig", "an untagged union goes by the kind of a value, which this format does not state: bin" },
         .{ "tests/compile_fail/wire_empty_item.zig", "a wire list item of size 0 has no wire layout: wire_empty_item.Empty" },
         .{ "tests/compile_fail/wire_stream_default.zig", "a default text has no place in the stream (`StreamResumable`): wire_stream_default.Named" },
+        .{ "tests/compile_fail/by_position_omit.zig", "so `omit_null_fields` has no meaning: by_position_omit.Bad" },
+        .{ "tests/compile_fail/by_position_extras.zig", "so `extras` has no meaning: by_position_extras.Bad" },
+        .{ "tests/compile_fail/by_position_field_order.zig", "so `field_order` has no meaning: by_position_field_order.Bad" },
+        .{ "tests/compile_fail/by_position_declared.zig", "so `declared_in_order` has no meaning: by_position_declared.Bad" },
+        .{ "tests/compile_fail/by_position_comptime.zig", "comptime struct fields are not supported: by_position_comptime.Bad.version" },
+        .{ "tests/compile_fail/by_position_nested.zig", "so a struct by position has no nested optional: by_position_nested.Bad.a" },
+        .{ "tests/compile_fail/by_position_key.zig", "a struct by position has no keys: by_position_key.Bad.a" },
+        .{ "tests/compile_fail/by_position_absent.zig", "so a field of a struct by position is never absent: by_position_absent.Bad.a" },
+        .{ "tests/compile_fail/by_position_call.zig", "not of a call: by_position_call.Bad" },
+        .{ "tests/compile_fail/by_position_packed.zig", "and a packed struct is one integer: by_position_packed.Bad" },
+        .{ "tests/compile_fail/by_position_list_variant.zig", "so an untagged union cannot tell them apart (a tagged union can): by_position_list_variant.Bad" },
+        .{ "tests/compile_fail/by_position_unbounded.zig", "set deny_unknown_fields: by_position_unbounded.Bad" },
     }) |case| {
         const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});
         const compile_fail = b.addTest(.{

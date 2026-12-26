@@ -1019,8 +1019,9 @@ fn bound(comptime name: []const u8, comptime limit: ?u64, comptime what: []const
 /// into a buffer as long as the longest name. A strict CBOR read (`mode = .strict`, which is refused for
 /// another format) is charged no rewritten text and exact lists. A pointer has no wire layout.
 ///
-/// It is a compile error when something a decode reaches has no bound, when a struct accepts unknown
-/// members (they would cost without limit: set `deny_unknown_fields`), or when it collects extras.
+/// It is a compile error when something a decode reaches has no bound, when a struct that the read takes a map for accepts
+/// unknown members (they would cost without limit: set `deny_unknown_fields`), or when it collects extras. A strict read takes
+/// no map for a struct by position.
 pub fn maxArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype) usize {
     const sizes = comptime computeSizes(Format, T, serde_cfg, format_cfg, false, false);
     return sizes.output + sizes.scratch;
@@ -1174,8 +1175,10 @@ fn amountOf(comptime amount: Amount, comptime limits: Limits) u64 {
     return if (amount.pool == 0) amount.fixed else amount.total(bound("max_items", limits.max_items, "the items of the input"));
 }
 
-/// The declared default of field `name` of `T`, or null when it declares none.
-fn defaultOf(comptime T: type, comptime name: []const u8) ?@FieldType(T, name) {
+/// The declared default of field `name` of `T` that a read under `limits` can place, or null: one fills only the member a map
+/// leaves out.
+fn placedDefault(comptime T: type, comptime name: []const u8, comptime limits: Limits) ?@FieldType(T, name) {
+    if (!takesMap(T, limits)) return null;
     const info = @typeInfo(T).@"struct";
     for (info.field_names, info.field_attrs) |field_name, attrs| {
         if (std.mem.eql(u8, field_name, name)) return attrs.defaultValue(@FieldType(T, name));
@@ -1266,7 +1269,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
                 // The `elem` bounds of the field that holds a sorted map reach the value of each entry, as they do in a read.
                 const field_bounds = if (comptime isSortedEntry(T) and std.mem.eql(u8, field.name, "value")) bounds else field.bounds;
                 total = total.plus(rebuildOwned(field.type, field_bounds, cfg, limits, depth + 1));
-                if (defaultOf(T, field.name)) |value| total.defaults.fixed += placedBytes(field.type, value, true);
+                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, true);
             }
             break :blk total;
         },
@@ -1354,7 +1357,7 @@ fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: 
             }
             for (reflect.fields(T, cfg)) |field| {
                 if (field.extras) continue;
-                if (defaultOf(T, field.name)) |value| {
+                if (placedDefault(T, field.name, limits)) |value| {
                     if (holdsDefaultText(field.type, value)) @compileError("a default text has no place in the stream (`StreamResumable`): " ++ @typeName(T));
                 }
                 assertStreamChecks(field.type, cfg, limits, depth + 1);
@@ -1393,6 +1396,12 @@ fn holdsStreamText(comptime T: type, comptime cfg: anytype, comptime limits: Lim
         },
         else => false,
     };
+}
+
+/// Whether a read under `limits` takes a map for struct `T`, which may name a member that no field declares and leave one to its
+/// default. A strict read takes a struct by position as its array only.
+fn takesMap(comptime T: type, comptime limits: Limits) bool {
+    return meta.structRepr(T) != .array or !limits.strict;
 }
 
 /// The list bound of a field, if it has one of its own: a field's `max_len` is a number of items the
@@ -1470,7 +1479,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
         .@"struct" => blk: {
             // A sorted map is a list of its entries, bounded by its field's `max_len`.
             if (comptime typed.isSortedMap(T)) break :blk typedOwned([]const T.Entry, bounds, cfg, limits, depth);
-            if (!meta.effectiveDenyUnknownFields(T, cfg)) @compileError("a struct that accepts unknown members has no arena bound; set deny_unknown_fields: " ++ @typeName(T));
+            if (takesMap(T, limits) and !meta.effectiveDenyUnknownFields(T, cfg)) @compileError("a struct that accepts unknown members has no arena bound; set deny_unknown_fields: " ++ @typeName(T));
             var total: Cost = .{};
             for (reflect.fields(T, cfg)) |field| {
                 if (field.extras) @compileError("a struct with extras has no arena bound: " ++ @typeName(T));
@@ -1481,7 +1490,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
                     break :kept adjusted;
                 };
                 total = total.plus(typedOwned(field.type, field.bounds, cfg, field_limits, depth + 1));
-                if (defaultOf(T, field.name)) |value| total.defaults.fixed += placedBytes(field.type, value, false);
+                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, false);
             }
             break :blk total;
         },

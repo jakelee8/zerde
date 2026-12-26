@@ -7,11 +7,12 @@
 //! (a head, or a piece of a string) and never takes twice, so when it says `error.NeedMore` the walk can be
 //! begun again at the same place with the next chunk and nothing is read twice.
 //!
-//! The reader is strict CBOR (`chunk.zig`), so every container states its length and every map's keys ascend. A
-//! struct is therefore read as a merge over its fields in the order of their encoded keys, whatever order they are
-//! declared in: a key names a rank, the fields of lower rank that were not named are resolved at once, and a rank
-//! that does not rise is a repeated or an unordered key. No flag is kept for a field. A key no field declares is
-//! `error.UnknownField`, so a struct read this way must `deny_unknown_fields` and have no extras.
+//! The reader is strict CBOR (`chunk.zig`), so every container states its length and every map's keys ascend. A struct by
+//! position is its array, read field by field. Any other struct is therefore read as a merge over its fields in the order
+//! of their encoded keys, whatever order they are declared in: a key names a rank, the fields of lower rank that were not
+//! named are resolved at once, and a rank that does not rise is a repeated or an unordered key. No flag is kept for a
+//! field. A key no field declares is `error.UnknownField`, so a struct read this way must `deny_unknown_fields` and have
+//! no extras.
 //!
 //! Every string, byte string and `Raw` is copied into an allocation of its own, since the chunk is gone when the
 //! read goes on, and nothing is freed on an error: the memory is an arena or a fixed buffer (`wire.Region`).
@@ -467,6 +468,39 @@ pub fn structValue(
         }
     }
     if (level.missing) return error.MissingField;
+    try s.check(T, allocator, dest);
+    deserializer.endContainer();
+    level.* = .{};
+}
+
+/// A struct by position, which a strict read takes as its array only. `phase` is 1 once the head is read and `index` counts the
+/// fields done.
+pub fn byPosition(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Struct,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*@import("diagnostic.zig").Diagnostic,
+    comptime track_diagnostics: bool,
+    rc: anytype,
+) anyerror!void {
+    const level = rc.enter();
+    defer rc.leave();
+    if (level.phase == 0) {
+        // The map with its names is another spelling, as to a strict read of the whole input.
+        if (try deserializer.peekKind() == .object) return error.NonDeterministicEncoding;
+        if (try deserializer.beginArrayLen() != info.field_names.len) return error.LengthMismatch;
+        level.phase = 1;
+    }
+    inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
+        if (level.index == i) {
+            try typed.deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            level.index += 1;
+        }
+    }
     try s.check(T, allocator, dest);
     deserializer.endContainer();
     level.* = .{};

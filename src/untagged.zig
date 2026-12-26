@@ -210,7 +210,8 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
             if (typed.isNativeItem(Payload)) refuse(Union, variant, "it is an item of one format, which has no kind");
             if (Payload == Timestamp) refuse(Union, variant, "a Timestamp is a text in some formats and an item of its own in others");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
-            break :blk KindSet.initOne(.object);
+            // A struct by position is an array to every rule here: it takes no object, though a read of the struct alone does.
+            break :blk KindSet.initOne(if (meta.structRepr(Payload) == .array) .array else .object);
         },
         .@"union" => |u| blk: {
             if (u.tag_type == null) refuse(Union, variant, "a union without a tag type has no wire form");

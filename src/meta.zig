@@ -145,6 +145,44 @@ pub const Bounds = struct {
     }
 };
 
+// ---- structs by position ------------------------------------------------------------------------------------------
+
+/// How a struct is written. `.map` is a map of its members' keys. `.array` is an array of its fields in declaration order, and
+/// is read from such an array, or from a map with its names; a strict read takes the array only. A property of the type
+/// (`pub const serde = .{ .struct_repr = .array }`), never of a call. The binary format writes every struct by position.
+pub const StructRepr = enum { map, array };
+
+/// The representation struct `T` declares, with the compile errors of a struct by position; `.map` for any other type.
+pub fn structRepr(comptime T: type) StructRepr {
+    if (@typeInfo(T) != .@"struct") return .map;
+    if (comptime !serdeHasField(T, "struct_repr")) return .map;
+    const repr: StructRepr = T.serde.struct_repr;
+    if (repr == .array) comptime checkByPosition(T);
+    return repr;
+}
+
+/// What a struct by position cannot state: an array holds every field, in declaration order, under no key, so nothing there
+/// is left out, added, reordered or numbered, and an absent field cannot be told from a null. A call's options of these
+/// kinds reach many types and do not apply to this one.
+fn checkByPosition(comptime T: type) void {
+    const info = @typeInfo(T).@"struct";
+    for ([_][]const u8{ "omit_null_fields", "extras", "field_order", "declared_in_order" }) |option| {
+        if (serdeHasField(T, option)) @compileError("a struct by position is an array of its fields in declaration order, so `" ++ option ++ "` has no meaning: " ++ @typeName(T));
+    }
+    for (info.field_names, info.field_types, info.field_attrs) |name, FieldType, attrs| {
+        if (attrs.@"comptime") @compileError("comptime struct fields are not supported: " ++ @typeName(T) ++ "." ++ name);
+        if (typed.isNestedOptional(FieldType)) {
+            @compileError("an array cannot tell an absent field from null, so a struct by position has no nested optional: " ++ @typeName(T) ++ "." ++ name);
+        }
+        if (fieldOverrideHas(T.serde, name, "key")) @compileError("a struct by position has no keys: " ++ @typeName(T) ++ "." ++ name);
+        if (fieldOverrideHas(T.serde, name, "optional")) {
+            if (@as(OptionalPolicy, fieldOverride(T.serde, name, "optional")) == .absent) {
+                @compileError("an array cannot tell an absent field from null, so a field of a struct by position is never absent: " ++ @typeName(T) ++ "." ++ name);
+            }
+        }
+    }
+}
+
 // ---- packed structs -----------------------------------------------------------------------------------------------
 
 /// A `packed struct` is a scalar on the wire of every format: its backing integer (`PackedInt`), as an enum is its number
@@ -169,7 +207,7 @@ pub fn PackedInt(comptime T: type) type {
 }
 
 /// The serde options that mean something for a struct's members only, which a packed struct does not have.
-const struct_only_options = [_][]const u8{ "rename_all", "fields", "extras", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order" };
+const struct_only_options = [_][]const u8{ "rename_all", "fields", "extras", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "struct_repr" };
 
 /// The compile errors of a packed struct, over each field of it and of each packed struct nested in it.
 pub fn checkPacked(comptime T: type) void {
@@ -348,7 +386,7 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 // ---- options that do nothing ----------------------------------------------------------------------------------------
 
 /// The options of a type's `serde`. A call takes them too, except `extras`.
-const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "bytes", "fields", "extras" };
+const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
 const call_options = serde_options[0 .. serde_options.len - 1];
 /// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
 const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
@@ -378,6 +416,7 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []con
                 }
             }
         }
+        if (cfgHasField(cfg, "struct_repr")) @compileError("struct_repr is a property of the struct type (`pub const serde = .{ .struct_repr = .array }`), not of a call: " ++ @typeName(T));
         for (fieldNames(@TypeOf(cfg))) |option| {
             if (!contains(call_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(T));
         }
@@ -558,7 +597,9 @@ pub fn effectiveDenyUnknownFields(comptime T: type, comptime cfg: anytype) bool 
 }
 
 /// Whether the type declares its fields in the encoded-key order of the format it is used with (`SerdeConfig.declared_in_order`).
+/// A struct by position has no keys in an order.
 pub fn effectiveDeclaredInOrder(comptime T: type, comptime cfg: anytype) bool {
+    if (comptime structRepr(T) == .array) return false;
     return callSiteFirst(bool, T, cfg, "declared_in_order", false);
 }
 
@@ -571,6 +612,8 @@ pub fn effectiveEnumRepr(comptime T: type, comptime cfg: anytype) EnumRepr {
 ///
 /// A format that requires its order rejects any other at compile time.
 pub fn effectiveFieldOrder(comptime T: type, comptime cfg: anytype, comptime policy: FieldOrderPolicy) FieldOrder {
+    // The place of a field in the array is what names it.
+    if (comptime structRepr(T) == .array) return .declaration;
     const from_call: ?FieldOrder = comptime if (cfgHasField(cfg, "field_order")) @field(cfg, "field_order") else null;
     const from_type: ?FieldOrder = comptime if (serdeHasField(T, "field_order")) @field(T.serde, "field_order") else null;
     const order: FieldOrder = if (from_call) |call| call else if (from_type) |declared| declared else policy.default;
@@ -612,7 +655,8 @@ fn validName(comptime field_name: []const u8, comptime name: []const u8) []const
 /// key is the name `effectiveFieldName` gives. The call site wins over the type at each step.
 pub fn effectiveFieldKey(comptime T: type, comptime field_name: []const u8, comptime cfg: anytype) FieldKey {
     @setEvalBranchQuota(20_000);
-    if (comptime fieldOverrideHas(cfg, field_name, "key")) return .{ .integer = fieldOverride(cfg, field_name, "key") };
+    // A struct by position has no integer keys: its type cannot state one, and the call's does not apply.
+    if (comptime fieldOverrideHas(cfg, field_name, "key") and structRepr(T) != .array) return .{ .integer = fieldOverride(cfg, field_name, "key") };
     if (comptime fieldOverrideHas(cfg, field_name, "rename")) return .{ .text = validName(field_name, fieldOverride(cfg, field_name, "rename")) };
     if (comptime @hasDecl(T, "serde") and fieldOverrideHas(T.serde, field_name, "key")) {
         return .{ .integer = fieldOverride(T.serde, field_name, "key") };
@@ -655,7 +699,11 @@ fn mergedBounds(comptime call: anytype, comptime own: anytype) Bounds {
 /// A field's `optional` policy, from a field override: the call site, then the type. Lenient by default.
 pub fn effectiveOptionalPolicy(comptime T: type, comptime field_name: []const u8, comptime cfg: anytype) OptionalPolicy {
     @setEvalBranchQuota(20_000);
-    if (comptime fieldOverrideHas(cfg, field_name, "optional")) return fieldOverride(cfg, field_name, "optional");
+    if (comptime fieldOverrideHas(cfg, field_name, "optional")) {
+        const stated: OptionalPolicy = fieldOverride(cfg, field_name, "optional");
+        // A field of a struct by position is never absent, whatever a call says.
+        if (comptime stated != .absent or structRepr(T) != .array) return stated;
+    }
     if (comptime @hasDecl(T, "serde") and fieldOverrideHas(T.serde, field_name, "optional")) {
         return fieldOverride(T.serde, field_name, "optional");
     }

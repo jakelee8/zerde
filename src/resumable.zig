@@ -98,7 +98,8 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const ty
                 if (T == Timestamp) break :blk Timestamp.max_text;
                 if (meta.isOneValue(T)) break :blk 0;
                 for (info.field_types) |FieldType| longest = @max(longest, longestKey(FieldType, cfg, inner));
-                longest = @max(longest, typed.longestFieldName(T, cfg));
+                // A struct by position puts out no name, and a resumable read takes none.
+                if (meta.structRepr(T) != .array) longest = @max(longest, typed.longestFieldName(T, cfg));
             },
             .@"union" => |info| {
                 for (info.field_types) |PayloadType| {
@@ -208,8 +209,8 @@ fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) us
 /// layout), from strict CBOR in chunks: `cbor_cfg` must say `mode = .strict`, and its limits (`max_depth`,
 /// `max_items`, `max_string_len`, `max_input_bytes`, `trusted_text`, `refuse_non_finite`) apply to the whole stream
 /// as they do to a whole input. A struct it reaches must `deny_unknown_fields` and have no extras (`typed_resume.zig`),
-/// and a type with a decode hook is a compile error. The allocator must be an arena or a fixed buffer: nothing a read
-/// allocated is freed on an error.
+/// unless it is a struct by position, which is read as its array only; a type with a decode hook is a compile error. The
+/// allocator must be an arena or a fixed buffer: nothing a read allocated is freed on an error.
 pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime positions: bool) type {
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));
     const depth = depthOf(cbor_cfg);

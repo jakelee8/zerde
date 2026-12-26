@@ -22,6 +22,7 @@ Supported typed-layer options today:
   - A lenient read and every write behave as for any type.
   - For an input with two faults, the reported error can differ from that of a type without the option: a missing field is reported when the next key arrives, not at the end.
 - `enum_repr` of an enum and `union_repr` of a union; see [Unions](#unions) and [Untagged unions](#untagged-unions)
+- `struct_repr` of a struct, of a type only: `.array` writes it by position; see [Structs by position](#structs-by-position)
 - `bytes`, of a type, a field or a call: how JSON carries byte strings; see [Byte fields](#byte-fields)
 - `extras`, of a type only; see [Extras](#extras)
 - per-field `rename`
@@ -195,7 +196,8 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 | `[]const u8` | string |
 | `[N]u8`, `ByteString` | bytes; in TOML, YAML and ZON, which have no byte string, string; in JSON, array where the choice of `bytes` is `.list`, and string otherwise. A YAML `!!binary` scalar goes to it too |
 | any other slice or array | array |
-| a struct, a `SortedMap` | object |
+| a struct with `struct_repr = .array` | array |
+| any other struct, a `SortedMap` | object |
 | an untagged union | the kinds of its variants |
 | a tagged union | per variant: string (integer for an integer key) for one without payload, object for any other |
 
@@ -214,9 +216,31 @@ Two choices differ from what a reader may expect:
 - The token decides, and not the value, because a value would not survive a round trip. A float variant that holds `3.0` would read back as the integer variant if a whole number counted as an integer.
 - The variants are not tried in order, as serde does, because the resumable read cannot go back over chunks that it has taken. So two variants that take one kind are a compile error, and a variant that refuses its value is an error and not a try of the next one.
 
+## Structs by position
+
+A struct that states `pub const serde = .{ .struct_repr = .array }` is written as an array of its fields in declaration order: `serde` writes a tuple struct of two or more fields so (one of a single field is that field alone), `rmp-serde` every struct, and Go a struct with `toarray` (fxamacker/cbor) or `as_array` (msgpack). It is read from such an array, and also from a map with its names, because each has one meaning. A strict CBOR read, resumable reads included, takes the array only (`error.NonDeterministicEncoding` for a map). A type that does not state the option refuses an array, since the order of its fields is no contract. It is a property of the type: a call-site `struct_repr` is a compile error. The binary format writes every struct by position and ignores it.
+
+```zig
+const Point = struct {
+    x: i32,
+    y: i32,
+
+    pub const serde = .{ .struct_repr = .array };
+};
+// JSON: [1,-2]. Also read: {"x":1,"y":-2}
+```
+
+- The array holds exactly the declared fields. Another count is `error.LengthMismatch`, and `null` in place of the array is a type error. No default fills a field of an array. A map is read by the rules of any struct, with defaults, `deny_unknown_fields`, `rename_all` and `rename`.
+- A `null` optional is `null` in the array. The policy `.absent` and a nested optional tell an absent field from `null`, which an array cannot, so they are compile errors on such a type. So are `omit_null_fields`, `extras`, `field_order`, `declared_in_order` and an integer `key` that the type states. The same options of a call reach many types and do not apply to this one.
+- In an untagged union it takes the kind array only, so it collides with a list variant.
+- TOML writes it inline, where a `null` is `error.TomlNullUnsupported`, as in a list. At the root, a write is refused by BSON and TOML, as that of a list is.
+- A wire layout is that of any struct. A strict read takes no unknown member for it, so its size needs no `deny_unknown_fields`.
+
+A Zig tuple stays a compile error: a struct of this kind reads what `serde` writes for one of two or more fields. `reflect.structRepr(T)` says which form a struct has.
+
 ## Packed structs
 
-A `packed struct` is one integer in every format: its backing integer, as an enum is its number under `enum_repr = .integer`. It is written and read as that integer in CBOR, JSON, MessagePack, BSON, the binary format, TOML, YAML and ZON, and a list or an optional of them is a list or an optional of integers. An object where the integer is due is a type error, as for any integer field. A field of the type is one value and has no members of its own: any struct-only option in the packed type's own `serde` (`rename_all`, `fields`, `extras`, `omit_null_fields`, `deny_unknown_fields`, `field_order`, `declared_in_order`), and a bound (`min`, `max`, `max_len`) on a field that holds one, are compile errors. A packed struct with `zerdeEncode` or `zerdeDecode` keeps its hooks.
+A `packed struct` is one integer in every format: its backing integer, as an enum is its number under `enum_repr = .integer`. It is written and read as that integer in CBOR, JSON, MessagePack, BSON, the binary format, TOML, YAML and ZON, and a list or an optional of them is a list or an optional of integers. An object where the integer is due is a type error, as for any integer field. A field of the type is one value and has no members of its own: any struct-only option in the packed type's own `serde` (`rename_all`, `fields`, `extras`, `omit_null_fields`, `deny_unknown_fields`, `field_order`, `declared_in_order`, `struct_repr`), and a bound (`min`, `max`, `max_len`) on a field that holds one, are compile errors. A packed struct with `zerdeEncode` or `zerdeDecode` keeps its hooks.
 
 A read refuses a bit pattern the type does not define with `error.InvalidValue`: a set bit of a field named `_`, a field of an exhaustive enum type whose bits name no tag, and the same in each field of a nested packed struct. A number too wide for the backing integer is `error.IntegerOverflow`, as for any integer. The type's own `check` runs after that, as a struct's does, on the typed, resumable and wire reads. A write does not check the bits, as a write repeats no read-side check: a value built with a set `_` bit is written as it is and refused when read.
 
@@ -274,6 +298,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 
 - `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it).
 - `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
+- `structRepr(T)` is `.map` or `.array`, a [struct by position](#structs-by-position), whose `wire` keys are the names a read takes in a map.
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
 - `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(Format, T, cfg)` gives the kinds each variant takes in `Format` (a format module such as `zerde.json`). `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
 
