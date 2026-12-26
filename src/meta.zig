@@ -207,7 +207,7 @@ pub fn PackedInt(comptime T: type) type {
 }
 
 /// The serde options that mean something for a struct's members only, which a packed struct does not have.
-const struct_only_options = [_][]const u8{ "rename_all", "fields", "extras", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "struct_repr" };
+const struct_only_options = [_][]const u8{ "rename_all", "fields", "extras", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "struct_repr" };
 
 /// The compile errors of a packed struct, over each field of it and of each packed struct nested in it.
 pub fn checkPacked(comptime T: type) void {
@@ -366,6 +366,10 @@ pub const SerdeConfig = struct {
     /// How byte strings are written and read where the format has no byte type (`BytesEncoding`). The choice of a type and of
     /// a field comes before the call's.
     bytes: ?BytesEncoding = null,
+    /// A null for a list, a `SortedMap` or a `ByteString` that is not optional is `error.UnexpectedType`, where a read takes
+    /// it as empty. A type states it for its fields or payloads, through optionals, arrays, lists and sorted maps, up to the
+    /// next struct or union; a call states it for every type it reads.
+    deny_null_lists: bool = false,
 };
 
 pub const JsonConfig = SerdeConfig;
@@ -386,7 +390,7 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 // ---- options that do nothing ----------------------------------------------------------------------------------------
 
 /// The options of a type's `serde`. A call takes them too, except `extras`.
-const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
+const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
 const call_options = serde_options[0 .. serde_options.len - 1];
 /// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
 const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
@@ -589,6 +593,17 @@ fn callSiteFirst(comptime Option: type, comptime T: type, comptime cfg: anytype,
 /// Call-site omission policy wins so one call can suppress nulls without editing the type.
 pub fn effectiveOmitNullFields(comptime T: type, comptime cfg: anytype) bool {
     return callSiteFirst(bool, T, cfg, "omit_null_fields", false);
+}
+
+/// Whether a read refuses a null for a list, sorted map or byte string that the struct or union `T` holds.
+pub fn effectiveDenyNullLists(comptime T: type, comptime cfg: anytype) bool {
+    return callSiteFirst(bool, T, cfg, "deny_null_lists", false);
+}
+
+/// `effectiveDenyNullLists` of a value that no struct or union holds: the call's.
+pub fn callDenyNullLists(comptime cfg: anytype) bool {
+    if (comptime cfgHasField(cfg, "deny_null_lists")) return cfg.deny_null_lists;
+    return false;
 }
 
 /// Call-site unknown-field policy wins for the same reason as null omission.

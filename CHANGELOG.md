@@ -105,6 +105,7 @@
 
 ### Added
 
+- The serde option `deny_null_lists`, of a type or a call: a `null` for a list, a `SortedMap` or a `ByteString` that is not optional is `error.UnexpectedType`, where a read takes it as empty.
 - `bson.ObjectId`, `bson.Decimal128`, `bson.Element`, `msgpack.Ext` and `toml.Local`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
 - `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, the TOML offset date-time, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
 #### Canonical JSON (RFC 8785)
