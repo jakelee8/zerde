@@ -526,6 +526,45 @@ test "a resumable read and the wire layout of a time and a literal in a struct b
     try std.testing.expectEqualDeep(value, try wire.fromWire(Doc, null, back_arena.allocator(), memory, decoded.value));
 }
 
+test "a strict wire read of a struct by position charges no default, and a lenient one does" {
+    const With = struct {
+        a: u8,
+        b: []const u8 = &@as([5000]u8, @splat('x')),
+        pub const serde = .{ .struct_repr = .array, .deny_unknown_fields = true };
+    };
+    const Without = struct {
+        a: u8,
+        b: []const u8,
+        pub const serde = .{ .struct_repr = .array, .deny_unknown_fields = true };
+    };
+    const HoldsWith = struct {
+        list: []const With,
+        pub const serde = .{ .struct_repr = .array, .deny_unknown_fields = true };
+        pub fn check(_: @This()) !void {}
+    };
+    const HoldsWithout = struct {
+        list: []const Without,
+        pub const serde = .{ .struct_repr = .array, .deny_unknown_fields = true };
+        pub fn check(_: @This()) !void {}
+    };
+    const limits = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 64 };
+    inline for (.{ .{ With, Without }, .{ HoldsWith, HoldsWithout } }) |pair| {
+        try std.testing.expectEqual(
+            comptime wire.regionSizes(zerde.cbor, pair[1], .{}, limits),
+            comptime wire.regionSizes(zerde.cbor, pair[0], .{}, limits),
+        );
+        try std.testing.expectEqual(
+            comptime wire.resumableRegionSizes(pair[1], .{}, limits),
+            comptime wire.resumableRegionSizes(pair[0], .{}, limits),
+        );
+    }
+    // A lenient read takes the map, which may leave the default to be copied.
+    const lenient = .{ .max_string_len = 64, .max_items = 64, .max_input_bytes = 4096 };
+    const with = comptime wire.regionSizes(zerde.cbor, With, .{}, lenient);
+    const without = comptime wire.regionSizes(zerde.cbor, Without, .{}, lenient);
+    try std.testing.expect(with.output >= without.output + 5000);
+}
+
 test "a variant of an untagged union that holds a time is an array like any other" {
     const Choice = union(enum) {
         stamped: Stamped,

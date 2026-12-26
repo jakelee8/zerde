@@ -208,8 +208,8 @@ fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) us
 /// A resumable read of a `T` into `Sink`'s layout (`typed.TypedSink` for the Zig value, `wire.WireSink` for the fixed
 /// layout), from strict CBOR in chunks: `cbor_cfg` must say `mode = .strict`, and its limits (`max_depth`,
 /// `max_items`, `max_string_len`, `max_input_bytes`, `trusted_text`, `refuse_non_finite`) apply to the whole stream
-/// as they do to a whole input. A struct it reaches must `deny_unknown_fields` and have no extras (`typed_resume.zig`),
-/// and a type with a decode hook is a compile error. The allocator must be an arena or a fixed buffer: nothing a read
+/// as they do to a whole input. A struct it reaches must `deny_unknown_fields` and have no extras (`typed_resume.zig`), unless
+/// it is a struct by position, which is read as its array only; a type with a decode hook is a compile error. The allocator must be an arena or a fixed buffer: nothing a read
 /// allocated is freed on an error.
 pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime positions: bool) type {
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));

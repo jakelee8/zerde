@@ -1705,7 +1705,6 @@ MUTANTS = [
     ('typed_resume.zig', '    try s.check(T, allocator, dest);\n    deserializer.endContainer();\n    level.* = .{};\n}\n\n/// A slice of items', '    deserializer.endContainer();\n    level.* = .{};\n}\n\n/// A slice of items'),
     ('wire.zig', 'if (takesMap(T, limits) and !meta', 'if (!meta'),
     ('wire.zig', 'if (takesMap(T, limits) and !meta', 'if (false and !meta'),
-    ('wire.zig', 'if (if (takesMap(T, limits)) defaultOf(T, field.name) else null) |value| {', 'if (defaultOf(T, field.name)) |value| {'),
     # A string literal's type is text in every format.
     ("typed.zig", "if (comptime isTextLiteral(info.child)) {\n                    try emitText", "if (comptime false and isTextLiteral(info.child)) {\n                    try emitText"),
     ("msgpack.zig", "if (comptime typed.isTextLiteral(info.child)) {", "if (comptime false and typed.isTextLiteral(info.child)) {"),
@@ -1910,6 +1909,7 @@ MUTANTS = [
     ('toml_read.zig', "':' => at - start == 2,", "':' => at - start >= 1,"),
     ('toml_read.zig', 'if (at == self.input.len) return false;\n        return switch', 'return switch'),
     ('toml_read.zig', "if (c == 'e' or c == 'E') try self.scanExponent();", "if (c == 'e') try self.scanExponent();"),
+    ('wire.zig', 'if (!takesMap(T, limits)) return null;', 'if (!takesMap(T, limits) and false) return null;'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

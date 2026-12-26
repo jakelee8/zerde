@@ -7,7 +7,8 @@
 //! (a head, or a piece of a string) and never takes twice, so when it says `error.NeedMore` the walk can be
 //! begun again at the same place with the next chunk and nothing is read twice.
 //!
-//! The reader is strict CBOR (`chunk.zig`), so every container states its length and every map's keys ascend. A
+//! The reader is strict CBOR (`chunk.zig`), so every container states its length and every map's keys ascend. A struct by
+//! position is its array, read field by field. Any other
 //! struct is therefore read as a merge over its fields in the order of their encoded keys, whatever order they are
 //! declared in: a key names a rank, the fields of lower rank that were not named are resolved at once, and a rank
 //! that does not rise is a repeated or an unordered key. No flag is kept for a field. A key no field declares is

@@ -218,7 +218,7 @@ Two choices differ from what a reader may expect:
 
 ## Structs by position
 
-A struct that states `pub const serde = .{ .struct_repr = .array }` is written as an array of its fields in declaration order: `serde` writes a tuple struct so, `rmp-serde` every struct, and Go a struct with `toarray` (fxamacker/cbor) or `as_array` (msgpack). It is read from such an array, and also from a map with its names, because each has one meaning. A strict CBOR read, resumable reads included, takes the array only (`error.NonDeterministicEncoding` for a map). A type that does not state the option refuses an array, since the order of its fields is no contract. It is a property of the type: a call-site `struct_repr` is a compile error. The binary format writes every struct by position and ignores it.
+A struct that states `pub const serde = .{ .struct_repr = .array }` is written as an array of its fields in declaration order: `serde` writes a tuple struct of two or more fields so (one of a single field is that field alone), `rmp-serde` every struct, and Go a struct with `toarray` (fxamacker/cbor) or `as_array` (msgpack). It is read from such an array, and also from a map with its names, because each has one meaning. A strict CBOR read, resumable reads included, takes the array only (`error.NonDeterministicEncoding` for a map). A type that does not state the option refuses an array, since the order of its fields is no contract. It is a property of the type: a call-site `struct_repr` is a compile error. The binary format writes every struct by position and ignores it.
 
 ```zig
 const Point = struct {
@@ -236,7 +236,7 @@ const Point = struct {
 - TOML writes it inline, where a `null` is `error.TomlNullUnsupported`, as in a list. At the root, a write is refused by BSON and TOML, as that of a list is.
 - A wire layout is that of any struct. A strict read takes no unknown member for it, so its size needs no `deny_unknown_fields`.
 
-A Zig tuple stays a compile error: a struct of this kind reads what `serde` writes for one. `reflect.structRepr(T)` says which form a struct has.
+A Zig tuple stays a compile error: a struct of this kind reads what `serde` writes for one of two or more fields. `reflect.structRepr(T)` says which form a struct has.
 
 ## Packed structs
 
