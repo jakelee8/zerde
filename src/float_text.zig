@@ -72,7 +72,7 @@ pub fn parseDecimal(comptime T: type, text: []const u8) std.fmt.ParseFloatError!
 /// Whether `parseDecimal` takes `text` as a number, a word aside: the check of a parser that converts no number.
 pub fn isDecimal(text: []const u8) bool {
     _, const unsigned = splitSign(text);
-    return Decimal.of(unsigned) != null;
+    return Decimal.of(false, unsigned) != null;
 }
 
 /// `parseDecimal` for a text whose grammar has no `_`, which std then reads right as an `f32` or an `f64`.
@@ -86,7 +86,7 @@ fn nearest(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
     const F = Fixed(T);
     const negative, const unsigned = splitSign(text);
     // A word, or a text that `parseFloat` refuses too.
-    const decimal = Decimal.of(unsigned) orelse return @floatCast(try std.fmt.parseFloat(F, text));
+    const decimal = Decimal.of(true, unsigned) orelse return @floatCast(try std.fmt.parseFloat(F, text));
     if (decimal.count == 0) return if (negative) -0.0 else 0.0;
     if (exact(F, decimal)) |magnitude| return @floatCast(if (negative) -magnitude else magnitude);
 
@@ -172,7 +172,7 @@ const Decimal = struct {
     exponent: i64,
 
     /// Null for a text that is no decimal number, such as `inf`.
-    fn of(text: []const u8) ?Decimal {
+    fn of(comptime counting: bool, text: []const u8) ?Decimal {
         var any = false;
         var first: ?usize = null;
         var last: usize = 0;
@@ -184,6 +184,7 @@ const Decimal = struct {
         while (at < text.len) : (at += 1) switch (text[at]) {
             '0'...'9' => |c| {
                 any = true;
+                if (!counting) continue;
                 if (in_fraction) fraction_digits += 1;
                 if (c == '0') {
                     if (first != null) pending_zeros += 1;
@@ -203,6 +204,7 @@ const Decimal = struct {
             else => return null,
         };
         if (!any or (at < text.len and !validExponent(text[at + 1 ..]))) return null;
+        if (!counting) return .{ .digits = &.{}, .count = 0, .exponent = 0 };
         const exponent = if (at < text.len) number_text.saturatingExponent(text[at + 1 ..]) else 0;
         return .{
             .digits = if (first) |start| text[start .. last + 1] else &.{},
@@ -375,7 +377,7 @@ fn expectNearest(comptime T: type, text: []const u8) !void {
     const fraction = std.math.floatFractionalBits(T);
     const lowest = std.math.floatExponentMin(T) - fraction;
     const negative, const unsigned = splitSign(text);
-    const decimal = Decimal.of(unsigned).?;
+    const decimal = Decimal.of(true, unsigned).?;
     if (decimal.count == 0) return std.testing.expectEqual(@as(T, 0), value);
     try std.testing.expectEqual(negative, std.math.signbit(value));
 

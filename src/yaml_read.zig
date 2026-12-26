@@ -42,7 +42,7 @@ pub const YamlDeserializer = document.Deserializer(struct {
     pub const state_error = error.InvalidYamlState;
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
-        var parser = Parser{ .storage = storage, .input = input, .next = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0 };
+        var parser = Parser{ .storage = storage, .input = input, .next = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0, .quoted_only = findQuotedOnly(input, 0) };
         return parser.parse() catch |err| {
             // Allocation failures have no input position, so the offset stays unset for them.
             if (err != error.OutOfMemory) offset.* = parser.errorOffset();
@@ -210,6 +210,9 @@ const Parser = struct {
     depth: usize = 0,
     /// Input offset of a failure that is not at the line at hand.
     failure_offset: ?usize = null,
+    /// The offset of the first character that only a quoted scalar may hold (`quotedOnly`) and that none has held, or the
+    /// length of the input. A quoted scalar moves it past itself, so one that stays behind the parser stands outside them.
+    quoted_only: usize,
 
     const Error = Allocator.Error || error{
         DuplicateField,
@@ -243,11 +246,14 @@ const Parser = struct {
 
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
-        if (self.current == null) return .{ .root = .null, .empty = true };
-        const root = try self.parseBlock();
+        const parsed: document.Parsed = if (self.current == null) .{ .root = .null, .empty = true } else .{ .root = try self.parseBlock() };
         // A line that no node took is misplaced, or continues a scalar that a comment ended.
         if (self.current != null) return error.InvalidYamlIndentation;
-        return .{ .root = root };
+        if (self.quoted_only != self.input.len) {
+            self.failure_offset = self.quoted_only;
+            return error.InvalidYamlCharacter;
+        }
+        return parsed;
     }
 
     /// The node that starts on the line at hand, the root.
@@ -270,7 +276,7 @@ const Parser = struct {
     /// Reads the node that starts on the line at hand, when it is a scalar or a flow collection. Of a block collection it says
     /// only how it starts, and the line stays at hand. A scalar that goes over more than one line has its further lines
     /// indented by at least `min_indent`.
-    fn readNode(self: *Parser, min_indent: usize) Error!BlockStep {
+    inline fn readNode(self: *Parser, min_indent: usize) Error!BlockStep {
         const line = self.current.?;
         const value = switch (line.content[0]) {
             // A block scalar and a tagged one are no keys.
@@ -316,7 +322,7 @@ const Parser = struct {
 
     /// Reads entries of `mapping`, from its first or behind the nested `value` of the one before, up to the next block
     /// collection or to the end.
-    fn readEntries(self: *Parser, mapping: *Mapping, from: union(enum) { first: Start, value: Node }) Error!BlockStep {
+    inline fn readEntries(self: *Parser, mapping: *Mapping, from: union(enum) { first: Start, value: Node }) Error!BlockStep {
         const indent = mapping.indent;
         var next: ?Start = switch (from) {
             .first => |first| first,
@@ -434,7 +440,7 @@ const Parser = struct {
     }
 
     /// Reads items of `sequence`, after the nested `item` when there is one, up to the next block collection or to the end.
-    fn readItems(self: *Parser, sequence: *const Sequence, item: ?Node) Error!BlockStep {
+    inline fn readItems(self: *Parser, sequence: *const Sequence, item: ?Node) Error!BlockStep {
         const indent = sequence.indent;
         if (item) |value| try self.storage.addItem(sequence.array, value);
         while (self.current) |line| {
@@ -903,6 +909,9 @@ const Parser = struct {
                         try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
                         token = .{ .bytes = try self.storage.keep(&out), .allocated = true };
                     }
+                    // Its quotes are at `first` and here.
+                    const end = self.offsetOf(text) + index;
+                    if (self.quoted_only >= self.offsetOf(first) and self.quoted_only < end) self.quoted_only = findQuotedOnly(self.input, end);
                     return .{ .token = token, .rest = text[index + 1 ..] };
                 } else if (quote == '"' and char == '\\') {
                     try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
@@ -1040,8 +1049,8 @@ const Parser = struct {
         return input[start..end];
     }
 
-    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A control character other than a
-    /// tab is refused.
+    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A C0 control character other than
+    /// a tab is refused.
     inline fn lineEnd(self: *Parser, start: usize) Error!usize {
         const input = self.input;
         var end = findControl(input, start);
@@ -1060,18 +1069,55 @@ inline fn afterBreak(input: []const u8, end: usize) usize {
     return end + 1 + @intFromBool(end + 1 < input.len and input[end] == '\r' and input[end + 1] == '\n');
 }
 
-/// The index of the first control character, DEL included, at or after `from`, or the length of `bytes`.
+/// The index of the first C0 control character at or after `from`, or the length of `bytes`.
 fn findControl(bytes: []const u8, from: usize) usize {
     var index = from;
     if (std.simd.suggestVectorLength(u8)) |len| {
         while (index + len <= bytes.len) : (index += len) {
             const chunk: @Vector(len, u8) = bytes[index..][0..len].*;
-            const low = chunk < @as(@Vector(len, u8), @splat(' '));
-            const found: @Int(.unsigned, len) = @bitCast(low | (chunk == @as(@Vector(len, u8), @splat(127))));
+            const found: @Int(.unsigned, len) = @bitCast(chunk < @as(@Vector(len, u8), @splat(' ')));
             if (found != 0) return index + @ctz(found);
         }
     }
-    while (index < bytes.len and bytes[index] >= ' ' and bytes[index] != 127) index += 1;
+    while (index < bytes.len and bytes[index] >= ' ') index += 1;
+    return index;
+}
+
+/// A character that a scalar holds only as an escape, or only in quotes: its code point, and the bytes of it.
+pub const Character = struct {
+    codepoint: u21,
+    len: usize = 1,
+};
+
+/// The character at the start of the UTF-8 text `text` that a YAML stream holds raw only in a quoted scalar: DEL, a C1 control
+/// but NEL, U+FFFE or U+FFFF, or null. YAML 1.2.2 section 5.1 leaves them out of the printable characters and lets a quoted
+/// scalar hold any character but a C0 control, as JSON strings do. The reader and the writer both ask this.
+pub fn quotedOnly(text: []const u8) ?Character {
+    switch (text[0]) {
+        0x7f => return .{ .codepoint = 0x7f },
+        0xc2 => if (text[1] <= 0x9f and text[1] != 0x85) return .{ .codepoint = text[1], .len = 2 },
+        0xef => if (text[1] == 0xbf and (text[2] == 0xbe or text[2] == 0xbf)) return .{ .codepoint = 0xff40 + @as(u21, text[2]), .len = 3 },
+        else => {},
+    }
+    return null;
+}
+
+/// The index of the first character at or after `from` for which `quotedOnly` is not null, or the length of `bytes`.
+fn findQuotedOnly(bytes: []const u8, from: usize) usize {
+    var index = from;
+    if (std.simd.suggestVectorLength(u8)) |len| {
+        while (index + len <= bytes.len) : (index += len) {
+            const chunk: @Vector(len, u8) = bytes[index..][0..len].*;
+            // The first bytes that such a character can have.
+            const first = (chunk == @as(@Vector(len, u8), @splat(0x7f))) | (chunk == @as(@Vector(len, u8), @splat(0xc2))) | (chunk == @as(@Vector(len, u8), @splat(0xef)));
+            var found: @Int(.unsigned, len) = @bitCast(first);
+            while (found != 0) : (found &= found - 1) {
+                const at = index + @ctz(found);
+                if (quotedOnly(bytes[at..]) != null) return at;
+            }
+        }
+    }
+    while (index < bytes.len and quotedOnly(bytes[index..]) == null) index += 1;
     return index;
 }
 
@@ -1261,7 +1307,7 @@ fn withoutSign(text: []const u8) []const u8 {
 }
 
 /// `.inf`, `.Inf`, `.INF` with an optional sign, and `.nan`, `.NaN`, `.NAN`: the float words of the YAML 1.2 core schema.
-fn specialFloat(text: []const u8) ?f64 {
+inline fn specialFloat(text: []const u8) ?f64 {
     const infinity = [_][]const u8{ ".inf", ".Inf", ".INF" };
     const not_a_number = [_][]const u8{ ".nan", ".NaN", ".NAN" };
     const negative = text.len > 0 and text[0] == '-';

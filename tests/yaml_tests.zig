@@ -393,3 +393,65 @@ test "the indentation indicator of a YAML root block scalar counts from column 0
         .{ ">1-\n one\n", "\"one\"" },
     });
 }
+
+// DEL, the C1 controls but NEL, U+FFFE and U+FFFF: the characters that YAML 1.2.2 section 5.1 takes only in quotes.
+const quoted_only = [_][]const u8{ "\x7f", "\u{80}", "\u{9f}", "\u{fffe}", "\u{ffff}" };
+
+test "YAML holds a character that it cannot hold plain in a quoted scalar, and nowhere else" {
+    const all = "\x7f\u{80}\u{9f}\u{fffe}\u{ffff}";
+    // Far enough into the input for the vector scan.
+    const long = &@as([100]u8, @splat('x'));
+    const Doc = struct { a: []const u8 };
+    for ([_][2][]const u8{
+        .{ "a: \"" ++ all ++ "\"\n", all },
+        .{ "a: '" ++ all ++ "'\n", all },
+        .{ "a: \"" ++ long ++ all ++ long ++ "\"\n", long ++ all ++ long },
+        .{ "a: \"\x7f\n  \u{80}\"\n", "\x7f \u{80}" },
+        .{ "\"a\": \"\x7f\" # plain\n", "\x7f" },
+        .{ "{a: \"\x7f\"}\n", "\x7f" },
+        // NEL, U+FEFF, and other characters whose UTF-8 starts as one of the refused ones does.
+        .{ "a: x\u{85}\u{a0}\u{feff}\u{f000}\u{fffd}y\n", "x\u{85}\u{a0}\u{feff}\u{f000}\u{fffd}y" },
+        .{ "a: " ++ long ++ "\u{a0}\u{f000}" ++ long ++ "\n", long ++ "\u{a0}\u{f000}" ++ long },
+    }) |case| {
+        const read = try zerde.parseSlice(zerde.yaml, Doc, allocator, case[0]);
+        defer zerde.free(allocator, read);
+        try std.testing.expectEqualStrings(case[1], read.a);
+    }
+    for (quoted_only) |character| {
+        for ([_][]const u8{ "a: x{s}\n", "{s}: 1\n", "a: [x{s}]\n", "a: |\n  {s}\n", "a: 1 # {s}\n", "# {s}\n", "a: \"{s}\"\nb: {s}\n", "a: x\n  {s}\n", "a: \"x\" #{s}\n", "a: x{s}\nb: \"y\"\n", long ++ ": {s}\n" }) |shape| {
+            const source = try std.mem.replaceOwned(u8, allocator, shape, "{s}", character);
+            defer allocator.free(source);
+            try expectRefusedAll(error.InvalidYamlCharacter, &.{source});
+        }
+    }
+    // The first one outside quotes is reported.
+    var diagnostic: zerde.Diagnostic = .{};
+    try std.testing.expectError(error.InvalidYamlCharacter, zerde.parseSliceWithDiagnostics(zerde.yaml, struct {}, allocator, "a: \"\x7f\"\nb: \x7f\nc: \x7f\n", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?usize, 10), diagnostic.location.offset);
+}
+
+test "the YAML writer escapes what a plain scalar cannot hold, in keys and values" {
+    for (quoted_only) |character| {
+        const text = try std.mem.concat(allocator, u8, &.{ "x", character, "y" });
+        defer allocator.free(text);
+        var map: std.Io.Writer.Allocating = .init(allocator);
+        defer map.deinit();
+        try std.json.Stringify.value(text, .{}, &map.writer);
+        const json = try std.mem.concat(allocator, u8, &.{ "{", map.written(), ":", map.written(), "}" });
+        defer allocator.free(json);
+
+        var value = try zerde.value.parseSlice(zerde.json, allocator, json);
+        defer value.deinit(allocator);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.value.serialize(zerde.yaml, &out.writer, value);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), character) == null);
+        var back = try zerde.value.parseSlice(zerde.yaml, allocator, out.written());
+        defer back.deinit(allocator);
+        try std.testing.expect(value.eql(back));
+
+        out.clearRetainingCapacity();
+        try zerde.serialize(zerde.yaml, &out.writer, .{ .x = @as([]const u8, text) });
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), character) == null);
+    }
+}

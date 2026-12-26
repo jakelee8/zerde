@@ -565,3 +565,19 @@ test "a YAML read of 128 open containers runs on a small stack" {
         try result;
     }
 }
+
+test "a YAML read looks for the characters that only quotes may hold once, not at every quoted scalar" {
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(allocator);
+    for (0..100_000) |_| try input.appendSlice(allocator, "- ''\n");
+    const Read = struct {
+        input: []const u8,
+
+        pub fn run(self: @This()) !void {
+            var value = try zerde.value.parseSlice(zerde.yaml, allocator, self.input);
+            value.deinit(allocator);
+        }
+    };
+    // Once per scalar it would read some 25 GB.
+    try std.testing.expect(try secondsOf(Read{ .input = input.items }) < 2);
+}
