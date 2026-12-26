@@ -453,3 +453,15 @@ test "a root YAML block scalar with an indentation indicator is read as its writ
     try expectRead(zerde.yaml, []const u8, " a\nb", "|2-\n   a\n  b\n");
     try expectRead(zerde.yaml, []const u8, "\na\nb", "|-\n\n  a\n  b\n");
 }
+
+test "what YAML encoders write raw outside the printable characters of YAML is read" {
+    const Doc = struct { a: []const u8 };
+    // goccy/go-yaml 1.19.2: yaml.Marshal(map[string]string{"a": "x\x7f\u0080\u009f\ufffe\uffffy"})
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\x7f\u{80}\u{9f}\u{fffe}\u{ffff}y" }, "a: x\x7f\u{80}\u{9f}\u{fffe}\u{ffff}y\n");
+    // yaml-rust2 0.10.4: YamlEmitter::dump of a hash with the value "x\u{80}y", and with "x\u{fffe}y"
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{80}y" }, "---\na: x\u{80}y");
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{fffe}y" }, "---\na: x\u{fffe}y");
+    // npm yaml 2.9.1: YAML.stringify({ a: "x\ufffey" }), and ({ a: "x\x80y" })
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{fffe}y" }, "a: x\u{fffe}y\n");
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{80}y" }, "a: \"x\u{80}y\"\n");
+}

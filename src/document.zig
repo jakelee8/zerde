@@ -25,25 +25,15 @@ pub fn deeper(depth: usize, comptime too_deep: anytype) @TypeOf(too_deep)!usize 
     return if (depth == max_nesting) too_deep else depth + 1;
 }
 
-/// A float: its value as a double, and the number's text in the input, from which a field wider than a double reads it. The
-/// text is empty for the words for infinity and NaN.
-pub const Float = struct {
-    value: f64,
-    text: []const u8 = "",
-
-    /// Infinite only because the number is too large for a double (`1e999`), which a read into less than a wider float refuses
-    /// (`error.FloatOutOfRange`) where an `inf` literal is a value.
-    pub fn outOfRange(self: Float) bool {
-        return std.math.isInf(self.value) and self.text.len != 0;
-    }
-};
-
 /// A string's `allocated` says that its bytes are not in the input: the document's storage keeps them.
 pub const Node = union(enum) {
     null,
     bool: bool,
     integer: i128,
-    float: Float,
+    /// A decimal float: its text in the input, which the parser checked. The read converts it, one time, to the type it reads.
+    float: []const u8,
+    /// A float that a word names: an infinity or a NaN.
+    float_word: f64,
     string: StringToken,
     /// A plain YAML `yes`, `no`, `on`, `off`, `y` or `n`: text, which a `bool` field also reads.
     bool_word: struct { text: []const u8, value: bool },
@@ -56,7 +46,7 @@ pub const Node = union(enum) {
         return switch (self) {
             .null => .null,
             .bool => .bool,
-            .integer, .float => .number,
+            .integer, .float, .float_word => .number,
             .string, .bool_word => .string,
             .binary => .bytes,
             .array => .array,
@@ -341,7 +331,8 @@ pub fn Deserializer(comptime Dialect: type) type {
         pub fn readNumber(self: *Self) !Number {
             return switch (self.currentNode().*) {
                 .integer => |value| .{ .integer = value },
-                .float => |float| if (float.outOfRange()) error.FloatOutOfRange else .{ .float = float.value },
+                .float => |text| .{ .float = try floatOfText(f64, text) },
+                .float_word => |value| .{ .float = value },
                 else => error.UnexpectedType,
             };
         }
@@ -351,11 +342,8 @@ pub fn Deserializer(comptime Dialect: type) type {
             return switch (self.currentNode().*) {
                 // In one step: by way of a float it would be rounded twice.
                 .integer => |value| finiteFloat(T, @floatFromInt(value)),
-                // From its text, since `value` is rounded to a double already. A word has no text.
-                .float => |float| if (float.text.len != 0)
-                    finiteFloat(T, if (@bitSizeOf(T) == 64) @floatCast(float.value) else float_text.parseDecimal(T, float.text) catch return error.InvalidNumber)
-                else
-                    @floatCast(float.value),
+                .float => |text| floatOfText(T, text),
+                .float_word => |value| @floatCast(value),
                 else => error.UnexpectedType,
             };
         }
@@ -515,7 +503,12 @@ pub fn Deserializer(comptime Dialect: type) type {
     };
 }
 
-/// `value`, an integer as a `T`, which is infinite when the integer is too large for it.
+/// The `T` nearest to a decimal float of the document. A number too large for `T` is no infinity (`error.FloatOutOfRange`).
+fn floatOfText(comptime T: type, text: []const u8) !T {
+    return finiteFloat(T, float_text.parseDecimal(T, text) catch return error.InvalidNumber);
+}
+
+/// `value`, a number as a `T`, which is infinite when the number is too large for it.
 fn finiteFloat(comptime T: type, value: T) !T {
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;

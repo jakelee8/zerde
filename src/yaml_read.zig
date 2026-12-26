@@ -20,7 +20,6 @@ const StringToken = typed.StringToken;
 const Node = document.Node;
 const Array = document.Array;
 const Table = document.Table;
-const Float = document.Float;
 
 pub const ParseError = anyerror;
 
@@ -136,6 +135,48 @@ const Start = union(enum) {
     explicit,
 };
 
+/// A block collection that is being read. The parser keeps them in a stack of its own, so that the depth of a document, which
+/// its writer chooses, takes none of the thread's stack. Recursion, also with the leaf steps out of the recursive frame,
+/// takes 216 KiB of stack or more for 128 block mappings.
+const Block = union(enum) {
+    mapping: Mapping,
+    sequence: Sequence,
+};
+
+const Mapping = struct {
+    table: *Table,
+    indent: usize,
+    /// The key of the entry whose value is being read, and the line it stands on.
+    key: StringToken = undefined,
+    key_line: []const u8 = undefined,
+};
+
+const Sequence = struct {
+    array: *Array,
+    indent: usize,
+};
+
+/// A flow collection that is being read, in a stack as a `Block` is.
+const Flow = union(enum) {
+    sequence: *Array,
+    mapping: FlowMapping,
+};
+
+const FlowMapping = struct {
+    table: *Table,
+    /// The key of the entry whose value is being read, and its input offset.
+    key: StringToken = undefined,
+    key_at: usize = undefined,
+};
+
+/// What the line at hand starts, or has behind it: a whole node, or a block collection that the driver has to open.
+const BlockStep = union(enum) {
+    node: Node,
+    mapping: struct { indent: usize, first: Start },
+    /// A sequence, by its indentation.
+    sequence: usize,
+};
+
 /// A value at the start of a text, and the text after it on the line where the value ends, which is the line at hand then.
 const Scanned = struct {
     node: Node,
@@ -204,15 +245,33 @@ const Parser = struct {
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
-        const root = try self.parseNode(0);
+        const root = try self.parseBlock();
         // A line that no node took is misplaced, or continues a scalar that a comment ended.
         if (self.current != null) return error.InvalidYamlIndentation;
         return .{ .root = root };
     }
 
-    /// The node that starts on the line at hand. A scalar that goes over more than one line has its further lines indented by
-    /// at least `min_indent`.
-    fn parseNode(self: *Parser, min_indent: usize) Error!Node {
+    /// The node that starts on the line at hand, the root.
+    fn parseBlock(self: *Parser) Error!Node {
+        var open: [document.max_nesting]Block = undefined;
+        var step = try self.readNode(0);
+        while (true) step = switch (step) {
+            .node => |node| blk: {
+                if (self.depth == 0) return node;
+                break :blk switch (open[self.depth - 1]) {
+                    .mapping => |*mapping| try self.readEntries(mapping, .{ .value = node }),
+                    .sequence => |*sequence| try self.readItems(sequence, node),
+                };
+            },
+            .mapping => |mapping| try self.openMapping(&open, mapping.indent, mapping.first),
+            .sequence => |indent| try self.openSequence(&open, indent),
+        };
+    }
+
+    /// Reads the node that starts on the line at hand, when it is a scalar or a flow collection. Of a block collection it says
+    /// only how it starts, and the line stays at hand. A scalar that goes over more than one line has its further lines
+    /// indented by at least `min_indent`.
+    inline fn readNode(self: *Parser, min_indent: usize) Error!BlockStep {
         const line = self.current.?;
         const value = switch (line.content[0]) {
             // A block scalar and a tagged one are no keys.
@@ -221,21 +280,21 @@ const Parser = struct {
             '"', '\'' => blk: {
                 const quoted = try self.parseQuoted(line.content, min_indent);
                 if (self.current.?.content.ptr == line.content.ptr) {
-                    if (entryRest(quoted.rest)) |rest| return .{ .table = try self.parseMap(line.indent, .{ .keyed = .{ .key = quoted.token, .rest = rest } }) };
+                    if (entryRest(quoted.rest)) |rest| return .{ .mapping = .{ .indent = line.indent, .first = .{ .keyed = .{ .key = quoted.token, .rest = rest } } } };
                 }
                 try checkTrailing(quoted.rest);
                 break :blk Node{ .string = quoted.token };
             },
             else => blk: {
-                if (isSequenceLine(line.content)) return .{ .array = try self.parseSequence(line.indent) };
-                if (isExplicitKeyLine(line.content)) return .{ .table = try self.parseMap(line.indent, .explicit) };
+                if (isSequenceLine(line.content)) return .{ .sequence = line.indent };
+                if (isExplicitKeyLine(line.content)) return .{ .mapping = .{ .indent = line.indent, .first = .explicit } };
                 try checkStart(line.content, .block);
-                if (try self.splitEntry(line.content)) |first| return .{ .table = try self.parseMap(line.indent, .{ .keyed = first }) };
+                if (try self.splitEntry(line.content)) |first| return .{ .mapping = .{ .indent = line.indent, .first = .{ .keyed = first } } };
                 break :blk try self.parseInlineValue(line.content, min_indent);
             },
         };
         try self.advance();
-        return value;
+        return .{ .node = value };
     }
 
     fn enter(self: *Parser) Error!void {
@@ -249,44 +308,60 @@ const Parser = struct {
         try self.enter();
     }
 
-    fn parseMap(self: *Parser, indent: usize, first: Start) Error!*Table {
+    fn openMapping(self: *Parser, open: *[document.max_nesting]Block, indent: usize, first: Start) Error!BlockStep {
         try self.enterBlock();
-        defer self.depth -= 1;
-        const table = try self.storage.newTable();
+        const block = &open[self.depth - 1];
+        block.* = .{ .mapping = .{ .table = try self.storage.newTable(), .indent = indent } };
+        return self.readEntries(&block.mapping, .{ .first = first });
+    }
 
-        var entry = first;
-        while (true) {
-            const key_line = self.current.?.content;
-            const key, const value = switch (entry) {
-                .keyed => |keyed| .{ keyed.key, try self.parseEntryValue(indent, keyed.rest) },
+    /// Reads entries of `mapping`, from its first or behind the nested `value` of the one before, up to the next block
+    /// collection or to the end.
+    inline fn readEntries(self: *Parser, mapping: *Mapping, from: union(enum) { first: Start, value: Node }) Error!BlockStep {
+        const indent = mapping.indent;
+        var next: ?Start = switch (from) {
+            .first => |first| first,
+            .value => |value| try self.addEntry(mapping, value),
+        };
+        while (next) |entry| {
+            mapping.key_line = self.current.?.content;
+            const inline_value = switch (entry) {
+                .keyed => |keyed| blk: {
+                    mapping.key = keyed.key;
+                    break :blk try self.parseEntryValue(indent, keyed.rest);
+                },
                 .explicit => blk: {
-                    const key = try self.parseExplicitKey(indent);
-                    break :blk .{ key, try self.parseExplicitValue(indent) };
+                    mapping.key = try self.parseExplicitKey(indent);
+                    break :blk try self.parseExplicitValue(indent);
                 },
             };
-            self.storage.addEntry(table, key, value) catch |err| {
-                // The error is at the repeated key, not behind its value.
-                self.failure_offset = self.offsetOf(key_line);
-                return err;
+            const value = inline_value orelse switch (try self.readNode(indent + 1)) {
+                .node => |node| node,
+                else => |collection| return collection,
             };
-
-            const line = self.current orelse break;
-            if (line.indent != indent or isSequenceLine(line.content)) break;
-            if (isExplicitKeyLine(line.content)) {
-                entry = .explicit;
-            } else {
-                try checkStart(line.content, .block);
-                entry = .{
-                    .keyed = try self.splitEntry(line.content) orelse {
-                        // A collection here is a key, which `scanValue` refuses as one, or else a line that no node takes.
-                        if (line.content[0] == '[' or line.content[0] == '{') _ = try self.scanValue(line.content, .block, indent + 1);
-                        break;
-                    },
-                };
-            }
+            next = try self.addEntry(mapping, value);
         }
 
-        return table;
+        self.depth -= 1;
+        return .{ .node = .{ .table = mapping.table } };
+    }
+
+    /// Adds the entry of `mapping.key`, and returns how the next one begins, or null when the mapping ends.
+    inline fn addEntry(self: *Parser, mapping: *const Mapping, value: Node) Error!?Start {
+        self.storage.addEntry(mapping.table, mapping.key, value) catch |err| {
+            // The error is at the repeated key, not behind its value.
+            self.failure_offset = self.offsetOf(mapping.key_line);
+            return err;
+        };
+
+        const line = self.current orelse return null;
+        if (line.indent != mapping.indent or isSequenceLine(line.content)) return null;
+        if (isExplicitKeyLine(line.content)) return .explicit;
+        try checkStart(line.content, .block);
+        if (try self.splitEntry(line.content)) |keyed| return .{ .keyed = keyed };
+        // A collection here is a key, which `scanValue` refuses as one, or else a line that no node takes.
+        if (line.content[0] == '[' or line.content[0] == '{') _ = try self.scanValue(line.content, mapping.indent + 1);
+        return null;
     }
 
     /// The key behind the `?` of the line at hand, which is a scalar.
@@ -324,18 +399,20 @@ const Parser = struct {
         return key;
     }
 
-    /// The value of an entry that began with `? `: what follows the `:` at the column of the `?`, and null without one.
-    fn parseExplicitValue(self: *Parser, indent: usize) Error!Node {
+    /// The value of an entry that began with `? `: what follows the `:` at the column of the `?`, and `.null` without one. As
+    /// `parseEntryValue`, null for a nested node.
+    fn parseExplicitValue(self: *Parser, indent: usize) Error!?Node {
         const line = self.current orelse return .null;
         if (line.indent != indent or line.content[0] != ':' or !endsToken(line.content, 1)) return .null;
         const rest = trimStart(line.content[1..]);
         if (rest.len == 0 or rest[0] == '#') return self.parseEntryValue(indent, rest);
         self.enterRest(indent, line.content, rest);
-        return self.parseNode(indent + 1);
+        return null;
     }
 
-    /// The value of the entry of a mapping at `indent`, whose colon is followed by `rest`.
-    inline fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!Node {
+    /// The value of the entry of a mapping at `indent`, whose colon is followed by `rest`: null when it is the node on the
+    /// lines below, which `readNode` reads.
+    inline fn parseEntryValue(self: *Parser, indent: usize, rest: []const u8) Error!?Node {
         if (rest.len != 0 and rest[0] != '#') {
             const value = try self.parseInlineValue(rest, indent + 1);
             try self.advance();
@@ -345,34 +422,44 @@ const Parser = struct {
         // The block below: more indented, or a sequence at the key's own column.
         try self.advance();
         if (self.current) |next| {
-            if (next.indent > indent or (next.indent == indent and isSequenceLine(next.content))) return self.parseNode(indent + 1);
+            if (next.indent > indent or (next.indent == indent and isSequenceLine(next.content))) return null;
         }
         return .null;
     }
 
-    fn parseSequence(self: *Parser, indent: usize) Error!*Array {
+    fn openSequence(self: *Parser, open: *[document.max_nesting]Block, indent: usize) Error!BlockStep {
         try self.enterBlock();
-        defer self.depth -= 1;
-        const array = try self.storage.newArray();
+        const block = &open[self.depth - 1];
+        block.* = .{ .sequence = .{ .array = try self.storage.newArray(), .indent = indent } };
+        return self.readItems(&block.sequence, null);
+    }
 
+    /// Reads items of `sequence`, after the nested `item` when there is one, up to the next block collection or to the end.
+    inline fn readItems(self: *Parser, sequence: *const Sequence, item: ?Node) Error!BlockStep {
+        const indent = sequence.indent;
+        if (item) |value| try self.storage.addItem(sequence.array, value);
         while (self.current) |line| {
             if (line.indent != indent or !isSequenceLine(line.content)) break;
 
             const rest = trimStart(line.content[1..]);
-            var value: Node = .null;
             if (rest.len == 0 or rest[0] == '#') {
                 try self.advance();
-                if (self.current) |next| {
-                    if (next.indent > indent) value = try self.parseNode(indent + 1);
+                const nested = if (self.current) |next| next.indent > indent else false;
+                if (!nested) {
+                    try self.storage.addItem(sequence.array, .null);
+                    continue;
                 }
             } else {
                 self.enterRest(indent, line.content, rest);
-                value = try self.parseNode(indent + 1);
             }
-            try self.storage.addItem(array, value);
+            switch (try self.readNode(indent + 1)) {
+                .node => |node| try self.storage.addItem(sequence.array, node),
+                else => |collection| return collection,
+            }
         }
 
-        return array;
+        self.depth -= 1;
+        return .{ .node = .{ .array = sequence.array } };
     }
 
     /// Makes `rest`, which follows the `-`, `?` or `:` that starts `content`, the line at hand: it is a node at its own column, a
@@ -407,14 +494,23 @@ const Parser = struct {
 
     /// The value that the rest of a line is, with nothing but a comment after it.
     inline fn parseInlineValue(self: *Parser, text: []const u8, min_indent: usize) Error!Node {
-        const scanned = try self.scanValue(text, .block, min_indent);
+        const scanned = try self.scanValue(text, min_indent);
         try checkTrailing(scanned.rest);
         return scanned.node;
     }
 
-    /// The value at the start of `text`, which is not empty. It may go on over further lines that are indented by at least
-    /// `min_indent`.
-    inline fn scanValue(self: *Parser, text: []const u8, comptime context: Context, min_indent: usize) Error!Scanned {
+    /// The value at the start of `text`, which is not empty, in a block collection. It may go on over further lines that are
+    /// indented by at least `min_indent`.
+    inline fn scanValue(self: *Parser, text: []const u8, min_indent: usize) Error!Scanned {
+        if (text[0] != '[' and text[0] != '{') return self.scanScalar(text, .block, min_indent);
+        const flow = try self.parseFlow(text, min_indent);
+        // A colon behind it in a block makes it a key.
+        if (entryRest(flow.rest) != null) return error.UnsupportedYamlFeature;
+        return flow;
+    }
+
+    /// `scanValue` for a value that starts no flow collection.
+    inline fn scanScalar(self: *Parser, text: []const u8, comptime context: Context, min_indent: usize) Error!Scanned {
         switch (text[0]) {
             '|', '>' => if (context == .block) return .{ .node = .{ .string = try self.parseBlockScalar(text, min_indent) }, .rest = "" },
             '!' => if (isBinaryTag(text, context)) return self.parseBinary(text, context, min_indent),
@@ -425,12 +521,6 @@ const Parser = struct {
             '"', '\'' => {
                 const quoted = try self.parseQuoted(text, min_indent);
                 return .{ .node = .{ .string = quoted.token }, .rest = quoted.rest };
-            },
-            '[', '{' => {
-                const flow = try if (text[0] == '[') self.parseFlowSequence(text, min_indent) else self.parseFlowMapping(text, min_indent);
-                // A colon behind it in a block makes it a key.
-                if (context == .block and entryRest(flow.rest) != null) return error.UnsupportedYamlFeature;
-                return flow;
             },
             // Not a comment, since no white space stands before it: only an item of a flow sequence or a value of a flow
             // mapping can start with one here.
@@ -444,7 +534,8 @@ const Parser = struct {
             .bool => |value| .{ .bool = value },
             .bool_word => |value| .{ .bool_word = .{ .text = plain.token.bytes, .value = value } },
             .integer => |value| .{ .integer = value },
-            .float => |float| .{ .float = float },
+            .float => .{ .float = plain.token.bytes },
+            .float_word => |value| .{ .float_word = value },
             .integer_overflow => return error.InvalidNumber,
             .string => .{ .string = plain.token },
         };
@@ -654,76 +745,100 @@ const Parser = struct {
         return .{ .bytes = try self.storage.keep(&out), .allocated = true };
     }
 
-    fn parseFlowSequence(self: *Parser, text: []const u8, min_indent: usize) Error!Scanned {
-        try self.enter();
-        defer self.depth -= 1;
-        const array = try self.storage.newArray();
-
-        var rest = try self.flowSpace(text[1..], min_indent);
+    /// The flow collection that `text` starts, and the text after it.
+    fn parseFlow(self: *Parser, text: []const u8, min_indent: usize) Error!Scanned {
+        var open: [document.max_nesting]Flow = undefined;
+        // The block collections around it.
+        const outside = self.depth;
+        var rest = text;
         while (true) {
-            if (rest.len == 0) return error.InvalidYamlFlowSequence;
-            if (rest[0] == ']') return .{ .node = .{ .array = array }, .rest = rest[1..] };
-            if (rest[0] == ',') return error.InvalidYamlFlowSequence;
+            // `rest` starts with the `[` or `{` of one more collection.
+            try self.enter();
+            open[self.depth - outside - 1] = if (rest[0] == '[') .{ .sequence = try self.storage.newArray() } else .{ .mapping = .{ .table = try self.storage.newTable() } };
+            rest = try self.flowSpace(rest[1..], min_indent);
 
-            const item = try self.scanValue(rest, .flow, min_indent);
-            try self.storage.addItem(array, item.node);
+            // Reads the open collections, until `rest` starts one more.
+            read: while (true) {
+                const node: Node = switch (open[self.depth - outside - 1]) {
+                    .sequence => |array| items: while (true) {
+                        if (rest.len == 0) return error.InvalidYamlFlowSequence;
+                        if (rest[0] == ']') break :items .{ .array = array };
+                        if (rest[0] == ',') return error.InvalidYamlFlowSequence;
+                        if (rest[0] == '[' or rest[0] == '{') break :read;
+                        rest = try self.addFlowItem(array, try self.scanScalar(rest, .flow, min_indent), min_indent);
+                    },
+                    .mapping => |*mapping| entries: while (true) {
+                        if (rest.len == 0) return error.InvalidYamlFlowMapping;
+                        if (rest[0] == '}') break :entries .{ .table = mapping.table };
+                        if (rest[0] == ',') return error.InvalidYamlFlowMapping;
+                        // `? ` before a key says no more than the key itself does here.
+                        if (rest[0] == '?' and endsIndicator(rest, 1, .flow)) {
+                            rest = try self.flowSpace(rest[1..], min_indent);
+                            if (rest.len == 0) return error.InvalidYamlFlowMapping;
+                        }
 
-            rest = try self.flowSpace(item.rest, min_indent);
-            if (rest.len == 0) return error.InvalidYamlFlowSequence;
-            switch (rest[0]) {
-                ',' => rest = try self.flowSpace(rest[1..], min_indent),
-                ']' => {},
-                // A pair, as in `[a: 1]`.
-                ':' => return error.UnsupportedYamlFeature,
-                else => return error.InvalidYamlFlowSequence,
+                        mapping.key_at = self.offsetOf(rest);
+                        const quoted = rest[0] == '"' or rest[0] == '\'';
+                        const key = try self.parseFlowKey(rest, min_indent);
+                        mapping.key = key.token;
+                        rest = try self.flowSpace(key.rest, min_indent);
+
+                        var value: Node = .null;
+                        // The colon after a quoted key needs no space, as in JSON.
+                        if (rest.len != 0 and rest[0] == ':' and (quoted or endsIndicator(rest, 1, .flow))) {
+                            rest = try self.flowSpace(rest[1..], min_indent);
+                            if (rest.len != 0 and rest[0] != ',' and rest[0] != '}') {
+                                if (rest[0] == '#') return error.InvalidYamlFlowMapping;
+                                if (rest[0] == '[' or rest[0] == '{') break :read;
+                                const scanned = try self.scanScalar(rest, .flow, min_indent);
+                                value = scanned.node;
+                                rest = try self.flowSpace(scanned.rest, min_indent);
+                            }
+                        }
+                        rest = try self.addFlowEntry(mapping, value, rest, min_indent);
+                    },
+                };
+
+                // The collection ends at the bracket that `rest` starts with, and is a node of the one around it.
+                self.depth -= 1;
+                const after = rest[1..];
+                if (self.depth == outside) return .{ .node = node, .rest = after };
+                rest = switch (open[self.depth - outside - 1]) {
+                    .sequence => |array| try self.addFlowItem(array, .{ .node = node, .rest = after }, min_indent),
+                    .mapping => |*mapping| try self.addFlowEntry(mapping, node, try self.flowSpace(after, min_indent), min_indent),
+                };
             }
         }
     }
 
-    fn parseFlowMapping(self: *Parser, text: []const u8, min_indent: usize) Error!Scanned {
-        try self.enter();
-        defer self.depth -= 1;
-        const table = try self.storage.newTable();
+    /// Adds `item`, and returns what follows it and its comma: the next item, or the `]`.
+    inline fn addFlowItem(self: *Parser, array: *Array, item: Scanned, min_indent: usize) Error![]const u8 {
+        try self.storage.addItem(array, item.node);
 
-        var rest = try self.flowSpace(text[1..], min_indent);
-        while (true) {
-            if (rest.len == 0) return error.InvalidYamlFlowMapping;
-            if (rest[0] == '}') return .{ .node = .{ .table = table }, .rest = rest[1..] };
-            if (rest[0] == ',') return error.InvalidYamlFlowMapping;
-            // `? ` before a key says no more than the key itself does here.
-            if (rest[0] == '?' and endsIndicator(rest, 1, .flow)) {
-                rest = try self.flowSpace(rest[1..], min_indent);
-                if (rest.len == 0) return error.InvalidYamlFlowMapping;
-            }
+        const rest = try self.flowSpace(item.rest, min_indent);
+        if (rest.len == 0) return error.InvalidYamlFlowSequence;
+        return switch (rest[0]) {
+            ',' => self.flowSpace(rest[1..], min_indent),
+            ']' => rest,
+            // A pair, as in `[a: 1]`.
+            ':' => error.UnsupportedYamlFeature,
+            else => error.InvalidYamlFlowSequence,
+        };
+    }
 
-            const key_at = self.offsetOf(rest);
-            const quoted = rest[0] == '"' or rest[0] == '\'';
-            const key = try self.parseFlowKey(rest, min_indent);
-            rest = try self.flowSpace(key.rest, min_indent);
+    /// Adds the entry of `mapping.key`, and returns what follows it and its comma, from `rest` on: the next key, or the `}`.
+    inline fn addFlowEntry(self: *Parser, mapping: *const FlowMapping, value: Node, rest: []const u8, min_indent: usize) Error![]const u8 {
+        self.storage.addEntry(mapping.table, mapping.key, value) catch |err| {
+            self.failure_offset = mapping.key_at;
+            return err;
+        };
 
-            var value: Node = .null;
-            // The colon after a quoted key needs no space, as in JSON.
-            if (rest.len != 0 and rest[0] == ':' and (quoted or endsIndicator(rest, 1, .flow))) {
-                rest = try self.flowSpace(rest[1..], min_indent);
-                if (rest.len != 0 and rest[0] != ',' and rest[0] != '}') {
-                    if (rest[0] == '#') return error.InvalidYamlFlowMapping;
-                    const scanned = try self.scanValue(rest, .flow, min_indent);
-                    value = scanned.node;
-                    rest = try self.flowSpace(scanned.rest, min_indent);
-                }
-            }
-            self.storage.addEntry(table, key.token, value) catch |err| {
-                self.failure_offset = key_at;
-                return err;
-            };
-
-            if (rest.len == 0) return error.InvalidYamlFlowMapping;
-            switch (rest[0]) {
-                ',' => rest = try self.flowSpace(rest[1..], min_indent),
-                '}' => {},
-                else => return error.InvalidYamlFlowMapping,
-            }
-        }
+        if (rest.len == 0) return error.InvalidYamlFlowMapping;
+        return switch (rest[0]) {
+            ',' => self.flowSpace(rest[1..], min_indent),
+            '}' => rest,
+            else => error.InvalidYamlFlowMapping,
+        };
     }
 
     fn parseFlowKey(self: *Parser, text: []const u8, min_indent: usize) Error!ScannedText {
@@ -926,8 +1041,8 @@ const Parser = struct {
         return input[start..end];
     }
 
-    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A control character other than a
-    /// tab is refused.
+    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A C0 control character other than
+    /// a tab is refused.
     inline fn lineEnd(self: *Parser, start: usize) Error!usize {
         const input = self.input;
         var end = findControl(input, start);
@@ -946,18 +1061,17 @@ inline fn afterBreak(input: []const u8, end: usize) usize {
     return end + 1 + @intFromBool(end + 1 < input.len and input[end] == '\r' and input[end + 1] == '\n');
 }
 
-/// The index of the first control character, DEL included, at or after `from`, or the length of `bytes`.
+/// The index of the first C0 control character at or after `from`, or the length of `bytes`.
 fn findControl(bytes: []const u8, from: usize) usize {
     var index = from;
     if (std.simd.suggestVectorLength(u8)) |len| {
         while (index + len <= bytes.len) : (index += len) {
             const chunk: @Vector(len, u8) = bytes[index..][0..len].*;
-            const low = chunk < @as(@Vector(len, u8), @splat(' '));
-            const found: @Int(.unsigned, len) = @bitCast(low | (chunk == @as(@Vector(len, u8), @splat(127))));
+            const found: @Int(.unsigned, len) = @bitCast(chunk < @as(@Vector(len, u8), @splat(' ')));
             if (found != 0) return index + @ctz(found);
         }
     }
-    while (index < bytes.len and bytes[index] >= ' ' and bytes[index] != 127) index += 1;
+    while (index < bytes.len and bytes[index] >= ' ') index += 1;
     return index;
 }
 
@@ -1071,17 +1185,20 @@ fn isSequenceLine(content: []const u8) bool {
 /// What a plain scalar is: the one rule for the reader and for the writer's quoting (`yaml.zig` `isPlainScalarString`), so a
 /// string that reads back as anything else is quoted. `null` (`null`, `Null`, `NULL`, `~` or nothing), a bool (`true` and
 /// `false`, also capitalized and in capitals), a bool word (`y`, `yes`, `on`, `n`, `no`, `off` in any case: a string that a
-/// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
-/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `float_text.parseDecimal`
-/// takes, or one of the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An integer
-/// that does not fit `i128` is no string: the reader refuses it.
+/// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`, the prefix in lower case and a sign only before `0x` and
+/// `0b`: a hex integer is tried first, because its digits include `e` and `E`, which make a decimal text look like a float), a
+/// float (a decimal text with `.`, `e` or `E` that `float_text.isDecimal`
+/// takes), a float word (the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An
+/// integer that does not fit `i128` is no string: the reader refuses it.
 pub const Scalar = union(enum) {
     null,
     bool: bool,
     bool_word: bool,
     integer: i128,
     integer_overflow,
-    float: Float,
+    /// A decimal float, which the text itself is.
+    float,
+    float_word: f64,
     string,
 };
 
@@ -1096,21 +1213,21 @@ pub fn classifyScalar(text: []const u8) Scalar {
     if (parseNull(text)) return .null;
     if (parseBool(text)) |value| return .{ .bool = value };
     if (parseBoolWord(text)) |value| return .{ .bool_word = value };
-    // A hex text is an integer or nothing: `parseFloat` would take `0x1.8`, which YAML does not have.
-    const hex = hasHexPrefix(text);
-    if (!hex) {
-        if (specialFloat(text)) |value| return .{ .float = .{ .value = value } };
-        var fraction = false;
-        var separator = false;
-        for (text) |char| switch (char) {
-            '.', 'e', 'E' => fraction = true,
-            '_' => separator = true,
-            else => {},
-        };
-        if (fraction) {
-            const value = (if (separator) float_text.parseDecimal(f64, text) else float_text.parsePlain(f64, text)) catch return .string;
-            return .{ .float = .{ .value = value, .text = text } };
-        }
+    const digits = withoutSign(text);
+    const prefix: u8 = if (digits.len > 2 and digits[0] == '0') digits[1] else 0;
+    switch (prefix) {
+        // The core schema writes a prefix in lower case, and PyYAML writes the strings `0X1A`, `-0B1` and `+0o7` plain.
+        'X', 'O', 'B' => return .string,
+        'o' => if (digits.len != text.len) return .string,
+        // A hex text is an integer or nothing: `parseFloat` would take `0x1.8`, which YAML does not have.
+        'x' => {},
+        else => {
+            if (specialFloat(text)) |value| return .{ .float_word = value };
+            for (text) |char| switch (char) {
+                '.', 'e', 'E' => return if (float_text.isDecimal(text)) .float else .string,
+                else => {},
+            };
+        },
     }
     const value = std.fmt.parseInt(i128, text, 0) catch |err| {
         // The overflow may come before the character that makes the text no number.
@@ -1119,18 +1236,12 @@ pub fn classifyScalar(text: []const u8) Scalar {
     return .{ .integer = value };
 }
 
-/// Whether `text` is `0x` or `0X`, after an optional sign.
-fn hasHexPrefix(text: []const u8) bool {
-    const digits = withoutSign(text);
-    return digits.len > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X');
-}
-
 /// Whether `text` is nothing but the digits of an integer, after its sign and base prefix.
 fn isDigits(text: []const u8) bool {
     var digits = withoutSign(text);
     var base: u8 = 10;
     if (digits.len > 2 and digits[0] == '0') {
-        base = switch (std.ascii.toLower(digits[1])) {
+        base = switch (digits[1]) {
             'x' => 16,
             'o' => 8,
             'b' => 2,
@@ -1150,7 +1261,7 @@ fn withoutSign(text: []const u8) []const u8 {
 }
 
 /// `.inf`, `.Inf`, `.INF` with an optional sign, and `.nan`, `.NaN`, `.NAN`: the float words of the YAML 1.2 core schema.
-fn specialFloat(text: []const u8) ?f64 {
+inline fn specialFloat(text: []const u8) ?f64 {
     const infinity = [_][]const u8{ ".inf", ".Inf", ".INF" };
     const not_a_number = [_][]const u8{ ".nan", ".NaN", ".NAN" };
     const negative = text.len > 0 and text[0] == '-';
