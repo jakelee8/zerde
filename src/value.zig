@@ -14,6 +14,7 @@ const bulk = @import("bulk.zig");
 const document = @import("document.zig");
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const bson_format = @import("bson.zig");
 const cbor_format = @import("cbor.zig");
 const json_format = @import("json.zig");
@@ -58,6 +59,35 @@ pub const Entry = struct {
     value: Value,
 };
 
+/// An item of one format's own, which a `Value` keeps as it is. The bytes are freed by `deinit` when they are `allocated`.
+pub const Native = union(enum) {
+    /// A tagged item, as `cbor.Raw` holds one.
+    cbor: Bytes,
+    /// An extension, as `msgpack.Ext`.
+    msgpack: struct { type: i8, data: Bytes },
+    /// An element, as `bson.Element`.
+    bson: struct { type: u8, data: Bytes },
+    /// A local date-time, date or time, as `toml.Local`.
+    toml: Bytes,
+
+    fn deinit(self: Native, allocator: Allocator) void {
+        switch (self) {
+            .cbor, .toml => |bytes| bytes.deinit(allocator),
+            .msgpack => |ext| ext.data.deinit(allocator),
+            .bson => |element| element.data.deinit(allocator),
+        }
+    }
+
+    fn eql(self: Native, other: Native) bool {
+        return switch (self) {
+            .cbor => |lhs| other == .cbor and lhs.eql(other.cbor),
+            .toml => |lhs| other == .toml and lhs.eql(other.toml),
+            .msgpack => |lhs| other == .msgpack and lhs.type == other.msgpack.type and lhs.data.eql(other.msgpack.data),
+            .bson => |lhs| other == .bson and lhs.type == other.bson.type and lhs.data.eql(other.bson.data),
+        };
+    }
+};
+
 pub const Value = union(enum) {
     null,
     bool: bool,
@@ -67,10 +97,16 @@ pub const Value = union(enum) {
     bytes: Bytes,
     array: []Value,
     object: []Entry,
+    /// An instant: what the format's form for a time says (CBOR tag 0 or 1, the MessagePack timestamp, a BSON datetime). A
+    /// text stays a `string`.
+    timestamp: Timestamp,
+    /// An item that only its own format can write.
+    native: Native,
 
     pub fn deinit(self: *Value, allocator: Allocator) void {
         switch (self.*) {
-            .null, .bool, .integer, .float => {},
+            .null, .bool, .integer, .float, .timestamp => {},
+            .native => |native| native.deinit(allocator),
             .string => |token| token.deinit(allocator),
             .bytes => |token| token.deinit(allocator),
             .array => |items| {
@@ -91,6 +127,8 @@ pub const Value = union(enum) {
     pub fn eql(self: Value, other: Value) bool {
         switch (self) {
             .null => return other == .null,
+            .timestamp => |lhs| return other == .timestamp and lhs.nanoseconds == other.timestamp.nanoseconds,
+            .native => |lhs| return other == .native and lhs.eql(other.native),
             .bool => |lhs| return switch (other) {
                 .bool => |rhs| lhs == rhs,
                 else => false,
@@ -229,6 +267,8 @@ pub fn serializeWith(allocator: Allocator, comptime Format: type, writer: *std.I
 
 fn parseFromDeserializer(allocator: Allocator, deserializer: anytype) anyerror!Value {
     const DeserializerType = @TypeOf(deserializer.*);
+    // An item of the format's own has no kind.
+    if (comptime @hasDecl(DeserializerType, "atNative")) if (try deserializer.atNative()) return deserializer.readDynamicNative(allocator);
     return switch (try deserializer.peekKind()) {
         .null => blk: {
             try deserializer.readNull();
@@ -322,6 +362,11 @@ fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize, comptime encodi
             try writer.writeAll(json_format.floatTextPointed(&buffer, n));
         },
         .string => |s| try json_format.writeEscapedString(writer, s.bytes),
+        .timestamp => |time| {
+            var buffer: [Timestamp.max_text]u8 = undefined;
+            try json_format.writeEscapedString(writer, try time.format(&buffer));
+        },
+        .native => return error.NativeValue,
         .bytes => |bytes| {
             if (encoding == .list) _ = try document.deeper(depth, error.JsonNestingTooDeep);
             try json_format.writeBytesText(writer, encoding, bytes.bytes);
@@ -357,6 +402,11 @@ fn writeJsonCanonical(out: anytype, value: Value) anyerror!void {
         .float => |n| try out.writeFloat(n),
         .string => |s| try out.writeText(s.bytes),
         .bytes => |bytes| try out.writeBytes(bytes.bytes),
+        .timestamp => |time| {
+            var buffer: [Timestamp.max_text]u8 = undefined;
+            try out.writeText(try time.format(&buffer));
+        },
+        .native => return error.NativeValue,
         .array => |items| {
             try out.beginArray();
             for (items) |item| try writeJsonCanonical(out, item);
@@ -385,6 +435,11 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!v
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| try yaml_format.writeFloat(writer, n),
         .string => |s| try yaml_format.writeQuotedString(writer, s.bytes),
+        .timestamp => |time| {
+            var buffer: [Timestamp.max_text]u8 = undefined;
+            try yaml_format.writeQuotedString(writer, try time.format(&buffer));
+        },
+        .native => return error.NativeValue,
         .bytes => |bytes| {
             _ = try document.deeper(depth, error.YamlNestingTooDeep);
             try json_format.writeByteArray(writer, bytes.bytes, ", ");
@@ -513,6 +568,11 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
         .integer => |n| try writer.print("{}", .{n}),
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
+        .timestamp => |time| try toml_format.writeTimestamp(writer, time),
+        .native => |native| switch (native) {
+            .toml => |local| try toml_format.writeLocal(writer, local.bytes),
+            else => return error.NativeValue,
+        },
         .bytes => |bytes| {
             _ = try document.deeper(depth, error.TomlNestingTooDeep);
             try json_format.writeByteArray(writer, bytes.bytes, ", ");
@@ -546,6 +606,17 @@ fn writeCbor(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
         .integer => |n| try cbor_format.writeInt(writer, n),
         .float => |n| try cbor_format.writeFloat(writer, n),
         .string => |s| try cbor_format.encodeText(writer, s.bytes, false),
+        .timestamp => |time| {
+            var buffer: [Timestamp.max_text]u8 = undefined;
+            const text = try time.format(&buffer);
+            // Tag 0, as the typed write has it.
+            try writer.writeByte(0xc0);
+            try cbor_format.encodeText(writer, text, false);
+        },
+        .native => |native| switch (native) {
+            .cbor => |bytes| try cbor_format.writeNativeItem(writer, bytes.bytes, depth),
+            else => return error.NativeValue,
+        },
         .bytes => |bytes| {
             try cbor_format.writeMajorValue(writer, 2, bytes.bytes.len);
             try writer.writeAll(bytes.bytes);
@@ -574,6 +645,12 @@ fn writeMsgpack(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!voi
         .integer => |n| try msgpack_format.writeInt(writer, n),
         .float => |n| try msgpack_format.writeFloat(writer, n),
         .string => |s| try msgpack_format.writeText(writer, s.bytes, false),
+        .timestamp => |time| try msgpack_format.writeTimestamp(writer, time),
+        .native => |native| switch (native) {
+            // The timestamp's type has a variant of its own.
+            .msgpack => |ext| if (ext.type == -1) return error.InvalidNative else try msgpack_format.writeExt(writer, ext.type, ext.data.bytes),
+            else => return error.NativeValue,
+        },
         .bytes => |bytes| {
             try msgpack_format.writeBinHeader(writer, bytes.bytes.len);
             try writer.writeAll(bytes.bytes);
@@ -614,6 +691,11 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value, depth: usize) an
             try serializer.writer.writeAll(json_format.floatTextPointed(&buffer, float_value));
         } else try serializer.float(float_value),
         .string => |token| try zon_format.writeText(serializer, token.bytes),
+        .timestamp => |time| {
+            var buffer: [Timestamp.max_text]u8 = undefined;
+            try zon_format.writeText(serializer, try time.format(&buffer));
+        },
+        .native => return error.NativeValue,
         .bytes => |token| {
             _ = try document.deeper(depth, error.ZonNestingTooDeep);
             var tuple = try serializer.beginTuple(.{
@@ -706,6 +788,19 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
             try bson_format.appendElementHeader(buffer, .string, slot);
             try bson_format.appendText(buffer, text.bytes, false);
         },
+        .timestamp => |time| {
+            var bytes: [8]u8 = undefined;
+            std.mem.writeInt(i64, &bytes, try bson_format.milliseconds(time), .little);
+            try bson_format.appendElementHeader(buffer, .datetime, slot);
+            try buffer.appendSlice(allocator, &bytes);
+        },
+        .native => |native| switch (native) {
+            .bson => |element| {
+                if (hasVariant(element.type, element.data.bytes)) return error.InvalidNative;
+                try bson_format.appendChecked(buffer, element.type, slot, element.data.bytes, depth);
+            },
+            else => return error.NativeValue,
+        },
         .bytes => |data| {
             try bson_format.appendElementHeader(buffer, .binary, slot);
             try bson_format.appendInt32Payload(buffer, data.bytes.len);
@@ -724,6 +819,17 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
     }
 }
 
+/// Whether a `Value` has a variant of its own for a BSON element of type `kind` with the payload `data`, so that it is no
+/// native item: a double, a string, a document, an array, a boolean, a datetime, a null, an integer, or a binary of subtype 0
+/// or 2.
+fn hasVariant(kind: u8, data: []const u8) bool {
+    return switch (kind) {
+        0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x10, 0x12 => true,
+        0x05 => data.len > 4 and (data[4] == 0x00 or data[4] == 0x02),
+        else => false,
+    };
+}
+
 fn isTomlArrayOfTables(value: Value) bool {
     if (value != .array or value.array.len == 0) return false;
     for (value.array) |item| {
@@ -734,7 +840,7 @@ fn isTomlArrayOfTables(value: Value) bool {
 
 fn isYamlInline(value: Value) bool {
     return switch (value) {
-        .null, .bool, .integer, .float, .string, .bytes => true,
+        .null, .bool, .integer, .float, .string, .bytes, .timestamp, .native => true,
         .array => |items| items.len == 0,
         .object => |entries| entries.len == 0,
     };

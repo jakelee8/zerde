@@ -14,6 +14,7 @@ const typed = @import("typed.zig");
 const document = @import("document.zig");
 const StringToken = typed.StringToken;
 const Node = document.Node;
+const timestamp = @import("timestamp.zig");
 const Array = document.Array;
 const Table = document.Table;
 
@@ -28,6 +29,7 @@ pub const ReadConfig = struct {
 pub const TomlDeserializer = document.Deserializer(struct {
     pub const nesting_error = error.TomlNestingTooDeep;
     pub const state_error = error.InvalidTomlState;
+    pub const native_format: ?typed.NativeFormat = .toml;
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
         var parser = Parser{ .storage = storage, .input = input };
@@ -35,6 +37,68 @@ pub const TomlDeserializer = document.Deserializer(struct {
         return .{ .root = .{ .table = try parser.parseDocument() } };
     }
 });
+
+/// How long the date, time or date-time at the start of `text` is, by the grammar of TOML 1.1, and whether it has an offset. A
+/// date that does not exist, a number out of its range and a part that is missing are `error.InvalidTimestamp`. A second of 60
+/// is in the grammar: a leap second is refused where the time is read as an instant.
+fn scanDateTime(text: []const u8) error{InvalidTimestamp}!struct { len: usize, offset: bool } {
+    var at: usize = 0;
+    var dated = false;
+    if (text.len > 4 and text[4] == '-') {
+        const year = @as(u32, try twoAt(text, 0, 99)) * 100 + try twoAt(text, 2, 99);
+        const month = try twoAt(text, 5, 12);
+        if (month == 0) return error.InvalidTimestamp;
+        if (text.len < 8 or text[7] != '-') return error.InvalidTimestamp;
+        const day = try twoAt(text, 8, 31);
+        if (day == 0 or day > timestamp.daysInMonth(year, month)) return error.InvalidTimestamp;
+        at = 10;
+        dated = true;
+        // A time follows after `T`, or after a space that a time stands behind.
+        const after = text[at..];
+        if (after.len > 0 and (after[0] == 'T' or after[0] == 't')) {
+            at += 1;
+        } else if (after.len > 3 and after[0] == ' ' and std.ascii.isDigit(after[1]) and std.ascii.isDigit(after[2]) and after[3] == ':') {
+            at += 1;
+        } else return .{ .len = at, .offset = false };
+    }
+    _ = try twoAt(text, at, 23);
+    if (text.len <= at + 2 or text[at + 2] != ':') return error.InvalidTimestamp;
+    _ = try twoAt(text, at + 3, 59);
+    at += 5;
+    if (at < text.len and text[at] == ':') {
+        _ = try twoAt(text, at + 1, 60);
+        at += 3;
+        if (at < text.len and text[at] == '.') {
+            at += 1;
+            const start = at;
+            while (at < text.len and std.ascii.isDigit(text[at])) at += 1;
+            if (at == start) return error.InvalidTimestamp;
+        }
+    }
+    if (!dated or at == text.len) return .{ .len = at, .offset = false };
+    switch (text[at]) {
+        'Z', 'z' => return .{ .len = at + 1, .offset = true },
+        '+', '-' => {
+            _ = try twoAt(text, at + 1, 23);
+            if (text.len <= at + 3 or text[at + 3] != ':') return error.InvalidTimestamp;
+            _ = try twoAt(text, at + 4, 59);
+            return .{ .len = at + 6, .offset = true };
+        },
+        else => return .{ .len = at, .offset = false },
+    }
+}
+
+/// The two digits of `text` at `at`, at most `max`.
+fn twoAt(text: []const u8, at: usize, max: u8) error{InvalidTimestamp}!u8 {
+    if (text.len < at + 2) return error.InvalidTimestamp;
+    return timestamp.two(text[at..][0..2], max);
+}
+
+/// Whether the whole of `text` is one local date-time, date or time.
+pub fn isLocal(text: []const u8) bool {
+    const found = scanDateTime(text) catch return false;
+    return found.len == text.len and !found.offset;
+}
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
@@ -125,6 +189,7 @@ const Parser = struct {
         InvalidUnicodeSurrogate,
         InvalidStringCharacter,
         InvalidBareKey,
+        InvalidTimestamp,
         InvalidTomlState,
         TomlNestingTooDeep,
         TooManyItems,
@@ -278,6 +343,26 @@ const Parser = struct {
         };
     }
 
+    /// Whether the run of digits at `start` ends as the year of a date (`1979-`) or the hour of a time (`07:`) does, which
+    /// no number goes on with.
+    fn opensDateTime(self: *const Parser, start: usize) bool {
+        var at = start;
+        while (at < self.input.len and std.ascii.isDigit(self.input[at])) at += 1;
+        if (at == self.input.len) return false;
+        return switch (self.input[at]) {
+            '-' => at - start == 4,
+            ':' => at - start == 2,
+            else => false,
+        };
+    }
+
+    /// The date, time or date-time at `start`.
+    noinline fn parseDateTime(self: *Parser, start: usize) Error!Node {
+        const found = try scanDateTime(self.input[start..]);
+        self.index = start + found.len;
+        return .{ .datetime = .{ .text = self.input[start..self.index], .offset = found.offset } };
+    }
+
     fn parseBool(self: *Parser) Error!bool {
         return switch (self.peek() orelse return error.UnexpectedEndOfInput) {
             't' => blk: {
@@ -359,31 +444,44 @@ const Parser = struct {
 
         var is_float = false;
         switch (first) {
-            '0' => _ = self.consume(),
+            // A date or a time starts as a number does, and the byte that ends its first digits tells it from one
+            // (`opensDateTime`, which a sign does not pass). Behind a leading zero a digit goes on in a date or a time alone.
+            '0' => {
+                _ = self.consume();
+                if (self.peek()) |c| if (std.ascii.isDigit(c) and self.opensDateTime(start)) return self.parseDateTime(start);
+            },
             '1'...'9' => try self.scanDigits(10),
             else => return error.InvalidNumber,
         }
 
-        if (self.peek() == '.') {
-            is_float = true;
-            _ = self.consume();
-            try self.scanDigits(10);
-        }
-
-        if (self.peek()) |c| {
-            if (c == 'e' or c == 'E') {
+        // One switch on the byte that ends the first digits: a fraction, an exponent, or the rest of a date or a time.
+        if (self.peek()) |next| switch (next) {
+            '.' => {
                 is_float = true;
                 _ = self.consume();
-                if (self.peek()) |sign| {
-                    if (sign == '+' or sign == '-') _ = self.consume();
-                }
                 try self.scanDigits(10);
-            }
-        }
+                if (self.peek()) |c| if (c == 'e' or c == 'E') try self.scanExponent();
+            },
+            'e', 'E' => {
+                is_float = true;
+                try self.scanExponent();
+            },
+            '-', ':' => if (self.opensDateTime(start)) return self.parseDateTime(start),
+            else => {},
+        };
 
         const text = self.input[start..self.index];
         if (is_float) return .{ .float = text };
         return .{ .integer = try parseInteger(text, 10) };
+    }
+
+    /// The exponent of a float, whose `e` is next.
+    fn scanExponent(self: *Parser) Error!void {
+        _ = self.consume();
+        if (self.peek()) |sign| {
+            if (sign == '+' or sign == '-') _ = self.consume();
+        }
+        try self.scanDigits(10);
     }
 
     /// `inf` or `nan`, the sign (if any) consumed by the caller.

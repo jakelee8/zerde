@@ -15,8 +15,8 @@
 //!   * nesting is bounded at `max_nesting`, so a hostile input cannot exhaust the stack;
 //!   * a length cannot claim more items than the rest of the input holds;
 //!   * a tag other than 55799 (self-described CBOR, RFC 8949 §3.4.6) is `error.UnexpectedTag` when
-//!     a typed value would be read through it. A skipped value may carry any tag, unless
-//!     `ReadConfig.allowed_tags` restricts tags.
+//!     a typed value would be read through it, except the tags that a type reads: 0 and 1 at a `Timestamp`, and 64 at a byte
+//!     field. A skipped value, a `Raw` and a dynamic `Value` may carry any tag, unless `ReadConfig.allowed_tags` restricts tags.
 //!
 //! Output is deterministic whatever the input form was: reading never changes how a value is written.
 
@@ -24,6 +24,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
+const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
 const diagnostic_mod = @import("diagnostic.zig");
@@ -74,9 +76,9 @@ pub const ReadConfig = struct {
     refuse_negative_zero: bool = false,
     /// The only tag numbers a read accepts; `null` accepts what a read accepts by default. Any other tag is
     /// `error.UnexpectedTag`, wherever it is: in a skipped value, a map key, a `Raw` item, a `cbor.PullReader`
-    /// event or a typed field. An empty list refuses every tag, 55799 included. The list only narrows: a typed field
-    /// still refuses every tag but 55799 in lenient mode and every tag in strict mode, so a number in the list is
-    /// accepted only where a tag is accepted without the list (a skipped value, a key or a `Raw` item).
+    /// event or a typed field. An empty list refuses every tag, 55799 included. The list only narrows: a number in it is
+    /// accepted only where a tag is accepted without the list (a skipped value, a key, a `Raw` item, a dynamic `Value`, tags 0
+    /// and 1 at a `Timestamp` and 64 at a byte field), and in strict mode no tag is.
     allowed_tags: ?[]const u64 = null,
     /// The only kinds of map key a read accepts; `null` accepts every kind. A key of another kind is
     /// `error.UnexpectedType`, whatever the schema declares: with `.text` alone an integer key is refused even
@@ -317,8 +319,6 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
 
         pub const form = format_form;
         pub const supports_integer_keys = true;
-        /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
-        pub const writes_literals_as_text = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -350,6 +350,15 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         /// Whether the write puts -0.0 out as +0 (`WriteConfig.normalize_negative_zero`), so an item it copies as it is may not hold one.
         fn normalizesZero(self: *const Self) bool {
             return readOption(self.cfg, "normalize_negative_zero", false);
+        }
+
+        /// A time as tag 0 and its text, and in a deterministic write as the text alone: that encoding has no tag.
+        pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
+            var buffer: [Timestamp.max_text]u8 = undefined;
+            const text = try value.format(&buffer);
+            if (!deterministic) try self.writer.writeByte(0xc0);
+            try writeMajorValue(self.writer, 3, text.len);
+            try self.writer.writeAll(text);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -721,6 +730,81 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// taken. A float (major type 7) is not one, whatever its value: an untagged union goes by the encoded kind.
         pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
             return headerIntegerFits(T, try self.peekHeader());
+        }
+
+        /// Whether the next value is a tagged item, which has no kind, behind any tag 55799.
+        pub fn atNative(self: *Self) !bool {
+            var cursor = self.index;
+            while (true) {
+                const header = try parseHeader(self.input, &cursor);
+                if (header.major != 6) return false;
+                if (header.value != self_described_tag) return true;
+            }
+        }
+
+        /// The next item, which is tagged, for a dynamic read: tag 0 or 1 as a time, any other as the bytes it is written in,
+        /// checked as a skipped item is.
+        pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
+            // A tag 55799 ahead of the item's own is read through, by the checks of every head.
+            var header = try self.peekTag();
+            while (header.value == self_described_tag) {
+                _ = try self.nextHead();
+                header = try self.peekTag();
+            }
+            const start = self.index;
+            if (header.value == 0 or header.value == 1) return .{ .timestamp = try self.readTimestamp(allocator) };
+            try self.skipItem(self.stack_len);
+            return .{ .native = .{ .cbor = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true } } };
+        }
+
+        /// The head at hand, which is a tag (`atNative`), not taken.
+        fn peekTag(self: *Self) !Header {
+            var cursor = self.index;
+            return parseHeader(self.input, &cursor);
+        }
+
+        /// A time: the text of tag 0, a text alone, or the seconds of tag 1. A strict read takes a text alone, in its one form.
+        pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
+            _ = allocator;
+            // A strict read has definite strings alone, which are handed out whole.
+            if (self.isStrict()) {
+                const header = try self.readHeader();
+                if (header.major != 3) return error.UnexpectedType;
+                return Timestamp.parseStrict(try self.takeString(header));
+            }
+            var header = try self.nextHead();
+            while (header.major == 6 and header.value == self_described_tag) header = try self.nextHead();
+            if (header.major == 6) switch (header.value) {
+                0 => header = try self.readHeader(),
+                1 => return self.readEpochSeconds(),
+                else => return error.UnexpectedTag,
+            };
+            if (header.major != 3) return error.UnexpectedType;
+            var buffer: [Timestamp.max_read_text]u8 = undefined;
+            return switch (try self.shortAfter(header, buffer.len, &buffer)) {
+                .text => |text| Timestamp.parse(text),
+                .long => error.InvalidTimestamp,
+            };
+        }
+
+        /// The number that tag 1 is around: the seconds since 1970, an integer or a float.
+        fn readEpochSeconds(self: *Self) !Timestamp {
+            const header = try self.readHeader();
+            switch (header.major) {
+                0, 1 => {
+                    const number = if (header.major == 0) @as(i128, header.value) else -@as(i128, header.value) - 1;
+                    const seconds = std.math.cast(i64, number) orelse return error.TimestampOutOfRange;
+                    return Timestamp.join(seconds, 0);
+                },
+                7 => {
+                    try self.checkFloat(header);
+                    return switch (header.ai) {
+                        25, 26, 27 => Timestamp.fromFloatSeconds(floatValue(header)),
+                        else => error.UnexpectedType,
+                    };
+                },
+                else => return error.UnexpectedType,
+            }
         }
 
         pub fn readNull(self: *Self) !void {
@@ -1839,6 +1923,19 @@ fn skipTrusted(input: []const u8, index: *usize, depth: usize) !void {
 /// allocation, which `validate` has.
 fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: usize) !void {
     try verifyAs(input, depth, deterministic, refuse_zero, .write);
+}
+
+/// Writes the bytes of a dynamic `Value`'s CBOR item, with `depth` containers open around it: one well-formed item that starts
+/// with a tag, and not with one of a time, for which a `Value` has a variant of its own, nor 55799 (`error.InvalidNative`).
+pub fn writeNativeItem(writer: *std.Io.Writer, bytes: []const u8, depth: usize) !void {
+    var index: usize = 0;
+    const header = parseHeader(bytes, &index) catch return error.InvalidNative;
+    if (header.major != 6 or header.value <= 1 or header.value == self_described_tag) return error.InvalidNative;
+    verifyItem(bytes, false, false, depth) catch |err| return switch (err) {
+        error.CborNestingTooDeep => err,
+        else => error.InvalidNative,
+    };
+    try writer.writeAll(bytes);
 }
 
 /// `verifyItem` as a strict read checks an item: a repeated key is `error.DuplicateField`, and with `check_text` false (a read

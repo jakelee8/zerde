@@ -444,3 +444,155 @@ test "a wire type of a wide schema needs no comptime branch quota from the calle
     try wire.encode(zerde.json, QuotaResponse, &arena, region.memory(), w, &out.writer, .{}, .{}, .{ .max_items = 64 });
     try std.testing.expectEqualStrings(input, out.written());
 }
+
+// ---- a literal's type is text -----------------------------------------------------------------------------------
+
+const Tagged = struct {
+    name: *const [3:0]u8,
+    codes: []const *const [2:0]u8,
+
+    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .codes = .{ .max_len = 2 } } };
+};
+
+test "a literal's type has the layout of a text, and every wire read and write takes it" {
+    const value: Tagged = .{ .name = "abc", .codes = &.{ "de", "fg" } };
+    const cfg = .{ .mode = zerde.cbor.Mode.strict };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
+    var region: Region = .{};
+    const input = region.bytes[0..out.written().len];
+    @memcpy(input, out.written());
+
+    // Both texts stay in the input: the arena holds the list of their spans.
+    const bound = comptime wire.maxArenaSize(zerde.cbor, Tagged, .{}, cfg);
+    var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
+    const w = try wire.decode(zerde.cbor, Tagged, &arena, region.base(), input, .{}, cfg);
+    try std.testing.expectEqualStrings("abc", try region.memory().bytesOf(w.name));
+
+    // The rebuild makes each array with its sentinel, in an arena of exactly the bound.
+    const rebuild_size = comptime wire.encodeArenaSize(zerde.cbor, Tagged, .{}, cfg);
+    var scratch: [rebuild_size]u8 align(16) = undefined;
+    var scratch_arena = std.heap.FixedBufferAllocator.init(&scratch);
+    var again: std.Io.Writer.Allocating = .init(allocator);
+    defer again.deinit();
+    try wire.encode(zerde.cbor, Tagged, &scratch_arena, region.memory(), w, &again.writer, .{}, .{ .deterministic = true }, cfg);
+    try std.testing.expectEqualSlices(u8, out.written(), again.written());
+
+    var wrong = w;
+    wrong.name.len = 2;
+    var plain: std.heap.ArenaAllocator = .init(allocator);
+    defer plain.deinit();
+    try std.testing.expectError(error.LengthMismatch, wire.fromWire(Tagged, null, plain.allocator(), region.memory(), wrong));
+
+    inline for (.{ false, true }) |stream| {
+        const Decoder = if (stream) wire.StreamResumable(Tagged, .{}, cfg) else wire.Resumable(Tagged, .{}, cfg);
+        const sizes = comptime if (stream) wire.streamRegionSizes(Tagged, .{}, cfg) else wire.resumableRegionSizes(Tagged, .{}, cfg);
+        var output: [sizes.output]u8 align(16) = undefined;
+        var decoder: Decoder = undefined;
+        decoder.init(&output, @intFromPtr(&output));
+        for (out.written(), 0..) |_, at| _ = try decoder.feed(out.written()[at..][0..1]);
+        const decoded = try decoder.finish();
+        try std.testing.expectEqual(@as(u32, 3), decoded.value.name.len);
+        try std.testing.expectEqual(@as(u32, 2), decoded.value.codes.len);
+    }
+}
+
+const Codes = struct {
+    list: []const *const [2:0]u8,
+    fixed: [3]*const [2:0]u8,
+    either: union(enum) { code: *const [40:0]u8, none },
+    checked: struct {
+        code: *const [30:0]u8,
+
+        pub const serde = .{ .deny_unknown_fields = true };
+
+        pub fn check(self: @This()) !void {
+            if (self.code[0] == 0) return error.InvalidValue;
+        }
+    },
+
+    pub const serde = .{ .deny_unknown_fields = true };
+};
+
+test "the arena bounds count the arrays that a rebuild makes for literals" {
+    const long = "0123456789012345678901234567890123456789";
+    const value: Codes = .{ .list = &.{ "ab", "cd", "ef" }, .fixed = .{ "gh", "ij", "kl" }, .either = .{ .code = long }, .checked = .{ .code = "012345678901234567890123456789" } };
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .max_items = 64 };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
+    var region: Region = .{};
+    const input = region.bytes[0..out.written().len];
+    @memcpy(input, out.written());
+
+    // A decode rebuilds the checked struct in the arena.
+    const bound = comptime wire.maxArenaSize(zerde.cbor, Codes, .{}, cfg);
+    var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
+    const w = try wire.decode(zerde.cbor, Codes, &arena, region.base(), input, .{}, cfg);
+
+    const rebuild_size = comptime wire.encodeArenaSize(zerde.cbor, Codes, .{}, cfg);
+    var scratch: [rebuild_size]u8 align(16) = undefined;
+    var scratch_arena = std.heap.FixedBufferAllocator.init(&scratch);
+    var again: std.Io.Writer.Allocating = .init(allocator);
+    defer again.deinit();
+    try wire.encode(zerde.cbor, Codes, &scratch_arena, region.memory(), w, &again.writer, .{}, .{ .deterministic = true }, cfg);
+    try std.testing.expectEqualSlices(u8, out.written(), again.written());
+}
+
+test "a list of literals without a bound draws on the items for its spans and its arrays" {
+    const Long = *const [40:0]u8;
+    const Unbounded = struct { list: []const Long };
+    // Each item: a slice of its list, which is a pointer, with the alignment slack of the list, and an array of 41.
+    try std.testing.expectEqual(@as(usize, 4 * (@sizeOf(Long) + @alignOf(Long)) + 4 * 41), wire.encodeArenaSize(zerde.cbor, Unbounded, .{}, .{ .max_items = 4 }));
+}
+
+test "the sizes of literals, worked out by hand" {
+    const Long = *const [200:0]u8;
+    const cfg = .{ .mode = zerde.cbor.Mode.strict };
+    // A rebuild makes three arrays of 41 bytes, and the larger of the union's two.
+    const Arrays = struct { fixed: [3]*const [40:0]u8, either: union(enum) { short: *const [2:0]u8, long: *const [50:0]u8 } };
+    try std.testing.expectEqual(@as(usize, 3 * 41 + 51), wire.encodeArenaSize(zerde.cbor, Arrays, .{}, cfg));
+    // A decode rebuilds a checked struct in the arena, above the 256 bytes that every size has to spare.
+    const Checked = struct {
+        code: Long,
+
+        pub const serde = .{ .deny_unknown_fields = true };
+
+        pub fn check(_: @This()) !void {}
+    };
+    try std.testing.expectEqual(@as(usize, 201 + 256), wire.maxArenaSize(zerde.cbor, Checked, .{}, cfg));
+    // A resumable read copies the text, whose length the type states, into the output.
+    const Plain = struct {
+        code: Long,
+
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    try std.testing.expectEqual(@as(usize, 200 + 256), wire.resumableRegionSizes(Plain, .{}, cfg).output);
+}
+
+const code: [200:0]u8 = @splat('c');
+const codes: [10]*const [200:0]u8 = @splat(&code);
+
+const Codebook = struct {
+    codes: []const *const [200:0]u8 = &codes,
+    n: u8,
+
+    pub const serde = .{ .deny_unknown_fields = true };
+
+    pub fn check(self: @This()) !void {
+        if (self.codes.len == 0) return error.InvalidValue;
+    }
+};
+
+test "the arena bound counts the arrays of the literals that a default holds" {
+    // The check rebuilds the struct, the default with it, and the items of a default are none of the input's.
+    const cfg = .{ .max_items = 3 };
+    const input = "\xa1\x61n\x01";
+    var region: Region = .{};
+    @memcpy(region.bytes[0..input.len], input);
+    const bound = comptime wire.maxArenaSize(zerde.cbor, Codebook, .{}, cfg);
+    var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
+    const w = try wire.decode(zerde.cbor, Codebook, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
+    try std.testing.expectEqual(@as(u32, 10), w.codes.len);
+}

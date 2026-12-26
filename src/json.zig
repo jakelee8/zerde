@@ -140,8 +140,6 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         const buffered = mode == .canonical_buffered;
 
         pub const form = format_form;
-        /// A string literal (a pointer to a `u8` array ending in a 0 sentinel) is text, as a `[]const u8` is.
-        pub const writes_literals_as_text = true;
 
         /// How the typed layer writes a `SortedMap`: as it is stored, not at all (it needs memory to sort), or sorted through an index.
         pub const sorted_maps: typed.SortedMaps = switch (mode) {

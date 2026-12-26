@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Format = @This();
 const typed = @import("typed.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
 const json_format = @import("json.zig");
@@ -16,6 +17,13 @@ const document = @import("document.zig");
 
 pub const ReadConfig = read_impl.ReadConfig;
 pub const WriteConfig = struct {};
+
+/// The text of a local date-time, date or time, which names no instant.
+pub const Local = struct {
+    text: []const u8,
+
+    pub const zerde_native: typed.NativeFormat = .toml;
+};
 
 pub const readerDeserializer = read_impl.readerDeserializer;
 pub const sliceDeserializer = read_impl.sliceDeserializer;
@@ -46,9 +54,22 @@ pub const TomlSerializer = struct {
 
     const Self = @This();
 
+    pub const native_format: typed.NativeFormat = .toml;
+
     pub fn emitNull(self: *Self) !void {
         _ = self;
         return error.TomlNullUnsupported;
+    }
+
+    pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
+        try self.ensureValueContext();
+        try writeTimestamp(self.writer, value);
+    }
+
+    /// A `Local`, the one item of TOML's own.
+    pub fn emitNative(self: *Self, value: Local) !void {
+        try self.ensureValueContext();
+        try writeLocal(self.writer, value.text);
     }
 
     pub fn emitBool(self: *Self, value: bool) !void {
@@ -250,9 +271,19 @@ const InlineSerializer = struct {
 
     const Self = @This();
 
+    pub const native_format: typed.NativeFormat = .toml;
+
     pub fn emitNull(self: *Self) !void {
         _ = self;
         return error.TomlNullUnsupported;
+    }
+
+    pub fn emitTimestamp(self: *Self, value: Timestamp) !void {
+        try writeTimestamp(self.writer, value);
+    }
+
+    pub fn emitNative(self: *Self, value: Local) !void {
+        try writeLocal(self.writer, value.text);
     }
 
     pub fn emitBool(self: *Self, value: bool) !void {
@@ -355,7 +386,7 @@ pub fn serializeWith(
 /// Whether a value of `T` is written as a table. A `ByteString` is text.
 fn isStructType(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => |info| T != typed.ByteString and !info.is_tuple and info.layout != .@"packed",
+        .@"struct" => |info| T != typed.ByteString and T != Timestamp and !typed.isNativeItem(T) and !info.is_tuple and info.layout != .@"packed",
         .pointer => |info| info.size == .one and isStructType(info.child),
         .optional => |info| isStructType(info.child),
         else => false,
@@ -411,6 +442,18 @@ pub fn writeBasicString(writer: *std.Io.Writer, bytes: []const u8) !void {
     }
     try writer.writeAll(bytes[start..]);
     try writer.writeByte('"');
+}
+
+/// An offset date-time, in UTC.
+pub fn writeTimestamp(writer: *std.Io.Writer, value: Timestamp) !void {
+    var buffer: [Timestamp.max_text]u8 = undefined;
+    try writer.writeAll(try value.format(&buffer));
+}
+
+/// A local date-time, date or time as it is, refused unless the reader takes the whole of it as one (`error.InvalidNative`).
+pub fn writeLocal(writer: *std.Io.Writer, text: []const u8) !void {
+    if (!read_impl.isLocal(text)) return error.InvalidNative;
+    try writer.writeAll(text);
 }
 
 fn writeBool(writer: *std.Io.Writer, value: bool) !void {

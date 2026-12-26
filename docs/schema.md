@@ -66,7 +66,7 @@ pub fn main() !void {
 
 ## Byte fields
 
-A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a length known only at run time) are native byte strings in CBOR, MessagePack, BSON and the binary format. A `[]const u8` field is a text string in every format. Text that is not UTF-8 is `error.InvalidUtf8` in every format, so other bytes go in a byte field, in a format that has byte strings or in ZON. A string literal (`*const [N:0]u8`) is text in CBOR and JSON, as a `[]const u8` is. In CBOR, MessagePack and BSON, a byte field never reads a text string, and a text field never reads a byte string. JSON has no byte type and encoders disagree about it, so the serde option `bytes` states how JSON carries byte strings, and there is no default: a byte field, or bytes at the root, without a choice is a compile error that names it. Every other format has one form for bytes and does not look at the option. The choices (`zerde.BytesEncoding`):
+A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a length known only at run time) are native byte strings in CBOR, MessagePack, BSON and the binary format. A `[]const u8` field is a text string in every format. Text that is not UTF-8 is `error.InvalidUtf8` in every format, so other bytes go in a byte field, in a format that has byte strings or in ZON. A string literal's type, a pointer to a `u8` array that ends in a 0 sentinel (`*const [N:0]u8`), is text in every format and in both directions, as a `[]const u8` is: a read takes a text of exactly N bytes (`error.LengthMismatch` otherwise), a list of integers, null and the option `bytes` do not apply to it, and in an untagged union it has the kind string. An array value (`[N]u8`, `[N:0]u8`) and a pointer to an array without the 0 sentinel (`*const [N]u8`) are byte fields. In CBOR, MessagePack and BSON, a byte field never reads a text string, and a text field never reads a byte string. JSON has no byte type and encoders disagree about it, so the serde option `bytes` states how JSON carries byte strings, and there is no default: a byte field, or bytes at the root, without a choice is a compile error that names it. Every other format has one form for bytes and does not look at the option. The choices (`zerde.BytesEncoding`):
 
 | `bytes` | A write | A read |
 | --- | --- | --- |
@@ -98,6 +98,48 @@ const Token = struct {
 An [encode hook](#wire-types-with-hooks) writes bytes as the choice that reaches its type says, and `json.valueWriter`, `resumable.Render` and `value.serializeWith` take `bytes` in their own options, since they have no schema (see [streaming.md](streaming.md)). A hook or a value writer that writes no bytes states nothing.
 
 A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever `bytes` says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
+
+## Times
+
+`zerde.Timestamp` (`struct { nanoseconds: i96 }`) is an instant: the nanoseconds since 1970-01-01T00:00:00Z without leap seconds. `split` gives the seconds, rounded down, and the nanoseconds after them, `join` is its inverse, and `floor(.second)`, `floor(.millisecond)` and `floor(.microsecond)` drop what a form of that unit cannot hold.
+
+| Format | Writes | A write refuses | Also reads |
+| --- | --- | --- | --- |
+| CBOR | tag 0 around the text | years outside 0000 to 9999 (`error.TimestampOutOfRange`) | the text without a tag, tag 1 with an integer or a float of seconds |
+| CBOR, deterministic | the text without a tag | the same | a strict read takes nothing else |
+| MessagePack | extension -1, the shortest of its three lengths | seconds outside an `i64` | the other two lengths, the text |
+| BSON | a datetime | a part below a millisecond (`error.InexactTimestamp`), milliseconds outside an `i64` | the text |
+| JSON, YAML, ZON | the text | years outside 0000 to 9999 | |
+| TOML | an offset date-time, in UTC | years outside 0000 to 9999 | the text |
+| Binary format | the seconds as an `i64`, the nanoseconds as a `u32` | seconds outside an `i64` | |
+| Wire layout | `wire.Timestamp` (`extern struct { seconds: i64, nanoseconds: u32 }`) | seconds outside an `i64` | |
+
+- The text is RFC 3339: a write puts out `2026-12-24T19:26:20.5Z`, in UTC with `T` and `Z` in capitals, without zeros at the end of the fraction and without a fraction when it is zero. A read takes any offset, `t` and `z`, and a space for the `T`. A strict CBOR read takes only the written form (`error.NonDeterministicEncoding`).
+- A read takes a text of at most 64 bytes, counted after unescaping (`Timestamp.max_read_text`). The digits of a fraction have no bound of their own, and no writer puts out 38 of them.
+- A date that does not exist, a leap second (`:60`), a text of another form or a longer one, a MessagePack extension of another length and a CBOR tag 1 float that is NaN or infinite are `error.InvalidTimestamp`. A digit other than zero after the ninth of a fraction is `error.InexactTimestamp`, and in a strict read the long text is `error.NonDeterministicEncoding`.
+- A number without a tag is refused, because it can be seconds or milliseconds. A tag 1 number whose seconds do not fit an `i64` is `error.TimestampOutOfRange`; a float gives the nearest nanosecond.
+- As a variant of an untagged union the type is a compile error.
+- TOML has four kinds of date and time, which its parser reads by the rules of TOML 1.1: the seconds can be left out, and a space can stand for the `T`. An offset date-time is an instant, and a read of it cuts off the digits of a fraction after the ninth, at any length. A local date-time, date and time name no instant: a `Timestamp` field refuses them (`error.UnexpectedType`), and `toml.Local` holds their text. A date that does not exist refuses the document (`error.InvalidTimestamp`), in a member that no field declares too.
+
+## Items of one format
+
+| Type | Holds |
+| --- | --- |
+| `bson.ObjectId`, `bson.Decimal128` | the 12 and 16 bytes of the element |
+| `bson.Element` | an element of any type: its type byte and its payload |
+| `msgpack.Ext` | an extension: its type and its data |
+| `toml.Local` | the text of a local date-time, date or time |
+
+Each is read and written in its own format alone; in another it does not compile, as `cbor.Raw` does not. CBOR needs no such type: a `cbor.Raw` holds a tagged item. As a variant of an untagged union each is a compile error. A write checks an `Element` as a read skips one, so data that is not one payload of its type is `error.InvalidNative`. An aliased read hands out the input's own bytes as their data.
+
+A dynamic `Value` has two variants for what has no other: `timestamp`, a `zerde.Timestamp`, and `native`, an item that only its own format can write.
+
+- A CBOR tag 0 or 1, a MessagePack extension -1, a BSON datetime and a TOML offset date-time are read as `timestamp`. A malformed one is an error. The instant is kept, and its spelling is not: a write puts out the form of its own format.
+- Any other CBOR tag, MessagePack extension or BSON element type, and a TOML local date-time, date or time, is `native`, checked as a skipped item is. So is a BSON binary of a subtype other than 0 and 2, such as a UUID. Subtype 2, the old form of 0, is read as `bytes` and written as 0, and an integer is written as BSON's 32-bit type where it fits.
+- A write in another format is `error.NativeValue`. A text format writes a `timestamp` as text.
+- A write in the item's own format checks it, whatever made it. What is not one item of its kind is `error.InvalidNative`, and so is a type that `Value` has another variant for: a CBOR item that does not start with a tag, or starts with 0, 1 or 55799; the MessagePack type -1; a BSON double, string, document, array, boolean, datetime, null, int32, int64 or binary of subtype 0 or 2; a TOML text that the parser does not take whole as one of the three local kinds.
+
+So a MongoDB document can be read, inspected and written back as BSON. To convert it to JSON, the program first replaces the ObjectIds, since only it knows the form that its reader expects.
 
 ## Unions
 
@@ -230,7 +272,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 
 `zerde.reflect` describes a schema type as the typed layer sees it, for generators (declarations, grammars, printers) that should not re-derive its rules. Everything is comptime and takes the `cfg` that a read or write takes (`.{}` for none), because call-site overrides and `rename_all` change the wire form:
 
-- `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it).
+- `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it).
 - `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
 - `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(Format, T, cfg)` gives the kinds each variant takes in `Format` (a format module such as `zerde.json`). `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.

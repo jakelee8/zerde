@@ -45,6 +45,7 @@ const Allocator = std.mem.Allocator;
 const meta = @import("meta.zig");
 const reflect = @import("reflect.zig");
 const typed = @import("typed.zig");
+const Instant = @import("timestamp.zig").Timestamp;
 const root = @import("root.zig");
 const cbor = @import("cbor.zig");
 const json = @import("json.zig");
@@ -62,6 +63,12 @@ pub const Error = error{
     InvalidValue,
     /// The input is longer than the config's `max_input_bytes`, which `maxArenaSize` relies on.
     InputTooLarge,
+    /// A time's seconds do not fit `i64`.
+    TimestampOutOfRange,
+    /// A wire time has a second or more of nanoseconds.
+    InvalidTimestamp,
+    /// A text of a wire value has not the length of the `*const [N:0]u8` it is rebuilt as.
+    LengthMismatch,
 };
 
 /// A byte range, relative to a base address.
@@ -77,6 +84,12 @@ pub fn Opt(comptime V: type) type {
         value: V,
     };
 }
+
+/// The layout of a `zerde.Timestamp`: seconds since 1970 and the nanoseconds after them.
+pub const Timestamp = extern struct {
+    seconds: i64,
+    nanoseconds: u32,
+};
 
 /// The fixed-layout type of schema type `T`.
 pub fn Wire(comptime T: type) type {
@@ -97,6 +110,7 @@ pub fn Wire(comptime T: type) type {
             break :blk T;
         },
         .text, .byte_string, .raw => Span,
+        .timestamp => Timestamp,
         // A span of items without size would name no memory: how many there were is lost, and nothing says so.
         .list => if (isSizeless(@typeInfo(T).pointer.child))
             @compileError("a wire list item of size 0 has no wire layout: " ++ @typeName(@typeInfo(T).pointer.child))
@@ -113,7 +127,8 @@ pub fn Wire(comptime T: type) type {
         .@"packed" => PackedWire(T),
         .@"struct" => StructWire(T),
         .@"union" => UnionWire(T),
-        .hook, .none => @compileError(@typeName(T) ++ " has no wire layout"),
+        // A wire read takes CBOR or JSON, which have none of another format's items.
+        .hook, .none, .native => @compileError(@typeName(T) ++ " has no wire layout"),
     };
 }
 
@@ -297,6 +312,7 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
     switch (comptime reflect.kindOf(T)) {
         .bool => dest.* = @intFromBool(value),
         .int, .float, .byte_array => dest.* = value,
+        .timestamp => try putTime(dest, value),
         .text => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value) else value),
         .byte_string, .raw => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value.bytes) else value.bytes),
         .list => {
@@ -328,8 +344,16 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
                 }
             },
         },
-        .hook, .none, .pointer => unreachable,
+        .hook, .none, .pointer, .native => unreachable,
     }
+}
+
+/// Writes a time into its layout field by field: the layout has padding, which an assignment of the whole struct would fill
+/// with whatever a temporary holds.
+fn putTime(dest: *Timestamp, value: Instant) Error!void {
+    const parts = try value.split();
+    dest.seconds = parts.seconds;
+    dest.nanoseconds = parts.nanoseconds;
 }
 
 /// The limits a rebuild holds to for `encode`: the ones a read of the same type under `read_cfg` applies to what it builds, so the arena
@@ -413,7 +437,12 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
             else => error.InvalidTag,
         },
         .int, .float, .byte_array => wire,
-        .text => try memory.bytesOf(wire),
+        .timestamp => try Instant.join(wire.seconds, wire.nanoseconds),
+        .text => if (comptime @typeInfo(T).pointer.size == .one) blk: {
+            const bytes = try memory.bytesOf(wire);
+            if (bytes.len != @typeInfo(@typeInfo(T).pointer.child).array.len) return error.LengthMismatch;
+            break :blk try (typed.TypedSink{}).literal(T, allocator, bytes, true);
+        } else try memory.bytesOf(wire),
         .byte_string, .raw => .{ .bytes = try memory.bytesOf(wire) },
         .list => blk: {
             try enter(limited, counts);
@@ -479,7 +508,7 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
             }
             break :blk error.InvalidTag;
         },
-        .hook, .none, .pointer => unreachable,
+        .hook, .none, .pointer, .native => unreachable,
     };
 }
 
@@ -576,8 +605,14 @@ pub const WireSink = struct {
         return switch (comptime reflect.kindOf(T)) {
             .bool => @intFromBool(value),
             .@"packed" => @intCast(meta.packedToInt(T, value)),
+            .timestamp => comptime unreachable,
             else => value,
         };
+    }
+
+    /// `dest` is zeroed already (`fresh`, `someDest`, `unionDest`).
+    pub fn timestamp(_: WireSink, dest: *Timestamp, value: Instant) !void {
+        try putTime(dest, value);
     }
 
     pub fn text(self: WireSink, comptime _: type, bytes: []const u8) !Span {
@@ -588,6 +623,11 @@ pub const WireSink = struct {
     /// entry's key is never left in the stream, `typedOwned`), so it resolves.
     pub fn textOf(self: WireSink, text_value: Span) []const u8 {
         return self.memory.bytesOf(text_value) catch unreachable;
+    }
+
+    /// A literal's type is a span of its text, as a slice is.
+    pub fn literal(_: WireSink, comptime _: type, _: Allocator, text_value: Span, _: bool) !Span {
+        return text_value;
     }
 
     pub fn bytesOf(self: WireSink, comptime _: type, bytes: []const u8) !Span {
@@ -700,7 +740,8 @@ pub fn encode(
 pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) usize {
     @setEvalBranchQuota(2_000_000);
     const limits = comptime limitsOf(Format, read_cfg);
-    const size = comptime listsOf(rebuildOwned(T, .{}, serde_cfg, limits, 0), limits, true);
+    const cost = comptime rebuildOwned(T, .{}, serde_cfg, limits, 0);
+    const size = comptime listsOf(cost, limits, true) + amountOf(cost.literals, limits);
     if (size > std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return @intCast(size);
 }
@@ -884,6 +925,8 @@ const Cost = struct {
     lists: Amount = .{},
     text: Amount = .{},
     defaults: Amount = .{},
+    /// The arrays `fromWire` allocates for the literals' types (`typed.isTextLiteral`), which `lists` and its budget do not count.
+    literals: Amount = .{},
     scratch: u64 = 0,
     /// The most any validator of a `Raw` allocates for one item (`Bounds.validate_bytes`): in `scratch`, or in `output` for a resumable read.
     validate: u64 = 0,
@@ -895,6 +938,7 @@ const Cost = struct {
         out.lists = a.lists.plus(b.lists);
         out.text = a.text.plus(b.text);
         out.defaults = a.defaults.plus(b.defaults);
+        out.literals = a.literals.plus(b.literals);
         return out;
     }
 
@@ -903,6 +947,7 @@ const Cost = struct {
         out.lists = a.lists.times(n);
         out.text = a.text.times(n);
         out.defaults = a.defaults.times(n);
+        out.literals = a.literals.times(n);
         return out;
     }
 
@@ -911,6 +956,7 @@ const Cost = struct {
             .lists = a.lists.most(b.lists),
             .text = a.text.most(b.text),
             .defaults = a.defaults.most(b.defaults),
+            .literals = a.literals.most(b.literals),
             .scratch = @max(a.scratch, b.scratch),
             .validate = @max(a.validate, b.validate),
             .list_size = @max(a.list_size, b.list_size),
@@ -1100,7 +1146,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
         text = @min(text, input);
     }
 
-    const defaults = defaultsOf(cost, limits);
+    const defaults = amountOf(cost.defaults, limits);
 
     // A `check` rebuilds the struct it checks from the wire layout, after the read has filled the output for that subtree.
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits, 0);
@@ -1123,9 +1169,9 @@ fn listsOf(comptime cost: Cost, comptime limits: Limits, comptime strict: bool) 
     return lists;
 }
 
-/// The bytes the defaults of `cost` take: per field, and, for the elements of a list without a `max_len`, per item of the budget.
-fn defaultsOf(comptime cost: Cost, comptime limits: Limits) u64 {
-    return if (cost.defaults.pool == 0) cost.defaults.fixed else cost.defaults.total(bound("max_items", limits.max_items, "the items of the input"));
+/// The bytes an `amount` of a `Cost` takes: per field, and, for the elements of a list without a `max_len`, per item of the budget.
+fn amountOf(comptime amount: Amount, comptime limits: Limits) u64 {
+    return if (amount.pool == 0) amount.fixed else amount.total(bound("max_items", limits.max_items, "the items of the input"));
 }
 
 /// The declared default of field `name` of `T`, or null when it declares none.
@@ -1144,8 +1190,11 @@ fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 
     @setEvalBranchQuota(1_000_000);
     var total: u64 = 0;
     switch (comptime reflect.kindOf(T)) {
+        // A rebuild makes the array of a literal's type, and a slice aliases the copy that the read made.
         .text => if (!rebuilt) {
             total += value.len;
+        } else if (comptime @typeInfo(T).pointer.size == .one) {
+            total += @sizeOf(@typeInfo(T).pointer.child);
         },
         .byte_string, .raw => if (!rebuilt) {
             total += value.bytes.len;
@@ -1186,7 +1235,9 @@ fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 
 fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) Cost {
     if (depth > limits.max_depth) return .{};
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .text, .byte_string, .raw, .hook, .none => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none, .native => .{},
+        // A slice aliases the memory its span names; a literal's type is an array of its own, with the sentinel.
+        .text => if (comptime @typeInfo(T).pointer.size == .one) .{ .literals = .{ .fixed = @sizeOf(@typeInfo(T).pointer.child) } } else .{},
         .list => blk: {
             const Elem = @typeInfo(T).pointer.child;
             if (comptime isScalarList(Elem)) break :blk .{};
@@ -1200,6 +1251,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
             const items = bound("max_items", limits.max_items, "the items of the input");
             own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) + element.lists.fixed;
             own.defaults.pool = element.defaults.fixed + element.defaults.pool;
+            own.literals.pool = element.literals.fixed + element.literals.pool;
             break :blk own.plus(.{ .lists = .{ .pool = element.lists.pool }, .list_size = element.list_size, .list_align = element.list_align });
         },
         .array => rebuildOwned(@typeInfo(T).array.child, .{}, cfg, limits, depth + 1).times(@typeInfo(T).array.len),
@@ -1243,7 +1295,7 @@ fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, 
             var most: u64 = 0;
             if (comptime @hasDecl(T, "check")) {
                 const cost = rebuildOwned(T, .{}, cfg, limits, depth);
-                most = listsOf(cost, limits, true) + defaultsOf(cost, limits);
+                most = listsOf(cost, limits, true) + amountOf(cost.defaults, limits) + amountOf(cost.literals, limits);
             }
             for (reflect.fields(T, cfg)) |field| {
                 if (!field.extras) most = @max(most, checkBytes(field.type, cfg, limits, depth + 1));
@@ -1355,14 +1407,17 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
     // charged down to it and no further.
     if (depth > limits.max_depth) return .{};
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .hook, .none => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .hook, .none, .native => .{},
         .text, .byte_string => blk: {
             // A strict read has only definite strings, which it never rewrites: they are spans of the input.
             if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};
             // A string with an escape or in chunks is measured first and written once, exactly sized. A byte string is
             // its bytes only: base64 is decoded from the input, or from the unescaped text a chunk at a time.
             const what = comptime if (reflect.kindOf(T) == .text) "a string" else "a byte string";
-            const n: u64 = bound(@typeName(T), fieldLimit(bounds, limits.max_string_len), what);
+            // A literal's type is read with its one length.
+            const own: ?u64 = comptime if (reflect.kindOf(T) == .text and @typeInfo(T).pointer.size == .one) @typeInfo(@typeInfo(T).pointer.child).array.len else null;
+            const limit = if (own) |len| tighter(len, limits.max_string_len) else fieldLimit(bounds, limits.max_string_len);
+            const n: u64 = bound(@typeName(T), limit, what);
             break :blk .{ .text = .{ .fixed = n } };
         },
         .raw => blk: {

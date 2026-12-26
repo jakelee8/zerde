@@ -183,3 +183,23 @@ test "a typed TOML write puts a list of lists of structs inline" {
     // Without the option, a null inside is refused as elsewhere.
     try std.testing.expectError(error.TomlNullUnsupported, zerde.serialize(zerde.toml, &out.writer, grid));
 }
+
+test "what stands behind a number does not make it a date" {
+    const T = struct { a: u8, t: ?struct { a: u8 } = null };
+    for ([_][]const u8{ "a = 1#: note", "a = 1 #1-2", "a = 1\n42-b = 2", "a = 1\nt = {a=1,23-x=2}" }) |input| {
+        const got = try zerde.toml.parseSlice(T, std.testing.allocator, input);
+        try std.testing.expectEqual(@as(u8, 1), got.a);
+    }
+}
+
+test "a number that goes on as no number does is refused as one, unless it starts a date or a time" {
+    const T = struct { a: u8 = 0 };
+    for ([_][]const u8{ "a = 12-3", "a = 123:4", "a = +2026-12-24", "a = -07:32", "a = +07:32", "a = 07", "a = 1-1" }) |input| {
+        try std.testing.expectError(error.TrailingCharacters, zerde.toml.parseSlice(T, std.testing.allocator, input));
+    }
+}
+
+test "a TOML float takes an upper-case exponent behind a fraction" {
+    const got = try zerde.toml.parseSlice(struct { a: f64 }, std.testing.allocator, "a = 1.5E3");
+    try std.testing.expectEqual(@as(f64, 1500), got.a);
+}

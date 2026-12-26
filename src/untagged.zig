@@ -25,6 +25,7 @@
 const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const diagnostic = @import("diagnostic.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 
 pub const Kind = diagnostic.Kind;
 pub const KindSet = diagnostic.KindSet;
@@ -197,12 +198,17 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
         .array => |array| KindSet.initOne(if (array.child == u8) bytesKind(Union, variant, Payload, cfg, form) else .array),
         .pointer => |pointer| switch (pointer.size) {
             .slice => KindSet.initOne(if (pointer.child == u8) .string else .array),
-            else => refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
+            else => if (pointer.size == .one and typed.isTextLiteral(pointer.child))
+                KindSet.initOne(.string)
+            else
+                refuse(Union, variant, "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap"),
         },
         .optional => refuse(Union, variant, "an optional would take null a second time; a variant without payload takes null"),
         .@"struct" => |s| blk: {
             if (Payload == typed.ByteString) break :blk KindSet.initOne(bytesKind(Union, variant, Payload, cfg, form));
             if (typed.isRaw(Payload)) refuse(Union, variant, "a Raw item may be of any kind");
+            if (typed.isNativeItem(Payload)) refuse(Union, variant, "it is an item of one format, which has no kind");
+            if (Payload == Timestamp) refuse(Union, variant, "a Timestamp is a text in some formats and an item of its own in others");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
             break :blk KindSet.initOne(.object);
         },
