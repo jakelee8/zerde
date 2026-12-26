@@ -545,7 +545,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
                     try self.checkLiteral(ast.*, node, ZonGen.parseStrLit(ast, node, &discard.writer) catch unreachable);
                     try self.checkStringLen(discard.fullCount(), token);
                 },
-                .enum_literal => try self.checkStringLen(self.nameText(token).len, token),
+                .enum_literal => if (comptime @TypeOf(self.max_string_len).named) try self.checkStringLen(self.nameText(token).len, token),
                 .number_literal => try self.checkNumber(token, false),
                 .char_literal => switch (std.zig.parseCharLiteral(ast.tokenSlice(token))) {
                     .success => {},

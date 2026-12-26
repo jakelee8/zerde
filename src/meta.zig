@@ -498,7 +498,9 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
 /// What a read takes at most. Each `ReadConfig` has them as `limits`, and each holds in every format:
 /// `.{ .limits = .{ .max_depth = 8 } }`. A read whose config does not name a limit does not count for it.
 pub const Limits = struct {
-    /// Most bytes of input that a read from a reader, or of a stream in chunks, takes.
+    /// Most bytes of input that a read from a reader, or of a stream in chunks, takes. `wire.decode` and
+    /// `json.canonicalizeWith` apply it to the input they are given; a slice given to a `parseSlice` call is in memory
+    /// already and is not measured.
     max_input_bytes: usize = 16 * 1024 * 1024,
     /// Most containers open at once, at most the default, which the container stacks have room for.
     max_depth: usize = 128,
@@ -517,16 +519,6 @@ pub fn namesLimit(comptime Config: type, comptime name: []const u8) bool {
 pub inline fn limitOf(cfg: anytype, comptime name: []const u8) usize {
     if (comptime namesLimit(@TypeOf(cfg), name)) return @field(cfg.limits, name);
     return @field(Limits{}, name);
-}
-
-/// Every limit of `cfg` (`limitOf`).
-pub fn limitsOf(cfg: anytype) Limits {
-    return .{
-        .max_input_bytes = limitOf(cfg, "max_input_bytes"),
-        .max_depth = limitOf(cfg, "max_depth"),
-        .max_items = limitOf(cfg, "max_items"),
-        .max_string_len = limitOf(cfg, "max_string_len"),
-    };
 }
 
 /// A limit that a reader holds only where its config names it, so that a read that does not is compiled with the default.

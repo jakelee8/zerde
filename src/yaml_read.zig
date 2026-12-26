@@ -59,19 +59,19 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return YamlDeserializer.init(allocator, input, false, meta.limitsOf(cfg), diagnostic);
+    return YamlDeserializer.init(allocator, input, false, cfg, diagnostic);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     errdefer allocator.free(input);
-    return YamlDeserializer.init(allocator, input, true, meta.limitsOf(cfg), null);
+    return YamlDeserializer.init(allocator, input, true, cfg, null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return YamlDeserializer.init(allocator, input, false, meta.limitsOf(cfg), null);
+    return YamlDeserializer.init(allocator, input, false, cfg, null);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {

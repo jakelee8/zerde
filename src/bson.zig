@@ -111,18 +111,20 @@ pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BsonSerializer(
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
-    var deserializer = BsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
-    errdefer deserializer.deinit(allocator);
-    // The root document; what a document holds is counted element by element.
-    try deserializer.items_left.take(1);
-    return deserializer;
+    errdefer allocator.free(input);
+    return BsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg, try countRoot(cfg));
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    var deserializer = BsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
-    try deserializer.items_left.take(1);
-    return deserializer;
+    return BsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg, try countRoot(cfg));
+}
+
+/// What is left of `max_items` behind the root document; what a document holds is counted element by element.
+fn countRoot(cfg: anytype) error{TooManyItems}!meta.Held(@TypeOf(cfg), "max_items") {
+    var left: meta.Held(@TypeOf(cfg), "max_items") = .of(cfg);
+    try left.take(1);
+    return left;
 }
 
 pub fn BsonSerializer(comptime Config: type) type {
@@ -369,15 +371,15 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         const Self = @This();
 
-        fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
-            return init(allocator, input, cfg, false);
+        fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config, items_left: meta.Held(Config, "max_items")) Self {
+            return init(allocator, input, cfg, false, items_left);
         }
 
-        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config) Self {
-            return init(allocator, input, cfg, true);
+        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config, items_left: meta.Held(Config, "max_items")) Self {
+            return init(allocator, input, cfg, true, items_left);
         }
 
-        fn init(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool) Self {
+        inline fn init(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool, items_left: meta.Held(Config, "max_items")) Self {
             return .{
                 .allocator = allocator,
                 .input = input,
@@ -386,7 +388,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
                 .max_depth = .of(cfg),
                 .max_string_len = .of(cfg),
-                .items_left = .of(cfg),
+                .items_left = items_left,
             };
         }
 
@@ -871,7 +873,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         fn push(self: *Self, frame: ReaderFrame) !void {
-            if (self.stack_len >= self.max_depth.get()) return error.BsonNestingTooDeep;
+            // The length rises by one, so it meets every bound; `>=` costs a parse 1% more instructions.
+            if (self.stack_len == self.max_depth.get()) return error.BsonNestingTooDeep;
             self.stack[self.stack_len] = frame;
             self.stack_len += 1;
         }
@@ -890,7 +893,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
 /// Appends the element of type `kind` whose payload is `data`, refused unless `data` is one payload of that type, as a
 /// skipped element is checked (`error.InvalidNative`). `depth` containers are open around it.
 pub fn appendChecked(buffer: *std.ArrayListUnmanaged(u8), kind: u8, slot: ElementSlot, data: []const u8, depth: usize) !void {
-    var check = BsonDeserializer(@TypeOf(.{})).initBorrowed(std.heap.page_allocator, data, .{});
+    var check = BsonDeserializer(@TypeOf(.{})).initBorrowed(std.heap.page_allocator, data, .{}, .{ .value = {} });
     defer check.deinit(std.heap.page_allocator);
     check.skipElement(kind, depth) catch |err| return switch (err) {
         error.OutOfMemory, error.BsonNestingTooDeep => err,

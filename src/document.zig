@@ -200,24 +200,36 @@ pub const Storage = struct {
     }
 
     /// Adds a member to a table of this document.
-    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, StringTooLong, OutOfMemory }!void {
+    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, OutOfMemory }!void {
         try self.count(2);
-        if (key.bytes.len > self.max_string_len) return error.StringTooLong;
-        try self.checkStringLen(value);
         // Most tables of a long dotted path have one member, so the first takes the room of one.
         if (table.entries.capacity == 0) try table.entries.ensureTotalCapacityPrecise(self.allocator, 1);
         try table.add(self.allocator, key, value);
     }
 
     /// Adds an item to an array of this document.
-    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, StringTooLong, OutOfMemory }!void {
+    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, OutOfMemory }!void {
         try self.count(1);
-        try self.checkStringLen(item);
         if (array.items.capacity == 0) try array.items.ensureTotalCapacityPrecise(self.allocator, 1);
         try array.items.append(self.allocator, item);
     }
 
-    /// Refuses a node that is a text, a byte string or a local time, which a read keeps as its text, past `max_string_len`.
+    /// Refuses a document with a key, a text, a byte string or a local time, which a read keeps as its text, past
+    /// `max_string_len`. One pass over the whole tree, so that a read that states no limit pays nothing while it parses.
+    fn checkStringLens(self: *const Storage, root: Node) error{StringTooLong}!void {
+        try self.checkStringLen(root);
+        var tables = self.tables;
+        while (tables) |table| : (tables = table.older) {
+            for (table.entries.items) |entry| {
+                if (entry.key.bytes.len > self.max_string_len) return error.StringTooLong;
+                try self.checkStringLen(entry.value);
+            }
+        }
+        var arrays = self.arrays;
+        while (arrays) |array| : (arrays = array.older) {
+            for (array.items.items) |item| try self.checkStringLen(item);
+        }
+    }
     fn checkStringLen(self: *const Storage, node: Node) error{StringTooLong}!void {
         const len = switch (node) {
             .string, .binary => |token| token.bytes.len,
@@ -300,10 +312,15 @@ pub fn Deserializer(comptime Dialect: type) type {
             allocator: Allocator,
             input: []const u8,
             owns_input: bool,
-            limits: meta.Limits,
+            comptime cfg: anytype,
             diagnostic: ?*diagnostic_mod.Diagnostic,
         ) !Self {
-            var storage: Storage = .{ .allocator = allocator, .items_left = limits.max_items, .max_depth = limits.max_depth, .max_string_len = limits.max_string_len };
+            var storage: Storage = .{
+                .allocator = allocator,
+                .items_left = meta.limitOf(cfg, "max_items"),
+                .max_depth = meta.limitOf(cfg, "max_depth"),
+                .max_string_len = meta.limitOf(cfg, "max_string_len"),
+            };
             errdefer storage.deinit();
             var offset: ?usize = null;
             errdefer if (diagnostic) |d| {
@@ -315,8 +332,7 @@ pub fn Deserializer(comptime Dialect: type) type {
             }
             try storage.count(1); // the root
             const parsed = try Dialect.parse(&storage, input, &offset);
-            // A root that is a scalar stands in no collection that would have checked it.
-            try storage.checkStringLen(parsed.root);
+            if (comptime meta.namesLimit(@TypeOf(cfg), "max_string_len")) try storage.checkStringLens(parsed.root);
             return .{
                 .storage = storage,
                 .input = input,

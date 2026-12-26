@@ -103,12 +103,12 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
     const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     errdefer allocator.free(input);
-    return TomlDeserializer.init(allocator, input, true, meta.limitsOf(cfg), null);
+    return TomlDeserializer.init(allocator, input, true, cfg, null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return TomlDeserializer.init(allocator, input, false, meta.limitsOf(cfg), null);
+    return TomlDeserializer.init(allocator, input, false, cfg, null);
 }
 
 /// Like `sliceDeserializer`, but records the failing input offset in `diagnostic` when the document does not parse.
@@ -119,7 +119,7 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return TomlDeserializer.init(allocator, input, false, meta.limitsOf(cfg), diagnostic);
+    return TomlDeserializer.init(allocator, input, false, cfg, diagnostic);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {

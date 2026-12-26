@@ -532,6 +532,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/bytes_dynamic_with.zig", "set `bytes` (.string, .base64, .base64url or .list) in the options of value.serializeWith" },
         .{ "tests/compile_fail/option_dynamic.zig", "`bytes` is not an option of: value.NoOptions" },
         .{ "tests/compile_fail/option_dynamic_json.zig", "`key_order` is not an option of: value.JsonOptions" },
+        .{ "tests/compile_fail/option_dynamic_yaml.zig", "`indent` is not an option of: yaml.WriteConfig" },
         .{ "tests/compile_fail/option_dynamic_cbor.zig", "`trusted_text` is not an option of: value.CborOptions" },
         .{ "tests/compile_fail/bytes_render.zig", "a resumable render writes the byte strings of the stored item, so it states how: set `bytes` (.string, .base64, .base64url or .list)" },
         .{ "tests/compile_fail/option_render.zig", "`indent` is not an option of: json.WriteConfig" },
