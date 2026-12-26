@@ -230,6 +230,8 @@ test "the options of a call that need keys do not apply to a struct by position"
     defer out.deinit();
     try zerde.serializeWith(zerde.cbor, &out.writer, value, call, det);
     try std.testing.expectEqualSlices(u8, &hex("82f601"), out.written());
+    // A generator is told the same order, though the names sort the other way.
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, comptime zerde.reflect.writeOrder(T, zerde.cbor, call, det));
     const got = try zerde.cbor.parseSliceWith(T, allocator, out.written(), call, .{});
     try std.testing.expectEqualDeep(value, got);
     // In a map the field has its name, and takes a null.
@@ -273,6 +275,8 @@ test "a strict CBOR read takes the array of a struct by position alone" {
     try std.testing.expectEqualDeep(T{ .a = null, .b = 1, .c = true }, got);
     const map = hex("a36161f6616201616361f5");
     try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.parseSliceWith(T, allocator, &map, .{}, strict));
+    // What is neither is a type error, not another spelling.
+    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(T, allocator, &hex("07"), .{}, strict));
 }
 
 const Outer = struct {

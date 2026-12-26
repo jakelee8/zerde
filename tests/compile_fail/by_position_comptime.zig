@@ -7,6 +7,8 @@ const Bad = struct {
     pub const serde = .{ .struct_repr = .array };
 };
 
-test "a read" {
-    _ = try zerde.parseSlice(zerde.cbor, Bad, std.testing.allocator, "");
+test "a write" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.json, &out.writer, Bad{});
 }
