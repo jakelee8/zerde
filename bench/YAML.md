@@ -28,6 +28,22 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
+## 2026-12-25 - 5c78f7e
+
+Changes since previous run: the parser keeps the open collections on stacks of its own in place of recursion, so a read of 128 containers takes 40 KiB of stack where it took 476 KiB, and a float is converted one time. A parse of the benchmark's documents, which `zig-yaml` writes as block mappings in sequences, counts about 0.5% more instructions, and writes count the same.
+
+A parse of those documents also took more processor cycles than by `48f165a`, more than the instructions explain. The host was too busy to record a figure, so measure it on a quiet host. The cause is not known. The difference came with block collections and not with flow collections. Branch mispredictions, instruction cache misses and data TLB misses do not explain it, and neither do calls, `memset` or string instructions in the parser. Failed store forwarding rose, but a parser with all its block state in locals removed the difference only for sequences of one-entry mappings, with more instructions, and which functions are inline did not remove it. The alternative, recursion with the leaf steps kept out of the recursive frame, is rejected: it takes 216 KiB of stack for 128 block mappings, and the writer of a document chooses that depth.
+
+Base is `48f165a`; tip is `5c78f7e`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. The host was at a load average above 14, so no time or cycle figure is recorded. The figures are user-mode instructions of one parse or write of the benchmark's types, counted by the processor, the lowest of 15 to 20 runs.
+
+| Document | Row | Base | Tip | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small, 4 KB | parse | 262,759 | 262,579 | 1.00 |
+| medium, 1.25 MB | parse | 83,267,912 | 83,713,432 | 1.01 |
+| small, 4 KB | write | 90,582 | 90,260 | 1.00 |
+| medium, 1.25 MB | write | 21,225,543 | 21,158,373 | 1.00 |
+| `zerde`-written, 3 KB | parse | 252,967 | 249,500 | 0.99 |
+
 ## 2026-12-25 - 61dd8cb
 
 Changes since previous run: the reader takes YAML scalars over more than one line, block scalars, flow mappings and flow collections over more than one line, and tells most text apart from the other scalars by its first character. A parse takes the time it took, and a write, which asks the same question of each string before it writes it plain, takes about a tenth less. The steps of the parse that each line of a block takes are inline, without which the parse counted 12% more instructions. `TOML` parses through the same tree and counts the same instructions.

@@ -393,3 +393,49 @@ test "the indentation indicator of a YAML root block scalar counts from column 0
         .{ ">1-\n one\n", "\"one\"" },
     });
 }
+
+// DEL, the C1 controls but NEL, U+FFFE and U+FFFF, which YAML 1.2.2 section 5.1 leaves out of the printable characters.
+const unprintable = [_][]const u8{ "\x7f", "\u{80}", "\u{9f}", "\u{fffe}", "\u{ffff}" };
+
+test "YAML reads DEL, the C1 controls and U+FFFE and U+FFFF wherever a character may stand" {
+    const all = "\x7f\u{80}\u{9f}\u{fffe}\u{ffff}";
+    const Doc = struct { a: []const u8 };
+    for ([_][2][]const u8{
+        .{ "a: x" ++ all ++ "y\n", "x" ++ all ++ "y" },
+        .{ "a: \"" ++ all ++ "\"\n", all },
+        .{ "a: '" ++ all ++ "'\n", all },
+        .{ "a: |-\n  " ++ all ++ "\n", all },
+        .{ "# " ++ all ++ "\na: x # " ++ all ++ "\n", "x" },
+        .{ "{a: x" ++ all ++ "}\n", "x" ++ all },
+    }) |case| {
+        const read = try zerde.parseSlice(zerde.yaml, Doc, allocator, case[0]);
+        defer zerde.free(allocator, read);
+        try std.testing.expectEqualStrings(case[1], read.a);
+    }
+}
+
+test "the YAML writer escapes what other parsers refuse raw, in keys and values" {
+    for (unprintable) |character| {
+        const text = try std.mem.concat(allocator, u8, &.{ "x", character, "y" });
+        defer allocator.free(text);
+        var map: std.Io.Writer.Allocating = .init(allocator);
+        defer map.deinit();
+        try std.json.Stringify.value(text, .{}, &map.writer);
+        const json = try std.mem.concat(allocator, u8, &.{ "{", map.written(), ":", map.written(), "}" });
+        defer allocator.free(json);
+
+        var value = try zerde.value.parseSlice(zerde.json, allocator, json);
+        defer value.deinit(allocator);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try zerde.value.serialize(zerde.yaml, &out.writer, value);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), character) == null);
+        var back = try zerde.value.parseSlice(zerde.yaml, allocator, out.written());
+        defer back.deinit(allocator);
+        try std.testing.expect(value.eql(back));
+
+        out.clearRetainingCapacity();
+        try zerde.serialize(zerde.yaml, &out.writer, .{ .x = @as([]const u8, text) });
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), character) == null);
+    }
+}

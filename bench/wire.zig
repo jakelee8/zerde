@@ -221,13 +221,16 @@ fn measureStreams(io: std.Io, out: *std.Io.Writer, allocator: std.mem.Allocator,
 
     const json_cfg = .{ .bytes = zerde.BytesEncoding.base64 };
     var rendered_len: usize = 0;
+    // The whole render allocates for each commit, so it takes the allocator that a program has: with the page allocator, which the
+    // other rows use for their buffers, it would measure system calls.
+    const program = std.heap.smp_allocator;
     start = std.Io.Clock.Timestamp.now(io, .awake);
     for (0..iterations) |_| {
-        var reader = try zerde.cbor.pullReader(allocator, stored, .{ .mode = zerde.cbor.Mode.strict });
+        var reader = try zerde.cbor.pullReader(program, stored, .{ .mode = zerde.cbor.Mode.strict });
         defer reader.deinit();
-        var sink: std.Io.Writer.Allocating = .init(allocator);
+        var sink: std.Io.Writer.Allocating = .init(program);
         defer sink.deinit();
-        var writer = zerde.json.valueWriter(allocator, &sink.writer, json_cfg);
+        var writer = zerde.json.valueWriter(program, &sink.writer, json_cfg);
         defer writer.deinit();
         while (try reader.next()) |event| try writer.writeEvent(event);
         try writer.finish();

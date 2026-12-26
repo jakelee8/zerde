@@ -448,7 +448,8 @@ const Escape = struct {
 };
 
 /// What of the UTF-8 text `value` at `index` is escaped: the quote and the backslash, the control characters (C1 included),
-/// and the line and paragraph separators and the byte order mark, which a YAML parser may take as more than text.
+/// the line and paragraph separators and the byte order mark, which a YAML parser may take as more than text, and U+FFFE and
+/// U+FFFF. Other parsers refuse some of these raw, which this reader takes.
 fn escapeAt(value: []const u8, index: usize) ?Escape {
     const rest = value[index..];
     return switch (rest[0]) {
@@ -460,7 +461,14 @@ fn escapeAt(value: []const u8, index: usize) ?Escape {
             .{ .codepoint = 0x2029, .len = 3 }
         else
             null,
-        0xef => if (std.mem.startsWith(u8, rest, "\u{feff}")) .{ .codepoint = 0xfeff, .len = 3 } else null,
+        0xef => if (std.mem.startsWith(u8, rest, "\u{feff}"))
+            .{ .codepoint = 0xfeff, .len = 3 }
+        else if (std.mem.startsWith(u8, rest, "\u{fffe}"))
+            .{ .codepoint = 0xfffe, .len = 3 }
+        else if (std.mem.startsWith(u8, rest, "\u{ffff}"))
+            .{ .codepoint = 0xffff, .len = 3 }
+        else
+            null,
         else => null,
     };
 }
