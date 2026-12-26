@@ -273,17 +273,26 @@ pub const Memory = struct {
     /// The span of `bytes`, which a region must hold: the inverse of `resolve`. Bytes outside the regions, and an offset or an
     /// end that does not fit `u32` or lies before `base`, are `error.OffsetOutOfRange`. No bytes are the empty span.
     pub inline fn spanOf(self: Memory, bytes: []const u8) Error!Span {
+        const span = try self.offsetSpan(bytes);
+        if (bytes.len == 0) return span;
+        const start = @intFromPtr(bytes.ptr);
+        for (self.regions) |region| {
+            const low = @intFromPtr(region.ptr);
+            if (start >= low and start + bytes.len <= low + region.len) return span;
+        }
+        return error.OffsetOutOfRange;
+    }
+
+    /// `spanOf` without the search for a region, for bytes that lie in one by construction: what a read took from the input or
+    /// wrote into its output (`WireSink`).
+    fn offsetSpan(self: Memory, bytes: []const u8) Error!Span {
         if (bytes.len == 0) return .{ .offset = 0, .len = 0 };
         const start = @intFromPtr(bytes.ptr);
         if (start < self.base) return error.OffsetOutOfRange;
         const offset = start - self.base;
         const end = std.math.add(usize, offset, bytes.len) catch return error.OffsetOutOfRange;
         if (end > std.math.maxInt(u32)) return error.OffsetOutOfRange;
-        for (self.regions) |region| {
-            const low = @intFromPtr(region.ptr);
-            if (start >= low and start + bytes.len <= low + region.len) return .{ .offset = @intCast(offset), .len = @intCast(bytes.len) };
-        }
-        return error.OffsetOutOfRange;
+        return .{ .offset = @intCast(offset), .len = @intCast(bytes.len) };
     }
 
     /// The span of the wire items of a list: it counts items, not bytes.
@@ -633,6 +642,8 @@ pub fn decode(
 
 /// Builds the fixed layout as the typed walk reads, for `typed.deserializeInto`: what `typed.TypedSink`
 /// does for the Zig value. Arrays are written into the arena, over the output buffer, at their exact size, and a span names them.
+/// What the sink names lies in a region of `memory` by construction (the input it borrows from and the arena it writes), so a
+/// span is not searched for one.
 pub const WireSink = struct {
     memory: Memory,
     arena: *std.heap.FixedBufferAllocator,
@@ -659,7 +670,7 @@ pub const WireSink = struct {
     }
 
     pub fn text(self: WireSink, comptime _: type, bytes: []const u8) !Span {
-        return self.memory.spanOf(bytes);
+        return self.memory.offsetSpan(bytes);
     }
 
     /// The text a `text` result names. The key of a sorted entry was just placed in a region `memory` covers (a sorted
@@ -674,7 +685,7 @@ pub const WireSink = struct {
     }
 
     pub fn bytesOf(self: WireSink, comptime _: type, bytes: []const u8) !Span {
-        return self.memory.spanOf(bytes);
+        return self.memory.offsetSpan(bytes);
     }
 
     /// A text or a byte string left in the stream (`StreamResumable`): its span is where it is in the stream, not in memory.
@@ -687,7 +698,8 @@ pub const WireSink = struct {
 
     /// The span of a list counts elements, not bytes.
     pub fn list(self: WireSink, comptime T: type, items: []Wire(@typeInfo(T).pointer.child)) !Span {
-        return self.memory.listSpanOf(items);
+        const bytes = try self.memory.offsetSpan(std.mem.sliceAsBytes(items));
+        return .{ .offset = bytes.offset, .len = @intCast(items.len) };
     }
 
     /// Makes `dest` the present optional and gives its value to read into; with `init` false it is present already.

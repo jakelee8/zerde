@@ -2042,6 +2042,8 @@ MUTANTS = [
     ("json.zig", "            return self.d.wire_memory;\n", "            _ = self;\n            return null;\n"),
     ("wire.zig", "            arena.end_index = self.used;\n", ""),
     ("wire.zig", "            defer self.used = arena.end_index;\n", ""),
+    ("wire.zig", "        if (bytes.len == 0) return span;\n", ""),
+    ("wire.zig", "        const bytes = try self.memory.offsetSpan(std.mem.sliceAsBytes(items));\n        return .{ .offset = bytes.offset, .len = @intCast(items.len) };", "        const bytes = try self.memory.offsetSpan(std.mem.sliceAsBytes(items));\n        return bytes;"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name
