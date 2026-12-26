@@ -209,7 +209,8 @@ const Suite = struct {
         "packed_tests",
         "property_tests",
         "union_tests",
-        "wire_kinds_tests",
+        "wire_kinds_lists_tests",
+        "wire_kinds_members_tests",
     };
 
     /// For a source that must not compile, which stops before any code is made.
@@ -402,7 +403,8 @@ pub fn build(b: *std.Build) void {
         "untagged_wire_tests",
         "values_tests",
         "wire_encode_tests",
-        "wire_kinds_tests",
+        "wire_kinds_lists_tests",
+        "wire_kinds_members_tests",
         "wire_layout_tests",
         "wire_sizes_tests",
         "wire_tests",

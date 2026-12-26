@@ -10,9 +10,9 @@ const allocator = std.testing.allocator;
 /// The length of every text, key and `Raw`, which is the config's `max_string_len`.
 const text_len = 64;
 
-const Holds = enum { list, array, optional, map, struct_, by_position, tagged, untagged };
+pub const Holds = enum { list, array, optional, map, struct_, by_position, tagged, untagged };
 
-fn Of(comptime kind: Holds, comptime T: type) type {
+pub fn Of(comptime kind: Holds, comptime T: type) type {
     return switch (kind) {
         .list => []const T,
         .array => [2]T,
@@ -37,12 +37,12 @@ fn Of(comptime kind: Holds, comptime T: type) type {
     };
 }
 
-fn takesNull(comptime kind: Holds) bool {
+pub fn takesNull(comptime kind: Holds) bool {
     return kind == .optional or kind == .untagged;
 }
 
 /// A map of twenty small keys and values: more keys than its bytes suggest.
-const raw_item = blk: {
+pub const raw_item = blk: {
     var bytes: [1 + 2 * 20]u8 = undefined;
     bytes[0] = 0xb4;
     for (0..20) |i| {
@@ -126,7 +126,7 @@ fn depth(comptime T: type) comptime_int {
 }
 
 /// Reads `full(T)` by each wire read, under the tightest limits that take it, into regions of exactly the stated sizes.
-fn check(comptime T: type, comptime serde_cfg: anytype) !void {
+pub fn check(comptime T: type, comptime serde_cfg: anytype) !void {
     @setEvalBranchQuota(100_000);
     const value = comptime full(T);
     var out: std.Io.Writer.Allocating = .init(allocator);
@@ -162,63 +162,10 @@ fn check(comptime T: type, comptime serde_cfg: anytype) !void {
     }
 }
 
-fn checkHolder(comptime outer: Holds) !void {
+pub fn checkHolder(comptime outer: Holds) !void {
     inline for (@typeInfo(Holds).@"enum".field_names) |name| {
         const inner = @field(Holds, name);
         // An optional has no optional in it, and neither it nor an untagged union takes null twice.
         if (comptime !(takesNull(outer) and takesNull(inner))) try check(Of(outer, Of(inner, []const u8)), .{});
     }
-}
-
-test "every kind in a list" {
-    try checkHolder(.list);
-}
-
-test "every kind in an array" {
-    try checkHolder(.array);
-}
-
-test "every kind in an optional" {
-    try checkHolder(.optional);
-}
-
-test "every kind in a sorted map" {
-    try checkHolder(.map);
-}
-
-test "every kind in a struct" {
-    try checkHolder(.struct_);
-}
-
-test "every kind in a struct by position" {
-    try checkHolder(.by_position);
-}
-
-test "every kind in a tagged union" {
-    try checkHolder(.tagged);
-}
-
-test "every kind in an untagged union" {
-    try checkHolder(.untagged);
-}
-
-test "bytes and a Raw of many keys, at the root of each container" {
-    try check(zerde.SortedMap(cbor.Raw), .{});
-    try check([]const cbor.Raw, .{});
-    try check(zerde.SortedMap(zerde.ByteString), .{});
-}
-
-/// Takes the whole of its `validate_bytes`.
-fn hungry(gpa: std.mem.Allocator, bytes: []const u8) !void {
-    const block = try gpa.alloc(u8, 300);
-    @memset(block, bytes[0]);
-    gpa.free(block);
-}
-
-test "the elem bounds of a sorted map are in its size, a validator's block with them" {
-    const Held = struct {
-        m: zerde.SortedMap(cbor.Raw),
-        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .m = .{ .max_len = 2, .elem = .{ .max_len = raw_item.len, .validate = hungry, .validate_bytes = 300 } } } };
-    };
-    try check(Held, .{});
 }
