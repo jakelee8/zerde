@@ -12,6 +12,9 @@ const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
 const bulk = @import("bulk.zig");
 const float_text = @import("float_text.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
+const value_mod = @import("value.zig");
+const toml = @import("toml.zig");
 
 const Number = typed.Number;
 const StringToken = typed.StringToken;
@@ -25,25 +28,15 @@ pub fn deeper(depth: usize, comptime too_deep: anytype) @TypeOf(too_deep)!usize 
     return if (depth == max_nesting) too_deep else depth + 1;
 }
 
-/// A float: its value as a double, and the number's text in the input, from which a field wider than a double reads it. The
-/// text is empty for the words for infinity and NaN.
-pub const Float = struct {
-    value: f64,
-    text: []const u8 = "",
-
-    /// Infinite only because the number is too large for a double (`1e999`), which a read into less than a wider float refuses
-    /// (`error.FloatOutOfRange`) where an `inf` literal is a value.
-    pub fn outOfRange(self: Float) bool {
-        return std.math.isInf(self.value) and self.text.len != 0;
-    }
-};
-
 /// A string's `allocated` says that its bytes are not in the input: the document's storage keeps them.
 pub const Node = union(enum) {
     null,
     bool: bool,
     integer: i128,
-    float: Float,
+    /// A decimal float: its text in the input, which the parser checked. The read converts it, one time, to the type it reads.
+    float: []const u8,
+    /// A float that a word names: an infinity or a NaN.
+    float_word: f64,
     string: StringToken,
     /// A plain YAML `yes`, `no`, `on`, `off`, `y` or `n`: text, which a `bool` field also reads.
     bool_word: struct { text: []const u8, value: bool },
@@ -51,16 +44,21 @@ pub const Node = union(enum) {
     binary: StringToken,
     array: *Array,
     table: *Table,
+    /// A TOML date, time or date-time: its text in the input, which the parser checked. With an `offset` it names an instant,
+    /// and without one it is a local time.
+    datetime: struct { text: []const u8, offset: bool },
 
-    pub fn kind(self: Node) ValueKind {
+    /// The kind of the node; a date-time is an item of TOML's own and has none.
+    pub fn kind(self: Node) error{UnexpectedType}!ValueKind {
         return switch (self) {
             .null => .null,
             .bool => .bool,
-            .integer, .float => .number,
+            .integer, .float, .float_word => .number,
             .string, .bool_word => .string,
             .binary => .bytes,
             .array => .array,
             .table => .object,
+            .datetime => error.UnexpectedType,
         };
     }
 };
@@ -272,6 +270,9 @@ pub fn Deserializer(comptime Dialect: type) type {
 
         const Self = @This();
 
+        /// The format of the items of its own that this dialect has, if any.
+        pub const native_format: ?typed.NativeFormat = Dialect.native_format;
+
         const Frame = union(enum) {
             array: struct { array: *Array, index: usize },
             object: struct { table: *Table, index: usize },
@@ -318,6 +319,35 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.currentNode().kind();
         }
 
+        /// Whether the next value is a date-time, which has no kind.
+        pub fn atNative(self: *Self) !bool {
+            return self.currentNode().* == .datetime;
+        }
+
+        /// A time: an offset date-time, or a text. A local one names no instant.
+        pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
+            return switch (self.currentNode().*) {
+                .datetime => |time| if (time.offset) try offsetInstant(time.text) else error.UnexpectedType,
+                else => typed.readTimestampText(allocator, self),
+            };
+        }
+
+        /// A `toml.Local`, whose text is the input's own bytes when the read aliases it.
+        pub fn readNative(self: *Self, comptime T: type, allocator: Allocator) !T {
+            comptime std.debug.assert(T == toml.Local);
+            return switch (self.currentNode().*) {
+                .datetime => |time| if (time.offset) error.UnexpectedType else .{ .text = if (self.borrowStrings()) time.text else try allocator.dupe(u8, time.text) },
+                else => error.UnexpectedType,
+            };
+        }
+
+        /// A date-time for a dynamic read: one with an offset as a time, a local one as it is.
+        pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
+            const time = self.currentNode().datetime;
+            if (time.offset) return .{ .timestamp = try offsetInstant(time.text) };
+            return .{ .native = .{ .toml = .{ .bytes = try allocator.dupe(u8, time.text), .allocated = true } } };
+        }
+
         /// After `peekKind` said `.number`: whether the node is an integer that fits `T`.
         pub fn peekIntegerFits(self: *Self, comptime T: type) !bool {
             return switch (self.currentNode().*) {
@@ -341,7 +371,8 @@ pub fn Deserializer(comptime Dialect: type) type {
         pub fn readNumber(self: *Self) !Number {
             return switch (self.currentNode().*) {
                 .integer => |value| .{ .integer = value },
-                .float => |float| if (float.outOfRange()) error.FloatOutOfRange else .{ .float = float.value },
+                .float => |text| .{ .float = try floatOfText(f64, text) },
+                .float_word => |value| .{ .float = value },
                 else => error.UnexpectedType,
             };
         }
@@ -351,11 +382,8 @@ pub fn Deserializer(comptime Dialect: type) type {
             return switch (self.currentNode().*) {
                 // In one step: by way of a float it would be rounded twice.
                 .integer => |value| finiteFloat(T, @floatFromInt(value)),
-                // From its text, since `value` is rounded to a double already. A word has no text.
-                .float => |float| if (float.text.len != 0)
-                    finiteFloat(T, if (@bitSizeOf(T) == 64) @floatCast(float.value) else float_text.parseDecimal(T, float.text) catch return error.InvalidNumber)
-                else
-                    @floatCast(float.value),
+                .float => |text| floatOfText(T, text),
+                .float_word => |value| @floatCast(value),
                 else => error.UnexpectedType,
             };
         }
@@ -515,7 +543,37 @@ pub fn Deserializer(comptime Dialect: type) type {
     };
 }
 
-/// `value`, an integer as a `T`, which is infinite when the integer is too large for it.
+/// The instant of the text of an offset date-time that the TOML parser took. By TOML's rules the seconds may be left out, and
+/// the digits of a fraction after the ninth are cut off.
+fn offsetInstant(text: []const u8) !Timestamp {
+    // The date, the separator, the time to the second, a fraction of nine digits and an offset.
+    var buffer: [Timestamp.max_read_text]u8 = undefined;
+    @memcpy(buffer[0..16], text[0..16]);
+    var from: usize = 16;
+    var end: usize = 19;
+    if (text[from] == ':') {
+        buffer[16..19].* = text[16..19].*;
+        from = 19;
+        if (text[from] == '.') {
+            var digits: usize = 0;
+            while (std.ascii.isDigit(text[from + 1 + digits])) digits += 1;
+            const kept = @min(digits, 9);
+            @memcpy(buffer[end..][0 .. 1 + kept], text[from..][0 .. 1 + kept]);
+            end += 1 + kept;
+            from += 1 + digits;
+        }
+    } else buffer[16..19].* = ":00".*;
+    const zone = text[from..];
+    @memcpy(buffer[end..][0..zone.len], zone);
+    return Timestamp.parse(buffer[0 .. end + zone.len]);
+}
+
+/// The `T` nearest to a decimal float of the document. A number too large for `T` is no infinity (`error.FloatOutOfRange`).
+fn floatOfText(comptime T: type, text: []const u8) !T {
+    return finiteFloat(T, float_text.parseDecimal(T, text) catch return error.InvalidNumber);
+}
+
+/// `value`, a number as a `T`, which is infinite when the number is too large for it.
 fn finiteFloat(comptime T: type, value: T) !T {
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;

@@ -17,6 +17,7 @@ const bulk = @import("bulk.zig");
 const resume_read = @import("typed_resume.zig");
 const untagged = @import("untagged.zig");
 const sizing = @import("sizing.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 
 pub const Error = Allocator.Error || error{
     UnsupportedType,
@@ -77,6 +78,14 @@ pub const isSortedMap = sorted.isSortedMap;
 /// the format. `.refused`: not at all, because the format's order is another one and sorting needs memory. `.indexed`: in the format's
 /// order, through an index the serializer makes (`sortedOrder`) and frees (`freeSortedOrder`). A serializer says it by a decl `sorted_maps`.
 pub const SortedMaps = enum { stored, refused, indexed };
+
+/// The formats that have items of their own kind, which a field type names (`bson.ObjectId`) and a dynamic `Value` keeps.
+pub const NativeFormat = enum { msgpack, bson, toml };
+
+/// Whether `T` is a type of one format's own items: `msgpack.Ext`, `bson.ObjectId` and their like.
+pub fn isNativeItem(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zerde_native");
+}
 
 /// Whether `T` is a `Raw` of some format.
 pub fn isRaw(comptime T: type) bool {
@@ -203,7 +212,7 @@ fn memberChoice(comptime F: type, comptime T: type, comptime name: []const u8, c
 }
 
 fn takesChoice(comptime F: type, comptime T: type) bool {
-    return untagged.formOf(F).bytes_choice and meta.bytesDepth(T, @hasDecl(F, "writes_literals_as_text")) != null;
+    return untagged.formOf(F).bytes_choice and meta.bytesDepth(T) != null;
 }
 
 /// One step of a resumable write: `value` into the window `state.window` is the writer of, with `serializer` (which
@@ -441,7 +450,8 @@ fn keyRoom(comptime key: meta.FieldKey) usize {
     };
 }
 
-/// Whether `Child` is a `u8` array ending in a 0 sentinel: what a string literal points at.
+/// Whether `Child` is a `u8` array ending in a 0 sentinel: what a string literal points at. A pointer to one is text, in every
+/// format and in both directions.
 pub fn isTextLiteral(comptime Child: type) bool {
     return switch (@typeInfo(Child)) {
         .array => |array| array.child == u8 and if (array.sentinel()) |end| end == 0 else false,
@@ -628,7 +638,7 @@ fn serializeValue(
                 try serializeItems(serializer, info.child, value, cfg, choice, Format, order_policy, rc);
             },
             .one => {
-                if (comptime @hasDecl(SerializerType, "writes_literals_as_text") and isTextLiteral(info.child)) {
+                if (comptime isTextLiteral(info.child)) {
                     try emitText(serializer, rc, .string, value, null);
                     return;
                 }
@@ -637,6 +647,24 @@ fn serializeValue(
             else => @compileError("zerde cannot serialize pointer type " ++ @typeName(T)),
         },
         .@"struct" => |info| {
+            if (T == Timestamp) {
+                // Whole in a window of any size: its longest form, a tagged or quoted text, is well below `atomic_room`.
+                try reserveRoom(rc, atomic_room);
+                if (comptime @hasDecl(SerializerType, "emitTimestamp")) {
+                    try serializer.emitTimestamp(value);
+                } else {
+                    var buffer: [Timestamp.max_text]u8 = undefined;
+                    try serializer.emitString(try value.format(&buffer));
+                }
+                return;
+            }
+            if (comptime isNativeItem(T)) {
+                if (!@hasDecl(SerializerType, "native_format") or SerializerType.native_format != T.zerde_native) {
+                    @compileError("format " ++ @typeName(SerializerType) ++ " cannot write a " ++ @typeName(T) ++ ", an item of " ++ @tagName(T.zerde_native));
+                }
+                try serializer.emitNative(value);
+                return;
+            }
             if (T == ByteString) {
                 try emitText(serializer, rc, .bytes, value.bytes, choice);
                 return;
@@ -1071,7 +1099,7 @@ fn omitField(comptime SerializerType: type, comptime T: type, comptime field_nam
 /// The walk is destination-passing: a value is read into the `*Of(T)` the caller gives, so what a container has
 /// built so far is in the destination and not in a frame of the walk, which is what lets a resumable read
 /// (`ReadLevel`) stop in the middle of one. A sink has `Of(T)`, the type of the result for `T`, and `scalar`,
-/// `text`, `textOf`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
+/// `timestamp`, `text`, `textOf`, `literal`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
 /// `free`, as `TypedSink` shows. `fresh` is called on the new destinations of a read (the root, the items of a list or a sorted
 /// map) before anything is read into them, so a layout that leaves this process can zero its padding there.
 pub const TypedSink = struct {
@@ -1083,6 +1111,11 @@ pub const TypedSink = struct {
         return value;
     }
 
+    /// A time, put into the destination: a layout with padding writes its fields, so that the padding keeps what `fresh` put there.
+    pub fn timestamp(_: TypedSink, dest: *Timestamp, value: Timestamp) !void {
+        dest.* = value;
+    }
+
     /// A string field, `bytes` being the input's own bytes, the reader's rewritten ones, or a copy.
     pub fn text(_: TypedSink, comptime T: type, bytes: []const u8) !T {
         return if (@typeInfo(T).pointer.attrs.@"const") bytes else @constCast(bytes);
@@ -1091,6 +1124,17 @@ pub const TypedSink = struct {
     /// The text a `text` result holds.
     pub fn textOf(_: TypedSink, text_value: []const u8) []const u8 {
         return text_value;
+    }
+
+    /// The pointer to a literal's array (`isTextLiteral`), made from the `text` that was read as a slice of its length is; the
+    /// text is freed unless it is `borrowed`, the input's own.
+    pub fn literal(_: TypedSink, comptime T: type, allocator: Allocator, text_value: []const u8, borrowed: bool) !T {
+        defer if (!borrowed) allocator.free(text_value);
+        const Array = @typeInfo(T).pointer.child;
+        const array = try allocator.create(Array);
+        @memcpy(array[0..], text_value);
+        setSentinel(Array, array);
+        return array;
     }
 
     /// A `ByteString` or a `Raw` that holds `bytes`.
@@ -1349,7 +1393,14 @@ pub fn deserializeValue(
         .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc),
         .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
-            if (T == ByteString) {
+            if (T == Timestamp) {
+                try s.timestamp(dest, try readTimestamp(allocator, deserializer, rc));
+            } else if (comptime isNativeItem(T)) {
+                if (!@hasDecl(DeserializerType, "native_format") or DeserializerType.native_format != T.zerde_native) {
+                    @compileError("format " ++ @typeName(DeserializerType) ++ " cannot read a " ++ @typeName(T) ++ ", an item of " ++ @tagName(T.zerde_native));
+                }
+                dest.* = try s.scalar(T, try deserializer.readNative(T, allocator));
+            } else if (T == ByteString) {
                 try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, .{}, rc));
@@ -1388,7 +1439,7 @@ fn deserializeOptional(
     defer leaveRead(rc);
     const first = level.phase == 0;
     if (first) {
-        if (try readNullIfPresent(deserializer)) {
+        if (try readNullIfPresent(info.child, deserializer)) {
             try s.none(T, dest);
             level.* = .{};
             return;
@@ -1690,18 +1741,45 @@ pub fn readVoidVariant(
     return error.InvalidEnumTag;
 }
 
+/// A time: the format's native form where it has one (`readTimestamp`), else the RFC 3339 text.
+fn readTimestamp(allocator: Allocator, deserializer: anytype, rc: anytype) anyerror!Timestamp {
+    if (comptime @TypeOf(rc) != NoRead) return resume_read.timestamp(deserializer, rc);
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "readTimestamp")) return deserializer.readTimestamp(allocator);
+    return readTimestampText(allocator, deserializer);
+}
+
+/// A time written as a text (`Timestamp.parse`).
+pub fn readTimestampText(allocator: Allocator, deserializer: anytype) anyerror!Timestamp {
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "readStringShort")) {
+        var buffer: [Timestamp.max_read_text]u8 = undefined;
+        return switch (try deserializer.readStringShort(buffer.len, &buffer)) {
+            .text => |bytes| Timestamp.parse(bytes),
+            // Longer than any text that `parse` takes.
+            .long => error.InvalidTimestamp,
+        };
+    }
+    const token = try deserializer.readString(allocator);
+    defer token.deinit(allocator);
+    return Timestamp.parse(token.bytes);
+}
+
+/// Whether a format may hold a `T` as an item of its own, which `peekKind` does not name.
+fn isNative(comptime T: type) bool {
+    return T == Timestamp or isRaw(T) or isNativeItem(T);
+}
+
 /// An integer of type `T` from the deserializer, by its own `readInt` or through the common number token.
 fn readIntOf(comptime T: type, deserializer: anytype) anyerror!T {
     if (@hasDecl(@TypeOf(deserializer.*), "readInt")) return deserializer.readInt(T);
     return decodeIntNumber(T, try deserializer.readNumber());
 }
 
-fn decodeIntNumber(comptime T: type, number: Number) Error!T {
+pub fn decodeIntNumber(comptime T: type, number: Number) Error!T {
     return switch (number) {
         .integer => |n| std.math.cast(T, n) orelse error.IntegerOverflow,
         // A float is not an integer even when its value is whole: `1.0` and `1` are different
         // tokens in CBOR, and accepting one for the other turns a type error into a silent cast. (JSON, whose
-        // numbers have one type, and ZON have their own `readInt`.)
+        // numbers have one type, and ZON have their own `readInt`, as has BSON for JavaScript's doubles.)
         .float => error.UnexpectedType,
     };
 }
@@ -2041,6 +2119,18 @@ fn deserializePointer(
             dest.* = try s.list(T, try items.toOwnedSlice(allocator));
         },
         .one => {
+            // A string literal's type is text, read as a slice of it is: the length of the array is its one length.
+            if (comptime isTextLiteral(info.child)) {
+                const len = @typeInfo(info.child).array.len;
+                const Slice = []const u8;
+                var text: Out(Slice) = undefined;
+                deserializePointer(s, Slice, @typeInfo(Slice).pointer, &text, allocator, deserializer, cfg, null, diagnostics, track_diagnostics, .{ .min_len = len, .max_len = len }, rc) catch |err| switch (err) {
+                    error.LengthOutOfBounds => return error.LengthMismatch,
+                    else => return err,
+                };
+                dest.* = try s.literal(T, allocator, text, borrowed_strings);
+                return;
+            }
             if (comptime @TypeOf(rc) != NoRead) return resume_read.one(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             if (@hasDecl(DeserializerType, "enterPointer")) try deserializer.enterPointer();
             defer if (@hasDecl(DeserializerType, "leavePointer")) deserializer.leavePointer();
@@ -2285,7 +2375,7 @@ fn deserializeStruct(
                 try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
             } else {
                 const at = startOf(deserializer, track_diagnostics);
-                const absent = readNullIfPresent(deserializer) catch |err| {
+                const absent = readNullIfPresent(field_type, deserializer) catch |err| {
                     if (track_diagnostics) noteFieldFailure(field_type, cfg, null, .{}, deserializer, diagnostics.?, at, err, field_name);
                     return err;
                 };
@@ -2816,9 +2906,11 @@ fn deserializeBounded(
     }
 }
 
-/// Consumes a null and returns true, or returns false and leaves the input alone.
-fn readNullIfPresent(deserializer: anytype) anyerror!bool {
+/// Consumes a null before a `T` and returns true, or returns false and leaves the input alone.
+fn readNullIfPresent(comptime T: type, deserializer: anytype) anyerror!bool {
     const DeserializerType = @TypeOf(deserializer.*);
+    // An item of the format's own is a value, and has no kind.
+    if (comptime isNative(T) and @hasDecl(DeserializerType, "atNative")) if (try deserializer.atNative()) return false;
     if (@hasDecl(DeserializerType, "readOptionalPresent")) return !try deserializer.readOptionalPresent();
     if (try deserializer.peekKind() == .null) {
         try deserializer.readNull();
@@ -2935,10 +3027,13 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comp
         .array => |info| if (info.child == u8) bytesKinds(D, choice) else Set.initOne(.array),
         .pointer => |info| switch (info.size) {
             .slice => if (info.child == u8) Set.initOne(.string) else Set.initOne(.array),
-            .one => expectedKinds(info.child, cfg, D, choice),
+            .one => if (isTextLiteral(info.child)) Set.initOne(.string) else expectedKinds(info.child, cfg, D, choice),
             else => .full,
         },
-        .@"struct" => |info| if (T == ByteString)
+        .@"struct" => |info| if (T == Timestamp)
+            // A text, or a tag where the format has items of its own.
+            Set.initMany(if (@hasDecl(D, "atNative")) &.{ .string, .tag } else &.{.string})
+        else if (T == ByteString)
             bytesKinds(D, choice)
         else if (isRaw(T) or info.is_tuple)
             .full

@@ -433,3 +433,101 @@ test "a wire read of a struct by position keeps its layout, and a strict one nee
     const memory: wire.Memory = .{ .base = @intFromPtr(&output), .regions = &.{&output} };
     try std.testing.expectEqualStrings("hi", try memory.bytesOf(whole.value.b));
 }
+
+/// A time, an optional time and a string literal: values that a struct holds whole.
+const Stamped = struct {
+    at: zerde.Timestamp,
+    until: ?zerde.Timestamp,
+    kind: *const [4:0]u8,
+    pub const serde = .{ .struct_repr = .array };
+};
+
+const stamped: Stamped = .{ .at = .{ .nanoseconds = 1_500_000_000 }, .until = null, .kind = "note" };
+
+test "a time and a string literal in a struct by position, through every format" {
+    const Doc = struct { s: Stamped, list: []const Stamped };
+    const value: Doc = .{ .s = stamped, .list = &.{ stamped, .{ .at = .{ .nanoseconds = 0 }, .until = stamped.at, .kind = "file" } } };
+    // TOML has no null in an array.
+    inline for (.{ zerde.json, zerde.cbor, zerde.msgpack, zerde.bson, zerde.yaml, zerde.zon, zerde.bin }) |Format| {
+        var out = try written(Format, value, .{});
+        defer out.deinit();
+        try expectRead(Format, Doc, value, out.written());
+    }
+    try expectWritten(zerde.json, value.s, .{}, "[\"1970-01-01T00:00:01.5Z\",null,\"note\"]");
+    const Dated = struct {
+        at: zerde.Timestamp,
+        local: zerde.toml.Local,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    const dated: struct { d: Dated } = .{ .d = .{ .at = stamped.at, .local = .{ .text = "1979-05-27" } } };
+    try expectWritten(zerde.toml, dated, .{}, "d = [1970-01-01T00:00:01.5Z, 1979-05-27]\n");
+    try expectRead(zerde.toml, @TypeOf(dated), dated, "d = [1970-01-01T00:00:01.5Z, 1979-05-27]\n");
+}
+
+test "a native item in a struct by position" {
+    const Ids = struct {
+        id: zerde.bson.ObjectId,
+        n: u8,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    const ids: struct { i: Ids } = .{ .i = .{ .id = .{ .bytes = "0123456789ab".* }, .n = 1 } };
+    var out = try written(zerde.bson, ids, .{});
+    defer out.deinit();
+    try expectRead(zerde.bson, @TypeOf(ids), ids, out.written());
+    const Exts = struct {
+        ext: zerde.msgpack.Ext,
+        n: u8,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    const exts: Exts = .{ .ext = .{ .type = 3, .data = "data" }, .n = 1 };
+    var packed_ext = try written(zerde.msgpack, exts, .{});
+    defer packed_ext.deinit();
+    try expectRead(zerde.msgpack, Exts, exts, packed_ext.written());
+    // The extension is read before the field that fails, and freed.
+    const bad = try allocator.dupe(u8, packed_ext.written());
+    defer allocator.free(bad);
+    bad[bad.len - 1] = 0xc0;
+    try expectRefused(zerde.msgpack, Exts, error.UnexpectedType, bad);
+}
+
+test "a resumable read and the wire layout of a time and a literal in a struct by position" {
+    const Doc = struct {
+        list: []const Stamped,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    const value: Doc = .{ .list = &.{ stamped, .{ .at = .{ .nanoseconds = 0 }, .until = stamped.at, .kind = "file" } } };
+    var out = try written(zerde.cbor, value, det);
+    defer out.deinit();
+    const input = out.written();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    for (0..input.len + 1) |cut| {
+        _ = arena.reset(.retain_capacity);
+        try std.testing.expectEqualDeep(value, try readInChunks(Doc, arena.allocator(), input, cut));
+    }
+
+    const limits = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 16 };
+    const sizes = comptime wire.regionSizes(zerde.cbor, Doc, .{}, limits);
+    var output: [sizes.output]u8 align(8) = undefined;
+    var scratch: [sizes.scratch]u8 = undefined;
+    // A span is an offset of 32 bits, so the input lies on the stack beside the output.
+    var kept: [128]u8 = undefined;
+    const frame = kept[0..input.len];
+    @memcpy(frame, input);
+    const base = @min(@intFromPtr(&output), @intFromPtr(frame.ptr));
+    const decoded = try wire.decodeInto(zerde.cbor, Doc, &output, &scratch, base, frame, .{}, limits);
+    const memory: wire.Memory = .{ .base = base, .regions = &.{ &output, frame } };
+    var back_arena: std.heap.ArenaAllocator = .init(allocator);
+    defer back_arena.deinit();
+    try std.testing.expectEqualDeep(value, try wire.fromWire(Doc, null, back_arena.allocator(), memory, decoded.value));
+}
+
+test "a variant of an untagged union that holds a time is an array like any other" {
+    const Choice = union(enum) {
+        stamped: Stamped,
+        number: u8,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    try expectRead(zerde.json, Choice, .{ .stamped = stamped }, "[\"1970-01-01T00:00:01.5Z\",null,\"note\"]");
+    try expectRead(zerde.json, Choice, .{ .number = 1 }, "1");
+}

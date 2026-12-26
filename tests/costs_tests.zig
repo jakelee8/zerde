@@ -535,22 +535,29 @@ test "a YAML read of 128 open containers runs on a small stack" {
         }
     };
     const depth = 128;
-    var inputs: [3]std.ArrayList(u8) = @splat(.empty);
+    // A number that no shortcut converts, so that the innermost read is the deepest one.
+    const leaf = "1_234.567890123456789012345";
+    var inputs: [5]std.ArrayList(u8) = @splat(.empty);
     defer for (&inputs) |*input| input.deinit(allocator);
-    // Block mappings by their keys and by `? `, and flow sequences: each nests through functions of its own.
+    // Block mappings by their keys and by `? `, block sequences, flow sequences and flow mappings.
     for (0..depth) |level| {
         try inputs[0].appendNTimes(allocator, ' ', level);
-        try inputs[0].appendSlice(allocator, if (level + 1 == depth) "a: 1\n" else "a:\n");
+        try inputs[0].appendSlice(allocator, if (level + 1 == depth) "a: " ++ leaf else "a:\n");
         try inputs[1].appendNTimes(allocator, ' ', level * 2);
         try inputs[1].appendSlice(allocator, "? a\n");
-        if (level + 1 == depth) continue;
         try inputs[1].appendNTimes(allocator, ' ', level * 2);
-        try inputs[1].appendSlice(allocator, ":\n");
+        try inputs[1].appendSlice(allocator, if (level + 1 == depth) ": " ++ leaf else ":\n");
+        try inputs[2].appendSlice(allocator, "- ");
+        try inputs[3].append(allocator, '[');
+        try inputs[4].appendSlice(allocator, "{a: ");
     }
-    try inputs[2].appendNTimes(allocator, '[', depth);
-    try inputs[2].appendNTimes(allocator, ']', depth);
+    try inputs[2].appendSlice(allocator, leaf);
+    try inputs[3].appendSlice(allocator, leaf);
+    try inputs[3].appendNTimes(allocator, ']', depth);
+    try inputs[4].appendSlice(allocator, leaf);
+    try inputs[4].appendNTimes(allocator, '}', depth);
 
-    const stack_size = if (@import("builtin").mode == .debug) 8 << 20 else 1 << 20;
+    const stack_size = if (@import("builtin").mode == .debug) 512 << 10 else 128 << 10;
     for (inputs) |input| {
         var result: anyerror!void = {};
         const thread = try std.Thread.spawn(.{ .stack_size = stack_size }, Read.run, .{ input.items, &result });

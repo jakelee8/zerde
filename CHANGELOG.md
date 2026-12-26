@@ -4,6 +4,8 @@
 
 ### Breaking
 
+- `wire.Error` gets `TimestampOutOfRange` and `InvalidTimestamp`.
+- `zerde.Value` has two variants more, `timestamp` and `native`, so a `switch` over it must name them. A dynamic read keeps a CBOR tag, a MessagePack extension and every BSON element type, which were errors (`error.UnexpectedTag`, `error.UnsupportedExtensionType`, `error.UnsupportedBsonType`), and reads a CBOR tag 0 or 1, a MessagePack extension -1 and a BSON datetime as a time. A write of an item in another format is `error.NativeValue`.
 - The binary format writes every field of a struct, in declaration order. A null with `omit_null_fields` or `.optional = .absent` is the byte `00`; it was left out. A `??T` field has a presence byte for each of its two levels (`00`, `01 00`, `01 01 v`); it was left out, `00` or `01 v`, which no read of the type took. `field_order` no longer reorders the fields; the reordered bytes read back wrong. A struct or union with an integer `key` is written, and such a union read; each was a compile error.
 - A `resumable.Writer` of a format other than JSON and CBOR is a compile error. The binary format repeated a presence byte or a union's tag behind a full window, BSON gave `error.WriteFailed` for a document longer than the window, and MessagePack, YAML and TOML compiled for some types.
 - ZON writes an `f80` or `f128` whose digits do not fit 347 bytes in full, up to some 5,000 bytes; it wrote the text `(float)` without an error.
@@ -21,9 +23,13 @@
 - `json.valueWriter` and `resumable.Render` take `bytes` in their config. `json.ValueWriter` and `json.Encoder` are types with the choice as a comptime parameter, so `writeBytes` and `writeEvent` of a JSON value writer do not compile without one. `resumable.Render` needs it always.
 - `value.serialize(zerde.json, ...)` does not compile, since a `Value` can hold bytes: use `value.serializeWith(allocator, zerde.json, writer, value, .{ .bytes = ... })`. `value.serializeJsonCanonical` is removed: its write is `serializeWith` with `.{ .canonical = true, .bytes = .list }`.
 - `reflect.variantKinds(T, cfg)` is `reflect.variantKinds(Format, T, cfg)` and tells the kinds as a read of `Format` picks a variant by them.
+- A string literal's type (`*const [N:0]u8`) is text in every format, in a write and in a read. MessagePack, BSON and the binary format wrote it as bytes and now write text, which in the binary format is the same bytes. So in MessagePack, BSON, the binary format, YAML, TOML and ZON a literal that is not UTF-8 is `error.InvalidUtf8` (ZON and the binary format wrote it). A read of the type takes a text of exactly N bytes (`error.LengthMismatch` otherwise) and no longer bytes or a list. `reflect.kindOf` gives `.text` for it, and it works as a variant of an untagged union and in a wire layout, where it was a compile error. `wire.Error` gets `LengthMismatch`.
 
 - Requires Zig 0.17.0 (`minimum_zig_version`). The `toml`, `zbor` and `zbench` dependencies and the vendored benchmark baselines are updated to match.
-- An integer field rejects a float (`1.0`, CBOR `0xf93c00`) in CBOR, MessagePack, BSON, YAML and TOML with `error.UnexpectedType`: those formats have a float type of their own. A JSON integer field takes a whole number in any spelling (`1.0`, `1e2`, `12300e-2`), decided on the digits of the text and never on a binary64 value; ZON does the same for a float literal. `2.5` is `error.UnexpectedType`.
+- A BSON datetime read into a field that is no time is `error.UnexpectedType` where the field's type names what it reads (it was `error.UnsupportedBsonType`).
+- A field option of a call that names a member of a `Raw`, a `ByteString` or a packed struct (`.fields = .{ .bytes = ... }`) is a compile error; no read or write looked at it.
+- A BSON integer field takes a double that holds a whole number at most 2^53 from zero, as JavaScript sends a number beyond 32 bits; it was `error.UnexpectedType`.
+- An integer field rejects a float (`1.0`, CBOR `0xf93c00`) in CBOR, MessagePack, YAML and TOML with `error.UnexpectedType`: those formats have a float type of their own. A JSON integer field takes a whole number in any spelling (`1.0`, `1e2`, `12300e-2`), decided on the digits of the text and never on a binary64 value; ZON does the same for a float literal. `2.5` is `error.UnexpectedType`.
 - A float field rejects a finite number too large for its type (JSON `1e999`, a CBOR or MessagePack double read into `f32`) with `error.FloatOutOfRange`. It no longer rounds to infinity.
 - CBOR, MessagePack and BSON never read a byte field (`[N]u8`, `zerde.ByteString`) from a text string, nor a text field from a byte string (`error.UnexpectedType`).
 - CBOR writes a `[N]u8` field as a byte string, as MessagePack, BSON and the binary format do. It was a text string. A string literal (`*const [N:0]u8`) is still written as text.
@@ -37,7 +43,7 @@
 - JSON, MessagePack and BSON reads reject an object that repeats a key at any depth, typed or untyped (`error.DuplicateField`), as CBOR, TOML, YAML and ZON already did. JSON compares decoded names.
 - MessagePack and BSON reads reject more than 128 open containers in a skipped value (`error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`).
 - A BSON read walks a skipped sub-document and sizes every element as the BSON specification defines. It previously jumped over the declared length. Malformed documents give `error.InvalidDocumentTerminator` or `error.InvalidDocumentLength`. An undefined type byte gives `error.UnsupportedBsonType`.
-- A dynamic `Value` rejects a CBOR tag (`error.UnexpectedTag`; it was dropped) and a JSON number that is not a finite double (`error.FloatOutOfRange`; it was infinity). A `Value` read from CBOR holds a byte string as bytes; it was text.
+- A dynamic `Value` rejects a JSON number that is not a finite double (`error.FloatOutOfRange`; it was infinity). A `Value` read from CBOR holds a byte string as bytes; it was text.
 - The JSON writer writes a float as the shortest digits that read back to the same value, laid out as ECMAScript `Number::toString` (RFC 8785): `1e+21`, `5e-324`. Values from 1e-6 up to 1e21 are unchanged.
 - The JSON writer rejects NaN and infinity (`error.NonFiniteFloat`). The JSON string writer, the CBOR text writer and the JSON `.string` byte encoding reject text that is not UTF-8 (`error.InvalidUtf8`).
 - `sliceDeserializer` and `readerDeserializer` of CBOR, JSON, MessagePack and BSON allocate while reading. A caller that uses one directly must call `deinit`, also for borrowed input. `parseSlice*`, `deserialize*` and `value.parse*` already do.
@@ -98,6 +104,8 @@
 
 ### Added
 
+- `bson.ObjectId`, `bson.Decimal128`, `bson.Element`, `msgpack.Ext` and `toml.Local`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
+- `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, the TOML offset date-time, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
 #### Canonical JSON (RFC 8785)
 
 - `json.WriteConfig.canonical`, `json.serializeCanonical`, `json.canonicalize` (`canonicalizeWith` takes the read limits), `json.verifyCanonical`, `json.isCanonical`, `value.serializeWith` with `.canonical` and the transcoder flag `--canonical` write, make and check JCS text: no whitespace, strings escaped as the RFC says, keys in UTF-16 order (`serde.field_order` `.utf16`, `meta.utf16Order`), numbers as ECMAScript writes them. A number keeps its exact value or is refused with `error.InexactNumber`: an integer is written only when an `f64` holds it exactly and its canonical text names it, and an `f80` or `f128` only when its text reads back as the same value. `verifyCanonical` allocates nothing and keeps a stack of 128 levels. Non-canonical JSON is `error.NonCanonicalJson`, and an encode-hook key longer than 1024 bytes in a canonical write is `error.KeyTooLong`. A streaming canonical write refuses a `SortedMap` (compile error), `resumable.Render` with `canonical` is a compile error, and a `Raw`, extras object or hook `writeRaw` text must be canonical already; `serializeCanonical` sorts and canonicalizes them. See `docs/`.
@@ -176,7 +184,7 @@
 - `zerde.gather` (`encode`, `assemble`, `Ref`) writes a CBOR frame as a skeleton plus references to the byte strings and `Raw` items of at least `min_len` bytes that it leaves out. It uses caller regions and no allocator. `typed.serializeInto` takes a serializer the caller made.
 - `zerde.bulk`: word- and vector-at-a-time scans for the end of a JSON string, escaping by runs, and UTF-8 validation. The JSON and CBOR backends use them. Run `zig build bench-bulk` to benchmark them.
 - Read limit `max_items` for TOML and YAML, counted as in CBOR and JSON (`error.TooManyItems`). It is unbounded by default.
-- TOML reads take the whole of TOML 1.1 except dates and times. New are inline tables, over several lines too, literal strings and keys (`'...'`), multi-line strings (`"""` and `'''`), the escapes `\e` and `\xHH`, a byte order mark, and a dotted key into a table that only a longer header made. `error.UnsupportedTomlFeature` is gone.
+- TOML reads take the whole of TOML 1.1. New are the dates and times, inline tables, over several lines too, literal strings and keys (`'...'`), multi-line strings (`"""` and `'''`), the escapes `\e` and `\xHH`, a byte order mark, and a dotted key into a table that only a longer header made. `error.UnsupportedTomlFeature` is gone.
 - TOML writes use inline tables where TOML has no other form: a typed list of lists of structs, and in a `zerde.Value` an object beside other values in an array or below another array.
 - `zerde-transcode --max-output BYTES` refuses a longer output (`error: OutputTooLarge`).
 
@@ -194,6 +202,7 @@
 
 ### Fixed
 
+- `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.
 - YAML reads `.inf` and `.nan` as floats, and a hex integer with an `e` or `E` digit (`0x1E`) as an integer. A string such as `.nan` or `0x1E` is written quoted.
 - A float field refuses a number too large for a double in YAML, TOML and ZON (`1e999`: `error.FloatOutOfRange`), as JSON does; they read infinity.
