@@ -168,7 +168,11 @@ test "a failed read of a struct by position frees what it read" {
     try expectRefused(zerde.json, Point, error.UnexpectedToken, "[1,2,3]");
     try expectRefused(zerde.json, Pair, error.LengthMismatch, "[1,\"text\",\"more\"]");
     try expectRefused(zerde.json, ShapeByPosition, error.UnexpectedToken, "[[1,2,\"a\"],[[1,\"b\"],7]]");
-    try expectRefused(zerde.json, struct { b: []const u8, a: u8, pub const serde = .{ .struct_repr = .array }; }, error.InvalidNumber, "[\"text\",null]");
+    try expectRefused(zerde.json, struct {
+        b: []const u8,
+        a: u8,
+        pub const serde = .{ .struct_repr = .array };
+    }, error.InvalidNumber, "[\"text\",null]");
     const Checked = struct {
         name: []const u8,
         pub const serde = .{ .struct_repr = .array };
