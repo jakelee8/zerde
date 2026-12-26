@@ -2,12 +2,13 @@
 
 ## Checks for a change
 
-- Every code change: `zig build test`. It also runs the property-style roundtrip fuzzing, the parser hardening fuzzing and the invalid-input leak tests. After an edit to `src/`, also run `python3 tests/mutants.py --check`: it fails when a mutant's pattern is gone from the source, as CI does.
-- Before you merge a change to `src/`: `zig build test` with `-Doptimize=ReleaseSafe`, with `-Doptimize=ReleaseFast` and with `-Dtarget=x86-linux-musl`, and the `zig fmt --check` line of `.github/workflows/ci.yml`. An undefined value or a 32-bit length fails only there.
-- The host is shared and short of memory: run one build, test run or mutant run at a time, and pass `--maxrss 1600000000` to `zig build`. Put a test in the file of its feature, and split a file that the build refuses as too large.
-- A new guard: add its mutant (the guard removed or weakened) to `tests/mutants.py`, and run `python3 tests/mutants.py INDEX` before you commit. It works on a copy. Commit the hints that it writes to `tests/mutant_kills.json`.
-- Benchmarked code: the matching `zig build bench-<format> -Doptimize=ReleaseFast`. `bench/README.md` describes the benchmark workflow.
-- `examples/`: `zig build examples`. `bin/`, the transcoder CLI: `zig build transcode`.
+- The host is shared and short of memory: run each `zig build`, a benchmark too, and each mutant run as `tests/alone.sh COMMAND`. It waits for the command of any other checkout, and gives `zig build` half of the free memory.
+- While you work, run the part of your change: `tests/alone.sh zig build test-NAME`. `zig build -l` lists the parts, and `test-root` holds the tests in `src/`. Put a test in the file of its feature, and split a file that the build refuses as too large.
+- `.omp/signoff.json` lists the checks. The `commit` ones are for the last commit of a branch: the format, `python3 tests/mutants.py --check`, the tests in Debug with their fuzzing and leak tests, and the examples or the benchmark build when their files change.
+- The `integration` ones take longer, and run one time, on the reviewed tip before you merge it: the tests in ReleaseSafe, in ReleaseFast and for x86-linux-musl, the native and wasm libraries, the examples, the transcoder and the benchmark build.
+- An undefined value or a 32-bit length fails only in the `integration` checks. When your change can cause one, run the part of your change in that mode before the review.
+- A new guard: add its mutant (the guard removed or weakened) to `tests/mutants.py`, and run `tests/alone.sh python3 tests/mutants.py INDEX` before you commit. It works on a copy. Commit the hints that it writes to `tests/mutant_kills.json`.
+- Benchmarked code: the matching `zig build bench-<format> -Doptimize=ReleaseFast`, on a quiet host. `bench/README.md` describes the benchmark workflow.
 
 ## The package
 
@@ -28,4 +29,4 @@
 
 ## Workflows and docs
 
-`.github/workflows/ci.yml` builds the native and wasm libraries and runs the tests (also in ReleaseSafe, in ReleaseFast and for x86-linux-musl), `python3 tests/mutants.py --check`, the format check, the examples, the transcoder and `zig build bench-build`. `bench.yml` runs the benchmarks, and `release.yml` follows the release process and its tag conventions. When the Zig version, a build step or the release process changes, change the workflow that runs it, and `README.md`, `bench/README.md` and `CONTRIBUTING.md`, in the same commit.
+`.github/workflows/ci.yml` builds the native and wasm libraries and runs the tests (also in ReleaseSafe, in ReleaseFast and for x86-linux-musl), `python3 tests/mutants.py --check`, the format check, the examples, the transcoder and `zig build bench-build`. `bench.yml` runs the benchmarks, and `release.yml` follows the release process and its tag conventions. When the Zig version, a build step or the release process changes, change the workflow that runs it, `.omp/signoff.json`, and `README.md`, `bench/README.md` and `CONTRIBUTING.md`, in the same commit.

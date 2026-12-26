@@ -13,15 +13,18 @@ that a kill proves.
     python3 tests/mutants.py --check      # every pattern is still in the source, and every mutant is legal Zig (run it after editing src/)
 
 Each worker changes a copy of the checkout under tmp/, in a directory of the run's own, so the checkout can be edited during a run. A worker has one
-compile or one test process at a time, which takes some 170 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT. So the
-three workers that run by default take at most 6 GiB. This caps a run on a systemd host:
+compile or one test process at a time, which takes some 170 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT. By
+default as many workers run as half of the free memory holds of that, and at most six. This caps a run on a systemd host:
 
-    systemd-run --user --pty --same-dir -q -p MemoryMax=8G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
+    systemd-run --user --pty --same-dir -q -p MemoryMax=8G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py --jobs 3
 
 A kill is three runs of one part of the tests: the mutant fails, the source without it passes, and the mutant fails again. The run in the middle excludes
 a test that fails anyway and a fault of the host, so only the exit statuses count. When it fails, the mutant has no verdict. A mutant survives when every
 part passes. A test without an end is stopped at CPU_LIMIT seconds of processor time, which a loaded host does not use up, and one that only waits, as a
 crash in the crash handler does, at TEST_TIMEOUT.
+
+A worker takes the mutants that one named test killed last time as a group: each fails one time, then the source without them passes, and then each
+fails again.
 
 The exit status is 0 only when every mutant asked for was killed. The last lines name the others.
 
@@ -31,6 +34,7 @@ goes through every part. A run writes the hints that it found.
 import argparse
 import collections
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
@@ -1892,7 +1896,7 @@ MEMORY_LIMIT = 2 * 1024**3
 CPU_LIMIT = 30
 # Of one test, in wall time.
 TEST_TIMEOUT = "3m"
-# A worker deletes its caches after so many mutants, which bounds the disk that a run takes.
+# A worker deletes its caches after so many mutants, and the rest of a group, which bounds the disk that a run takes.
 CACHE_MUTANTS = 25
 HINTS = os.path.join("tests", "mutant_kills.json")
 
@@ -1939,8 +1943,13 @@ class Run:
         self.stopped = False
         self.processes = set()
         self.total = len(indexes)
-        self.indexes = iter(indexes)
         self.hints = read_hints()
+        # The mutants that one named test killed last time are judged as one group.
+        groups = collections.defaultdict(list)
+        for index in indexes:
+            hint = self.hints.get(hint_key(MUTANTS[index]))
+            groups[hint if hint and hint[1] else index].append(index)
+        self.groups = iter(groups.values())
         self.found = {}
         # How many mutants each part kills: of one source file, and of all.
         self.kills = collections.defaultdict(collections.Counter)
@@ -1954,9 +1963,9 @@ class Run:
         listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True, capture_output=True, text=True)
         self.files = [f for f in listed.stdout.split("\0") if os.path.isfile(f)]
 
-    def next_index(self):
+    def next_group(self):
         with self.lock:
-            return next(self.indexes, None)
+            return next(self.groups, None)
 
     def report(self, index, verdict, hint):
         """`hint` is the part and the filter that killed the mutant, or None."""
@@ -2005,10 +2014,13 @@ class Worker(threading.Thread):
             raise RuntimeError(listing)
         self.parts = set(re.findall(r"^  (test-\S+)", listing, re.M))
         done = 0
-        while (index := self.shared.next_index()) is not None:
-            self.shared.report(index, *self.judge(index))
-            done += 1
-            if done % CACHE_MUTANTS == 0:
+        while (group := self.shared.next_group()) is not None:
+            killed = self.judge_group(group) if len(group) > 1 else {}
+            for index in group:
+                self.shared.report(index, *(killed.get(index) or self.judge(index)))
+            done += len(group)
+            if done >= CACHE_MUTANTS:
+                done = 0
                 for cache in ("cache", "control-cache"):
                     shutil.rmtree(os.path.join(self.dir, cache), ignore_errors=True)
 
@@ -2048,13 +2060,13 @@ class Worker(threading.Thread):
         for part in sorted(self.parts, key=lambda part: (-same_file[part], not part.startswith("test-compile-fail-"), -all_files[part], part)):
             yield part, None
 
-    def judge(self, index):
-        """The verdict on a mutant, and the part and the filter that killed it, or None."""
-        mutant = MUTANTS[index]
+    @contextlib.contextmanager
+    def source(self, mutant):
+        """The text of the mutant's file, the text with the mutant, and `fails`, which gives the output of a run that fails with a text in that
+        file, or None. The file is whole again after it."""
         path = os.path.join(self.dir, "src", mutant[0])
         with open(path) as file:
             text = file.read()
-        mutated = mutate(text, mutant)
 
         def fails(source, cache, part, test):
             with open(path, "w") as file:
@@ -2063,22 +2075,50 @@ class Worker(threading.Thread):
             return output if status != 0 else None
 
         try:
+            yield text, mutate(text, mutant), fails
+        finally:
+            with open(path, "w") as file:
+                file.write(text)
+
+    def control(self, text):
+        """`text` with a comment that makes it a new source, since Zig does not run one again that has passed."""
+        self.controls += 1
+        return f"{text}\n// {self.controls}\n"
+
+    def judge_group(self, group):
+        """The verdict and the hint of each mutant of `group` that the named test of their hint kills, by one control between the first failures of
+        all and the second ones. Any other mutant is for `judge`."""
+        hint = self.shared.hints[hint_key(MUTANTS[group[0]])]
+
+        def failing(indexes):
+            for index in indexes:
+                with self.source(MUTANTS[index]) as (_, mutated, fails):
+                    output = fails(mutated, "cache", *hint)
+                if output is not None and named_test(output, self.parts) == hint:
+                    yield index
+
+        if hint[0] not in self.parts or not (first := list(failing(group))):
+            return {}
+        with self.source(MUTANTS[first[0]]) as (text, _, fails):
+            if fails(self.control(text), "control-cache", *hint) is not None:
+                return {}
+        return {index: (f"KILLED by {hint[0]} {hint[1]!r}", hint) for index in failing(first)}
+
+    def judge(self, index):
+        """The verdict on a mutant, and the part and the filter that killed it, or None."""
+        mutant = MUTANTS[index]
+        with self.source(mutant) as (text, mutated, fails):
             for part, test in self.order(mutant[0], self.shared.hints.get(hint_key(mutant))):
                 if part not in self.parts or (output := fails(mutated, "cache", part, test)) is None:
                     continue
                 for hint in dict.fromkeys(filter(None, (named_test(output, self.parts), (part, None)))):
-                    # Zig does not run a source again that has passed, and the comment makes it a new one.
-                    self.controls += 1
-                    if (control := fails(f"{text}\n// {self.controls}\n", "control-cache", *hint)) is not None:
+                    if (control := fails(self.control(text), "control-cache", *hint)) is not None:
                         return f"NO VERDICT: {hint[0]} fails without the mutant too: {first_error(control)}", None
                     # A broken cache names no failed test. So a failure without a name has to come from the cache that the control just used,
                     # and one with a name comes from the compile that the first run left.
                     if fails(mutated, "cache" if hint[1] else "control-cache", *hint) is not None:
                         return f"KILLED by {hint[0]} {hint[1] and repr(hint[1]) or first_error(output)}", hint
             return "SURVIVED", None
-        finally:
-            with open(path, "w") as file:
-                file.write(text)
 
 
 def first_error(output):
@@ -2126,10 +2166,19 @@ def write_hints(run):
     print(f"wrote {HINTS}")
 
 
+def default_jobs():
+    try:
+        with open("/proc/meminfo") as file:
+            free = int(re.search(r"^MemAvailable:\s+(\d+) kB", file.read(), re.M)[1]) * 1024
+    except OSError:  # Not Linux.
+        return 3
+    return min(6, max(1, free // 2 // MEMORY_LIMIT))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("indexes", nargs="*", type=int)
-    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--jobs", type=int, default=default_jobs(), help="the workers, by default as many as half of the free memory holds, at most 6")
     parser.add_argument("--missing", action="store_true", help="only the mutants without a hint")
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
