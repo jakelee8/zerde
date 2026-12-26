@@ -30,7 +30,7 @@ The current large case produces a canonical YAML parse input of about `118.01 Mi
 
 ## 2026-12-25 - 5c78f7e
 
-Changes since previous run: the parser keeps the open collections on stacks of its own in place of recursion, so a read of 128 containers takes 40 KiB of stack where it took 476 KiB, and a float is converted one time. A parse of the benchmark's documents, which `zig-yaml` writes as block mappings in sequences, counts at most 0.5% more instructions, and writes count the same.
+Changes since previous run: the parser keeps the open collections on stacks of its own in place of recursion, so a read of 128 containers takes 40 KiB of stack where it took 476 KiB, and a float is converted one time. A parse of the benchmark's documents, which `zig-yaml` writes as block mappings in sequences, counts about 0.5% more instructions, and writes count the same.
 
 A parse of those documents also took more processor cycles than by `48f165a`, more than the instructions explain. The host was too busy to record a figure, so measure it on a quiet host. The cause is not known. The difference came with block collections and not with flow collections. Branch mispredictions, instruction cache misses and data TLB misses do not explain it, and neither do calls, `memset` or string instructions in the parser. Failed store forwarding rose, but a parser with all its block state in locals removed the difference only for sequences of one-entry mappings, with more instructions, and which functions are inline did not remove it. The alternative, recursion with the leaf steps kept out of the recursive frame, is rejected: it takes 216 KiB of stack for 128 block mappings, and the writer of a document chooses that depth.
 
