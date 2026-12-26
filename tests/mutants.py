@@ -1866,6 +1866,7 @@ MUTANTS = [
     ('value.zig', '.toml => |local| try toml_format.writeLocal(writer, local.bytes),\n            else => return error.NativeValue,', '.toml => |local| try writer.writeAll(local.bytes),\n            else => return error.NativeValue,'),
     ('value.zig', '.toml => |lhs| other == .toml and lhs.eql(other.toml),', '.toml => |lhs| other == .toml and (lhs.eql(other.toml) or true),'),
     ('value.zig', '.timestamp => |time| try toml_format.writeTimestamp(writer, time),', '.timestamp => |time| try toml_format.writeBasicString(writer, &.{@intCast(@as(u8, @truncate(@as(u96, @bitCast(time.nanoseconds)))) & 0x7f)}),'),
+    ('toml_read.zig', 'if (!signed and self.startsDateTime()) {', 'if (signed == signed and self.startsDateTime()) {'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

@@ -338,8 +338,7 @@ const Parser = struct {
             '[' => .{ .array = try self.parseArray(depth) },
             '{' => .{ .table = try self.parseInlineTable(depth) },
             't', 'f' => .{ .bool = try self.parseBool() },
-            '0'...'9' => if (self.startsDateTime()) try self.parseDateTime() else try self.parseNumber(),
-            '-', '+', 'i', 'n' => try self.parseNumber(),
+            '-', '+', '0'...'9', 'i', 'n' => try self.parseNumber(),
             else => error.UnexpectedToken,
         };
     }
@@ -350,7 +349,7 @@ const Parser = struct {
         return rest.len > 4 and (rest[2] == ':' or (rest[4] == '-' and std.ascii.isDigit(rest[3])));
     }
 
-    fn parseDateTime(self: *Parser) Error!Node {
+    noinline fn parseDateTime(self: *Parser) Error!Node {
         const start = self.index;
         const found = try scanDateTime(self.input[start..]);
         self.index += found.len;
@@ -417,6 +416,11 @@ const Parser = struct {
         const negative = self.peek() == '-';
         const signed = negative or self.peek() == '+';
         if (signed) _ = self.consume();
+        // A date or a time starts as a number does, without a sign.
+        if (!signed and self.startsDateTime()) {
+            @branchHint(.cold);
+            return self.parseDateTime();
+        }
 
         const first = self.peek() orelse return error.UnexpectedEndOfInput;
         if (first == 'i' or first == 'n') return self.parseSpecialFloat(negative);

@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- `wire.Error` gets `TimestampOutOfRange` and `InvalidTimestamp`.
 - `zerde.Value` has two variants more, `timestamp` and `native`, so a `switch` over it must name them. A dynamic read keeps a CBOR tag, a MessagePack extension and every BSON element type, which were errors (`error.UnexpectedTag`, `error.UnsupportedExtensionType`, `error.UnsupportedBsonType`), and reads a CBOR tag 0 or 1, a MessagePack extension -1 and a BSON datetime as a time. A write of an item in another format is `error.NativeValue`.
 - The binary format writes every field of a struct, in declaration order. A null with `omit_null_fields` or `.optional = .absent` is the byte `00`; it was left out. A `??T` field has a presence byte for each of its two levels (`00`, `01 00`, `01 01 v`); it was left out, `00` or `01 v`, which no read of the type took. `field_order` no longer reorders the fields; the reordered bytes read back wrong. A struct or union with an integer `key` is written, and such a union read; each was a compile error.
 - A `resumable.Writer` of a format other than JSON and CBOR is a compile error. The binary format repeated a presence byte or a union's tag behind a full window, BSON gave `error.WriteFailed` for a document longer than the window, and MessagePack, YAML and TOML compiled for some types.

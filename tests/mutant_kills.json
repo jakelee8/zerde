@@ -389,6 +389,7 @@
   "3572bd1913fb41e0": ["test-yaml_tests", "a YAML flow mapping is read"],
   "35917c75a52d4110": ["test-time_tests", "a TOML date-time that is not one is refused"],
   "35b12342f0649bb5": ["test-chunks_tests", null],
+  "35e600a3b7a4792a": ["test-time_tests", "a TOML date-time that is not one is refused"],
   "3625360fd5f21469": ["test-ownership_tests", "a read writes the sentinel of an array"],
   "364cce93117a1f16": ["test-chunks_tests", "a resumable decode into the wire layout holds a Raw, a sorted map and its keys in the bound of the region"],
   "367267a98a3707b6": ["test-values_tests", "an enum in a list has the form that the type or the call asks for, in every format"],
