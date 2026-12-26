@@ -42,7 +42,7 @@ pub const YamlDeserializer = document.Deserializer(struct {
     pub const state_error = error.InvalidYamlState;
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
-        var parser = Parser{ .storage = storage, .input = input, .next = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0, .quoted_only = findQuotedOnly(input, 0) };
+        var parser = Parser{ .storage = storage, .input = input, .next = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0 };
         return parser.parse() catch |err| {
             // Allocation failures have no input position, so the offset stays unset for them.
             if (err != error.OutOfMemory) offset.* = parser.errorOffset();
@@ -136,8 +136,8 @@ const Start = union(enum) {
 };
 
 /// A block collection that is being read. The parser keeps them in a stack of its own, so that the depth of a document, which
-/// its writer chooses, takes none of the thread's stack. Recursion, also with the leaf steps out
-/// of the recursive frame, parses block collections faster but takes 216 KiB of stack or more for 128 block mappings.
+/// its writer chooses, takes none of the thread's stack. Recursion, also with the leaf steps out of the recursive frame,
+/// parses block collections faster but takes 216 KiB of stack or more for 128 block mappings.
 const Block = union(enum) {
     mapping: Mapping,
     sequence: Sequence,
@@ -211,9 +211,6 @@ const Parser = struct {
     depth: usize = 0,
     /// Input offset of a failure that is not at the line at hand.
     failure_offset: ?usize = null,
-    /// The offset of the first character that only a quoted scalar may hold (`quotedOnly`) and that none has held, or the
-    /// length of the input. A quoted scalar moves it past itself, so one that stays behind the parser stands outside them.
-    quoted_only: usize,
 
     const Error = Allocator.Error || error{
         DuplicateField,
@@ -247,14 +244,11 @@ const Parser = struct {
 
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
-        const parsed: document.Parsed = if (self.current == null) .{ .root = .null, .empty = true } else .{ .root = try self.parseBlock() };
+        if (self.current == null) return .{ .root = .null, .empty = true };
+        const root = try self.parseBlock();
         // A line that no node took is misplaced, or continues a scalar that a comment ended.
         if (self.current != null) return error.InvalidYamlIndentation;
-        if (self.quoted_only != self.input.len) {
-            self.failure_offset = self.quoted_only;
-            return error.InvalidYamlCharacter;
-        }
-        return parsed;
+        return .{ .root = root };
     }
 
     /// The node that starts on the line at hand, the root.
@@ -910,9 +904,6 @@ const Parser = struct {
                         try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
                         token = .{ .bytes = try self.storage.keep(&out), .allocated = true };
                     }
-                    // Its quotes are at `first` and here.
-                    const end = self.offsetOf(text) + index;
-                    if (self.quoted_only >= self.offsetOf(first) and self.quoted_only < end) self.quoted_only = findQuotedOnly(self.input, end);
                     return .{ .token = token, .rest = text[index + 1 ..] };
                 } else if (quote == '"' and char == '\\') {
                     try out.appendSlice(self.storage.allocator, text[chunk_start..index]);
@@ -1081,44 +1072,6 @@ fn findControl(bytes: []const u8, from: usize) usize {
         }
     }
     while (index < bytes.len and bytes[index] >= ' ') index += 1;
-    return index;
-}
-
-/// A character that a scalar holds only as an escape, or only in quotes: its code point, and the bytes of it.
-pub const Character = struct {
-    codepoint: u21,
-    len: usize = 1,
-};
-
-/// The character at the start of the UTF-8 text `text` that a YAML stream holds raw only in a quoted scalar: DEL, a C1 control
-/// but NEL, U+FFFE or U+FFFF, or null. YAML 1.2.2 section 5.1 leaves them out of the printable characters and lets a quoted
-/// scalar hold any character but a C0 control, as JSON strings do. The reader and the writer both ask this.
-pub fn quotedOnly(text: []const u8) ?Character {
-    switch (text[0]) {
-        0x7f => return .{ .codepoint = 0x7f },
-        0xc2 => if (text[1] <= 0x9f and text[1] != 0x85) return .{ .codepoint = text[1], .len = 2 },
-        0xef => if (text[1] == 0xbf and (text[2] == 0xbe or text[2] == 0xbf)) return .{ .codepoint = 0xff40 + @as(u21, text[2]), .len = 3 },
-        else => {},
-    }
-    return null;
-}
-
-/// The index of the first character at or after `from` for which `quotedOnly` is not null, or the length of `bytes`.
-fn findQuotedOnly(bytes: []const u8, from: usize) usize {
-    var index = from;
-    if (std.simd.suggestVectorLength(u8)) |len| {
-        while (index + len <= bytes.len) : (index += len) {
-            const chunk: @Vector(len, u8) = bytes[index..][0..len].*;
-            // The first bytes that such a character can have.
-            const first = (chunk == @as(@Vector(len, u8), @splat(0x7f))) | (chunk == @as(@Vector(len, u8), @splat(0xc2))) | (chunk == @as(@Vector(len, u8), @splat(0xef)));
-            var found: @Int(.unsigned, len) = @bitCast(first);
-            while (found != 0) : (found &= found - 1) {
-                const at = index + @ctz(found);
-                if (quotedOnly(bytes[at..]) != null) return at;
-            }
-        }
-    }
-    while (index < bytes.len and quotedOnly(bytes[index..]) == null) index += 1;
     return index;
 }
 

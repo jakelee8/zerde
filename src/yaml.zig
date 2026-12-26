@@ -440,22 +440,34 @@ pub fn writeQuotedString(writer: *std.Io.Writer, value: []const u8) !void {
     try writer.writeByte('"');
 }
 
-/// What of the UTF-8 text `value` at `index` is escaped: what a stream holds raw only in quotes (`quotedOnly`, which PyYAML
-/// refuses there too), the quote and the backslash, the C0 controls, and NEL, the line and paragraph separators and the byte
-/// order mark, which a YAML parser may take as more than text.
-fn escapeAt(value: []const u8, index: usize) ?read_impl.Character {
+/// A character that a scalar holds only as an escape: its code point, and the bytes of it.
+const Escape = struct {
+    codepoint: u21,
+    len: usize = 1,
+};
+
+/// What of the UTF-8 text `value` at `index` is escaped: the quote and the backslash, the control characters (C1 included),
+/// the line and paragraph separators and the byte order mark, which a YAML parser may take as more than text, and U+FFFE and
+/// U+FFFF. Other parsers refuse some of these raw, which this reader takes.
+fn escapeAt(value: []const u8, index: usize) ?Escape {
     const rest = value[index..];
-    if (read_impl.quotedOnly(rest)) |character| return character;
     return switch (rest[0]) {
-        '"', '\\', 0...31 => .{ .codepoint = rest[0] },
-        0xc2 => if (rest[1] == 0x85) .{ .codepoint = 0x85, .len = 2 } else null,
+        '"', '\\', 0...31, 127 => .{ .codepoint = rest[0] },
+        0xc2 => if (rest.len > 1 and rest[1] >= 0x80 and rest[1] <= 0x9f) .{ .codepoint = rest[1], .len = 2 } else null,
         0xe2 => if (std.mem.startsWith(u8, rest, "\u{2028}"))
             .{ .codepoint = 0x2028, .len = 3 }
         else if (std.mem.startsWith(u8, rest, "\u{2029}"))
             .{ .codepoint = 0x2029, .len = 3 }
         else
             null,
-        0xef => if (std.mem.startsWith(u8, rest, "\u{feff}")) .{ .codepoint = 0xfeff, .len = 3 } else null,
+        0xef => if (std.mem.startsWith(u8, rest, "\u{feff}"))
+            .{ .codepoint = 0xfeff, .len = 3 }
+        else if (std.mem.startsWith(u8, rest, "\u{fffe}"))
+            .{ .codepoint = 0xfffe, .len = 3 }
+        else if (std.mem.startsWith(u8, rest, "\u{ffff}"))
+            .{ .codepoint = 0xffff, .len = 3 }
+        else
+            null,
         else => null,
     };
 }
