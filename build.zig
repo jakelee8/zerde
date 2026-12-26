@@ -199,6 +199,7 @@ const Suite = struct {
     const large = [_][]const u8{
         "root",
         "bounds_tests",
+        "by_position_tests",
         "cbor_canonical_tests",
         "cbor_profile_tests",
         "chunks_tests",
