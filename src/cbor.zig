@@ -42,7 +42,7 @@ const ObjectFieldLookup = typed.ObjectFieldLookup;
 pub const FieldCase = meta.FieldCase;
 
 /// Most containers that may be open at once, in a typed read and in a skipped value alike.
-pub const max_nesting = (meta.Limits{}).max_depth;
+pub const max_nesting = meta.max_nesting;
 
 /// The tag of self-described CBOR (RFC 8949 §3.4.6), which has no meaning to a reader.
 const self_described_tag = 55799;
@@ -597,9 +597,9 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// `canonicalItem` writes a float zero as +0.
         canon_zero: bool = false,
         max_depth: usize = max_nesting,
-        max_items: usize = std.math.maxInt(usize),
         max_string_len: usize = std.math.maxInt(usize),
-        items: usize = 0,
+        /// What is left of `max_items`.
+        items_left: meta.Held(Config, "max_items"),
         /// The span of the last key that matched no field, for `unknownKey`.
         last_key: [2]usize = .{ 0, 0 },
         /// Members collected for an extras field, innermost struct last; see `captureExtra`.
@@ -626,10 +626,9 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The encoded form of a key, which a type that declares its fields in order is checked against (`typed.assertDeclaredOrder`).
         pub const keyEncoder = encodeKey;
 
-        /// A read whose configuration does not name `mode` is lenient, and one that does not name `limits.max_items` counts no
-        /// items: both are decided when it is compiled, so the default read carries no check for either on each head.
+        /// A read whose configuration does not name `mode` is lenient: that is decided when it is compiled, so the default read
+        /// carries no check for it on each head, as it carries none for `max_items` (`meta.Held`).
         const may_be_strict = meta.hasField(Config, "mode");
-        const counts_items = meta.namesLimit(Config, "max_items");
         const restricts_tags = meta.hasField(Config, "allowed_tags");
         const restricts_keys = meta.hasField(Config, "allowed_key_kinds");
         const restricts_simple = meta.hasField(Config, "allowed_simple_values");
@@ -646,7 +645,7 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         /// Takes back the count of a head that is about to be read again.
         fn uncountItem(self: *Self) void {
-            if (counts_items) self.items -= 1;
+            self.items_left.give(1);
         }
 
         fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
@@ -670,7 +669,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 .simple_kinds = allowedKinds(Config, cfg, "allowed_simple_values", SimpleKind),
                 .trusted_text = readOption(cfg, "trusted_text", false),
                 .max_depth = meta.limitOf(cfg, "max_depth"),
-                .max_items = meta.limitOf(cfg, "max_items"),
+                .items_left = .of(cfg),
                 .max_string_len = meta.limitOf(cfg, "max_string_len"),
             };
         }
@@ -1239,10 +1238,7 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// deterministic encoding does not allow.
         fn nextHead(self: *Self) !Header {
             const header = try parseHeader(self.input, &self.index);
-            if (counts_items) {
-                self.items += 1;
-                if (self.items > self.max_items) return error.TooManyItems;
-            }
+            try self.items_left.take(1);
             if (restricts_tags and header.major == 6) try checkTagHeader(Config, self.cfg, header);
             if (self.isStrict()) {
                 if (header.major == 6) return error.UnexpectedTag;
@@ -2587,12 +2583,12 @@ pub fn PullReader(comptime Config: type) type {
             const kind = try d.peekKind();
             if (kind == .array or kind == .object) return error.UnexpectedType;
             const start = d.index;
-            const counted = d.items;
+            const counted = d.items_left;
             try d.recordKeyItem(d.stack_len);
             const end = d.index;
             // Read it again as an event, which counts its heads again: take back every head the first read counted.
             d.index = start;
-            d.items = counted;
+            d.items_left = counted;
             const event = try self.scalarEvent(kind);
             std.debug.assert(d.index == end);
             try d.orderFrameKey(start);

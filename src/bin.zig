@@ -185,7 +185,7 @@ pub fn BinDeserializer(comptime Config: type) type {
         index: usize = 0,
         owns_input: bool,
         can_borrow_strings: bool,
-        array_stack: [128]ArrayFrame = undefined,
+        array_stack: [meta.max_nesting]ArrayFrame = undefined,
         array_stack_len: usize = 0,
         /// The pointers being read into: with the open arrays, the nesting of the value.
         pointer_depth: usize = 0,

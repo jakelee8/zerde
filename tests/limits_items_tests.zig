@@ -95,3 +95,24 @@ test "a root that is one value counts for max_items and max_string_len" {
         try expectAt(Target, []const u8, out.written(), .{ .max_string_len = 3 }, .{ .max_string_len = 3 - 1 }, error.StringTooLong);
     }
 }
+
+test "a TOML or YAML text that is too long is reported where it stands: a key, a plain text and a decoded one" {
+    const Text = struct { a: []const u8 = "", b: []const u8 = "" };
+    const cases = .{
+        // A key of the input's own bytes.
+        .{ zerde.toml, "a = \"x\"\nabcdef = 1\n", 8 },
+        .{ zerde.yaml, "a: x\nabcdef: 1\n", 5 },
+        // A text of the input's own bytes, and of two such the first.
+        .{ zerde.toml, "a = \"x\"\nb = \"abcdef\"\nc = \"abcdefg\"\n", 13 },
+        .{ zerde.yaml, "a: x\nb: abcdef\nc: abcdefg\n", 8 },
+        // A decoded text has no bytes of its own in the input: the place is where the parser stood.
+        .{ zerde.toml, "a = \"x\"\nb = \"abc\\u0064ef\"\n", 25 },
+        .{ zerde.yaml, "a: x\nb: \"abc\\x64ef\"\n", 5 },
+    };
+    inline for (cases) |case| {
+        var diagnostic: zerde.Diagnostic = .{};
+        const result = zerde.parseSliceWithDiagnostics(case[0], Text, allocator, case[1], &diagnostic, .{}, .{ .limits = .{ .max_string_len = 3 } });
+        try std.testing.expectError(error.StringTooLong, result);
+        try std.testing.expectEqual(@as(?usize, case[2]), diagnostic.location.offset);
+    }
+}

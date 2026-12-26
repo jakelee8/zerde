@@ -371,7 +371,7 @@ pub fn Limited(comptime Format: type, comptime serde_cfg: anytype, comptime read
 }
 
 /// The most containers a read or a rebuild holds open.
-const max_open_containers = (meta.Limits{}).max_depth;
+const max_open_containers = meta.max_nesting;
 
 /// What a rebuild has counted so far.
 const Counts = struct { depth: u64 = 0, items: u64 = 0 };

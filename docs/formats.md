@@ -86,9 +86,9 @@ What the writers put out reads back equal, and text that is not UTF-8 is `error.
 
 ## What the ZON reader accepts
 
-ZON text goes through Zig's own parser, so the reader takes the whole of ZON. The syntax tree must be ZON throughout, in fields that no type declares too (`error.ParseZon`). A number is converted when a field reads it, in the type of the field, so it is rounded once. It refuses:
-
 A slice of more than 128 MiB is `error.InputTooLarge`, whatever the limits say: Zig's parser indexes it with 32 bits. A read from a reader takes `limits.max_input_bytes`, 16 MiB by default.
+
+ZON text goes through Zig's own parser, so the reader takes the whole of ZON. The syntax tree must be ZON throughout, in fields that no type declares too (`error.ParseZon`). A number is converted when a field reads it, in the type of the field, so it is rounded once. It refuses:
 
 - more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens that belong to Zig and not to ZON (`error.ParseZon`), a number literal of more than 16,384 bytes (`error.InvalidNumber`), and text that is not UTF-8, also when an escape such as `\xff` makes it so (`error.InvalidUtf8`). A `[N]u8` or a `ByteString` takes such a literal as its bytes, and is written that way. A skipped string is not decoded, so an escape in it is not checked, unless the read states `limits.max_string_len`, which decodes it to count it.
 - a name that a struct literal repeats (`error.ParseZon`), and, in a dynamic `Value`, a number too large for an `f64` (`error.FloatOutOfRange`)
@@ -134,14 +134,14 @@ CBOR `ReadConfig.mode` is `.lenient` (the default; everything described above) o
 
 A strict read finds a repeated key as its neighbour and keeps no record and no sort for it. One data item has one deterministic encoding, so equal keys are adjacent in the ascending order and are compared as bytes. The bound of a `Raw` item has no key scratch. One pair of different encodings is one key: 0.0 and -0.0 (RFC 8949 §5.6.1). A map with both is `error.DuplicateField` (checked with two flags per map). A key that is an array or a map and holds a float zero anywhere inside it is `error.NonDeterministicEncoding`. This is the one input that a strict read refuses although it is well-formed and valid, because telling its repeats needs a record. A deterministic write applies the same rule to the `Raw` and extras values it puts out, and to the keys of its value writer and hook encoder.
 
-Every format takes the same limits, as `limits` of its `ReadConfig` (`zerde.Limits`), so a hostile input costs a bounded amount: `.{ .limits = .{ .max_depth = 8 } }`. A limit that a call does not name has its default and costs the read nothing to count.
+Every format takes the same limits, as `limits` of its `ReadConfig` (`zerde.Limits`), so a hostile input costs a bounded amount: `.{ .limits = .{ .max_depth = 8 } }`. A limit that a call does not name has its default, and a read of a whole input counts nothing for it.
 
 | Limit | What it bounds | Default | Error |
 |---|---|---|---|
 | `max_input_bytes` | The input of a read from a reader or of a stream in chunks, `wire.decode` when the config states it, and `json.canonicalizeWith`. A slice given to a `parseSlice` call is in memory already and is not measured; a ZON slice alone has a fixed bound ([ZON](#what-the-zon-reader-accepts)) | 16 MiB | `error.StreamTooLong` from a reader, `error.InputTooLarge` from a stream and from `wire.decode` |
 | `max_depth` | Containers open at once. A larger value than the default, which the container stacks have room for, is a compile error | 128 | the format's nesting error, such as `error.CborNestingTooDeep` |
 | `max_items` | Items in the whole input: every value, containers included, and every key. The binary format has no keys and counts every value that it reads | none | `error.TooManyItems` |
-| `max_string_len` | The decoded bytes of one text, key or byte string. The data of a native item that a field or a `Value` keeps (a MessagePack extension other than a timestamp, a BSON binary, code or regular expression, what a CBOR tag holds, a TOML local time) counts as a byte string; an item of a fixed size, such as an ObjectId, does not count | none | `error.StringTooLong` |
+| `max_string_len` | The decoded bytes of one text, key or byte string. Of a native item that a field or a `Value` keeps, the data of a MessagePack extension other than a timestamp, of a BSON binary and of a TOML local time counts whole, as one byte string. Any other counts string by string: each text and byte string inside a CBOR tag, the pattern and the options of a BSON regular expression, the code and the keys of a BSON code with scope. An item of a fixed size, such as an ObjectId, does not count | none | `error.StringTooLong` |
 
 The items, strings and containers of a member that no field declares count too. TOML is one exception for the depth: a skipped member is bounded by the arrays and inline tables of the document, and a table that a header opens counts when a read opens it.
 

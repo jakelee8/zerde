@@ -360,7 +360,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         can_borrow_strings: bool,
         /// The type of the element whose value comes next, not yet checked: a skipped value may be of any type.
         pending_type: ?BsonType = null,
-        stack: [128]ReaderFrame = undefined,
+        stack: [meta.max_nesting]ReaderFrame = undefined,
         stack_len: usize = 0,
         /// The keys of the documents open, each checked for a repeat when its document closes.
         repeats: repeat.Record([]const u8, keyOrder) = .{},
@@ -873,7 +873,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         fn push(self: *Self, frame: ReaderFrame) !void {
-            // The length rises by one, so it meets every bound; `>=` costs a parse 1% more instructions.
+            // The length rises by one, so it meets every bound, and a parse runs fewer instructions than with `>=`.
             if (self.stack_len == self.max_depth.get()) return error.BsonNestingTooDeep;
             self.stack[self.stack_len] = frame;
             self.stack_len += 1;

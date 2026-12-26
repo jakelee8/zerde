@@ -319,7 +319,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         index: usize = 0,
         owns_input: bool,
         can_borrow_strings: bool,
-        stack: [128]Container = undefined,
+        stack: [meta.max_nesting]Container = undefined,
         stack_len: usize = 0,
         /// The keys of the maps open, each checked for a repeat when its map closes.
         repeats: repeat.Record(RecordedKey, recordedOrder) = .{},

@@ -490,11 +490,11 @@ pub fn JsonDeserializer(comptime Config: type) type {
         user_data: usize = 0,
         /// Where the key of the last member `nextObjectFieldIndex` called unknown starts.
         last_key: usize = 0,
-        stack: [128]ReadContainer = undefined,
+        stack: [meta.max_nesting]ReadContainer = undefined,
         stack_len: usize = 0,
-        max_depth: usize = 128,
-        max_items: usize = std.math.maxInt(usize),
-        items: usize = 0,
+        max_depth: usize = meta.max_nesting,
+        /// What is left of `max_items`.
+        items_left: meta.Held(Config, "max_items"),
         /// Members collected for an extras field, innermost struct last; see `captureExtra`.
         extras: std.ArrayList(ExtraEntry) = .empty,
         extra_keys: std.ArrayList(u8) = .empty,
@@ -521,7 +521,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .cfg = cfg,
                 .parser = .{ .input = input, .max_string_len = meta.limitOf(cfg, "max_string_len"), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
                 .max_depth = meta.limitOf(cfg, "max_depth"),
-                .max_items = meta.limitOf(cfg, "max_items"),
+                .items_left = .of(cfg),
                 .owns_input = owns_input,
                 .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
             };
@@ -982,8 +982,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
 
         /// Counts one value against `max_items`.
         fn count(self: *Self) !void {
-            self.items += 1;
-            if (self.items > self.max_items) return error.TooManyItems;
+            try self.items_left.take(1);
         }
 
         fn push(self: *Self, container: ReadContainer) !void {
@@ -1021,7 +1020,7 @@ pub fn PullReader(comptime Config: type) type {
         scratch: ?[]u8 = null,
         done: bool = false,
         /// Whether an object frame, by depth, has read a key and expects its value.
-        want_value: [128]bool = @splat(false),
+        want_value: [meta.max_nesting]bool = @splat(false),
 
         const Self = @This();
 
@@ -1790,8 +1789,8 @@ pub fn canonicalize(allocator: Allocator, bytes: []const u8) ![]u8 {
     return canonicalizeWith(allocator, bytes, .{});
 }
 
-/// `canonicalize` with the read limits of a `ReadConfig`: `limits`
-/// (`error.StreamTooLong`).
+/// `canonicalize` with the read limits of a `ReadConfig` (`limits`). An input longer than `max_input_bytes` is
+/// `error.StreamTooLong`.
 pub fn canonicalizeWith(allocator: Allocator, bytes: []const u8, comptime read_cfg: anytype) ![]u8 {
     if (bytes.len > meta.limitOf(read_cfg, "max_input_bytes")) return error.StreamTooLong;
     var reader = try sliceDeserializer(allocator, bytes, read_cfg);
@@ -2095,7 +2094,7 @@ const byte_order_mark = "\xef\xbb\xbf";
 fn verifyCanonicalAt(bytes: []const u8, outer: usize) !void {
     const Level = struct { object: bool, first: bool, key: []const u8 };
     var parser: Parser = .{ .input = bytes };
-    var stack: [128]Level = undefined;
+    var stack: [meta.max_nesting]Level = undefined;
     var depth: usize = 0;
     value: while (true) {
         const c = parser.peek() orelse return error.UnexpectedEndOfInput;
@@ -3074,7 +3073,7 @@ const Parser = struct {
         switch (self.peek() orelse return error.UnexpectedEndOfInput) {
             '"' => try self.skipString(),
             '{', '[' => {
-                if (depth >= 128) return error.JsonNestingTooDeep;
+                if (depth >= meta.max_nesting) return error.JsonNestingTooDeep;
                 const object = self.consume().? == '{';
                 const close: u8 = if (object) '}' else ']';
                 self.skipWhitespace();

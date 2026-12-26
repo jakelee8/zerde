@@ -42,7 +42,7 @@ test "a slice has a fixed bound, at the length the parser's indexes allow" {
 }
 
 /// The most containers open at once, and the most tokens foreign to ZON a document may hold (`checkTokens`).
-const max_nesting = (meta.Limits{}).max_depth;
+const max_nesting = meta.max_nesting;
 
 /// The longest number literal in bytes. The largest `f128` has 4,933 digits. A read scans a literal more than once, and the decimal
 /// digits of one that a wide float field reads cost the square of their count.

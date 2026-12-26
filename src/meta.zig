@@ -495,8 +495,12 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
 
 // ---- limits of a read ----------------------------------------------------------------------------------------------
 
+/// The most containers a reader holds open, which its stack has room for: the default of `Limits.max_depth` and the most a
+/// call may state.
+pub const max_nesting = (Limits{}).max_depth;
+
 /// What a read takes at most. Each `ReadConfig` has them as `limits`, and each holds in every format:
-/// `.{ .limits = .{ .max_depth = 8 } }`. A read whose config does not name a limit does not count for it.
+/// `.{ .limits = .{ .max_depth = 8 } }`. A read of a whole input whose config does not name a limit counts nothing for it.
 pub const Limits = struct {
     /// Most bytes of input that a read from a reader, or of a stream in chunks, takes. `wire.decode` and
     /// `json.canonicalizeWith` apply it to the input they are given; a slice given to a `parseSlice` call is in memory
@@ -534,6 +538,12 @@ pub fn Held(comptime Config: type, comptime name: []const u8) type {
         pub inline fn get(self: @This()) usize {
             if (comptime named) return self.value;
             return @field(Limits{}, name);
+        }
+
+        /// Puts back `count` items that are about to be taken again.
+        pub inline fn give(self: *@This(), count: usize) void {
+            comptime std.debug.assert(std.mem.eql(u8, name, "max_items"));
+            if (comptime named) self.value += count;
         }
 
         /// Takes `count` items from those that are left of `max_items`.

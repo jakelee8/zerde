@@ -22,7 +22,7 @@ const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
 
 /// The most containers a document may hold open at once.
-pub const max_nesting = (meta.Limits{}).max_depth;
+pub const max_nesting = meta.max_nesting;
 
 /// The depth inside one more container, `too_deep` when a reader refuses it. A writer that counts with this has stacks of `max_nesting`.
 pub fn deeper(depth: usize, comptime too_deep: anytype) @TypeOf(too_deep)!usize {
@@ -214,30 +214,41 @@ pub const Storage = struct {
         try array.items.append(self.allocator, item);
     }
 
-    /// Refuses a document with a key, a text, a byte string or a local time, which a read keeps as its text, past
-    /// `max_string_len`. One pass over the whole tree, so that a read that states no limit pays nothing while it parses.
-    fn checkStringLens(self: *const Storage, root: Node) error{StringTooLong}!void {
-        try self.checkStringLen(root);
+    /// The first place in the input of a key, a text or a local time, which a read keeps as its text, that is longer than
+    /// `max_string_len`; null when none is. These are slices of the input: a decoded string is held to the limit in `keep`.
+    /// One pass over the whole tree, so that a read that states no limit pays nothing while it parses.
+    fn tooLong(self: *const Storage, root: Node) ?[*]const u8 {
+        var first: ?[*]const u8 = self.longText(root);
         var tables = self.tables;
         while (tables) |table| : (tables = table.older) {
             for (table.entries.items) |entry| {
-                if (entry.key.bytes.len > self.max_string_len) return error.StringTooLong;
-                try self.checkStringLen(entry.value);
+                if (entry.key.bytes.len > self.max_string_len) first = earlier(first, entry.key.bytes.ptr);
+                if (self.longText(entry.value)) |at| first = earlier(first, at);
             }
         }
         var arrays = self.arrays;
         while (arrays) |array| : (arrays = array.older) {
-            for (array.items.items) |item| try self.checkStringLen(item);
+            for (array.items.items) |item| {
+                if (self.longText(item)) |at| first = earlier(first, at);
+            }
         }
+        return first;
     }
-    fn checkStringLen(self: *const Storage, node: Node) error{StringTooLong}!void {
-        const len = switch (node) {
-            .string, .binary => |token| token.bytes.len,
-            .bool_word => |word| word.text.len,
-            .datetime => |time| if (time.offset) return else time.text.len,
-            else => return,
+
+    /// Where the text of `node` starts, when it is longer than `max_string_len`.
+    fn longText(self: *const Storage, node: Node) ?[*]const u8 {
+        const text = switch (node) {
+            .string, .binary => |token| token.bytes,
+            .bool_word => |word| word.text,
+            .datetime => |time| if (time.offset) return null else time.text,
+            else => return null,
         };
-        if (len > self.max_string_len) return error.StringTooLong;
+        return if (text.len > self.max_string_len) text.ptr else null;
+    }
+
+    fn earlier(first: ?[*]const u8, at: [*]const u8) [*]const u8 {
+        const other = first orelse return at;
+        return if (@intFromPtr(at) < @intFromPtr(other)) at else other;
     }
 
     fn count(self: *Storage, items: usize) error{TooManyItems}!void {
@@ -251,7 +262,9 @@ pub const Storage = struct {
     }
 
     /// Takes over the bytes of `builder`, a string that is not in the input.
-    pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) Allocator.Error![]const u8 {
+    /// A decoded string has no place in the input to report, so it is held to `max_string_len` here, where the parser stands.
+    pub fn keep(self: *Storage, builder: *std.ArrayList(u8)) (Allocator.Error || error{StringTooLong})![]const u8 {
+        if (builder.items.len > self.max_string_len) return error.StringTooLong;
         try self.strings.ensureUnusedCapacity(self.allocator, 1);
         const bytes = try builder.toOwnedSlice(self.allocator);
         self.strings.appendAssumeCapacity(bytes);
@@ -332,7 +345,10 @@ pub fn Deserializer(comptime Dialect: type) type {
             }
             try storage.count(1); // the root
             const parsed = try Dialect.parse(&storage, input, &offset);
-            if (comptime meta.namesLimit(@TypeOf(cfg), "max_string_len")) try storage.checkStringLens(parsed.root);
+            if (comptime meta.namesLimit(@TypeOf(cfg), "max_string_len")) if (storage.tooLong(parsed.root)) |at| {
+                offset = @intFromPtr(at) - @intFromPtr(input.ptr);
+                return error.StringTooLong;
+            };
             return .{
                 .storage = storage,
                 .input = input,
