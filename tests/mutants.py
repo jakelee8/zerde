@@ -2162,6 +2162,11 @@ class Worker(threading.Thread):
         """The parts and filters to try for a mutant of the file `name`: what killed it last time, its part, and then every part. The order of the parts
         starts with what this run found, since new mutants stand beside new tests. Then come those that kill mutants of the same file, and then the short
         `compile-fail` ones."""
+    def order(self, mutant, hint):
+        """The parts and filters to try for `mutant`: what killed it last time, its part, and then every part. The order of the parts starts with what
+        this run found, since new mutants stand beside new tests. Then come those that kill mutants of the same file. The many `compile-fail` parts
+        come first of the others for a mutant that touches a compile error, and last for any other, which they seldom kill."""
+        name, refuses = mutant[0], "compileError" in "".join(mutant)
         if hint:
             yield hint
             if hint[1]:
@@ -2170,6 +2175,7 @@ class Worker(threading.Thread):
         with self.shared.lock:
             now = {part: (-self.shared.kills_now[name][part], -self.shared.kills_now[None][part]) for part in self.parts}
         for part in sorted(self.parts, key=lambda part: (now[part], -same_file[part], not part.startswith("test-compile-fail-"), -all_files[part], part)):
+        for part in sorted(self.parts, key=lambda part: (now[part], -same_file[part], part.startswith("test-compile-fail-") != refuses, -all_files[part], part)):
             yield part, None
 
     @contextlib.contextmanager
@@ -2220,7 +2226,7 @@ class Worker(threading.Thread):
         """The verdict on a mutant, and the part and the filter that killed it, or None."""
         mutant = MUTANTS[index]
         with self.source(mutant) as (text, mutated, fails):
-            for part, test in self.order(mutant[0], self.shared.hints.get(hint_key(mutant))):
+            for part, test in self.order(mutant, self.shared.hints.get(hint_key(mutant))):
                 if part not in self.parts or (output := fails(mutated, "cache", part, test)) is None:
                     continue
                 for hint in dict.fromkeys(filter(None, (named_test(output, self.parts), (part, None)))):
