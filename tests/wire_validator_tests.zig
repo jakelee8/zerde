@@ -52,7 +52,7 @@ fn cborItems(items: []const []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// The least `scratch` in which `decodeInto` of `input` (at the start of `region`) succeeds; every smaller one is `OutOfMemory`.
+/// The least `scratch` in which `decode` of `input` (at the start of `region`) succeeds; every smaller one is `OutOfMemory`.
 fn leastScratch(comptime Format: type, comptime T: type, comptime read: anytype, region: *Region, input_len: usize, output: []u8, scratch: []u8) !usize {
     var low: usize = 0;
     var high: usize = scratch.len;
@@ -68,7 +68,7 @@ fn leastScratch(comptime Format: type, comptime T: type, comptime read: anytype,
     return low;
 }
 
-/// The least `output` in which `decodeInto` of `input` succeeds, which is what the read takes of it at its peak.
+/// The least `output` in which `decode` of `input` succeeds, which is what the read takes of it at its peak.
 fn leastOutput(comptime Format: type, comptime T: type, comptime read: anytype, region: *Region, input_len: usize, output: []u8, scratch: []u8) !usize {
     var low: usize = 0;
     var high: usize = output.len;
@@ -84,8 +84,8 @@ fn leastOutput(comptime Format: type, comptime T: type, comptime read: anytype, 
     return low;
 }
 
-/// `input` decodes into `T` in the regions of `regionSizes`, uses of `output` what the same type without a validator uses, and takes of
-/// `scratch` no more than `regionSizes` gives and one byte more than a region one byte smaller fails with.
+/// `input` decodes into `T` in the regions of `wire.sizes`, uses of `output` what the same type without a validator uses, and takes of
+/// `scratch` no more than `wire.sizes` gives and one byte more than a region one byte smaller fails with.
 fn expectValidatedScratch(comptime Format: type, comptime T: type, comptime Plain: type, comptime read: anytype, input: []const u8) !void {
     const sizes = comptime wire.sizes(.{ .whole = Format }, T, .{}, read);
     const plain_sizes = comptime wire.sizes(.{ .whole = Format }, Plain, .{}, read);
@@ -110,7 +110,7 @@ fn expectValidatedScratch(comptime Format: type, comptime T: type, comptime Plai
     );
 }
 
-test "a validator under decodeInto runs in the scratch region that regionSizes reserves, and the output is as it is without one" {
+test "a validator under a decode runs in the scratch region that its size reserves, and the output is as it is without one" {
     const read = .{ .limits = .{ .max_string_len = 64, .max_items = 200 } };
     var many: std.ArrayList(u8) = .empty;
     defer many.deinit(allocator);
@@ -142,7 +142,7 @@ test "a validator under decodeInto runs in the scratch region that regionSizes r
     try expectValidatedScratch(zerde.cbor, ValidatedRaws, PlainRaws, read, adversarial);
 }
 
-test "a validator under a JSON decodeInto, and the strings a json.Raw decodes, take the scratch region and nothing of the output" {
+test "a validator under a JSON decode, and the strings a json.Raw decodes, take the scratch region and nothing of the output" {
     const read = .{ .limits = .{ .max_string_len = 64, .max_items = 200 } };
     // Names that need an escape, as many as the 64 bytes hold, in a profile the validator of `docs/schema.md` accepts.
     const names = "{\"\\n\":1,\"\\t\":2,\"\\r\":3,\"\\b\":4,\"\\f\":5,\"\\\"\":6,\"\\\\\":7,\"\\/\":8,\"a\":9}";

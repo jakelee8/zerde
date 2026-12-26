@@ -339,3 +339,85 @@ test "a Hooked field without a wire_memory is refused, also when its value has n
         try std.testing.expectError(error.OffsetOutOfRange, zerde.typed.deserialize(Holder, allocator, &d, .{}));
     }
 }
+
+test "toWire checks the extras as the write of their format does, and the layout then holds what a read takes" {
+    const Extras = struct {
+        a: u8,
+        rest: cbor.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    const Text = struct {
+        a: u8,
+        rest: ?json.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    const cases = [_]struct { bytes: []const u8, expected: anyerror }{
+        .{ .bytes = "\x01", .expected = error.UnexpectedType },
+        .{ .bytes = "\xa1\x61a\x01", .expected = error.DuplicateField },
+        .{ .bytes = "\xa1\x01\x01", .expected = error.UnexpectedType },
+        .{ .bytes = "\xa1\x78\x01x\x01", .expected = error.NonDeterministicEncoding },
+    };
+    for (cases) |case| {
+        const value: Extras = .{ .a = 1, .rest = .{ .bytes = case.bytes } };
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try std.testing.expectError(case.expected, zerde.serialize(cbor, &out.writer, value));
+        try expectRefused(Extras, case.expected, value);
+    }
+    for ([_]struct { bytes: []const u8, expected: anyerror }{
+        .{ .bytes = "1", .expected = error.UnexpectedToken },
+        .{ .bytes = "{\"a\":2}", .expected = error.DuplicateField },
+    }) |case| {
+        const value: Text = .{ .a = 1, .rest = .{ .bytes = case.bytes } };
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try std.testing.expectError(case.expected, zerde.serialize(json, &out.writer, value));
+        try expectRefused(Text, case.expected, value);
+    }
+    try expectWritten(Text, .{ .a = 1, .rest = .{ .bytes = "{\"x\":[1]}" } });
+    try expectWritten(Text, .{ .a = 1, .rest = null });
+    // An optional without bytes holds no item: it is absent in the layout.
+    var bytes: [64]u8 = undefined;
+    var arena = std.heap.FixedBufferAllocator.init(&bytes);
+    var dest: wire.Wire(Text) = undefined;
+    try wire.toWire(Text, arena.allocator(), .{ .base = @intFromPtr(&bytes), .regions = &.{&bytes} }, .{ .a = 1, .rest = .{ .bytes = "" } }, &dest);
+    try std.testing.expectEqual(@as(u8, 0), dest.rest.present);
+}
+
+test "the extras of a struct add no container to it" {
+    const Extras = struct {
+        rest: cbor.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    const Text = struct {
+        rest: json.Raw,
+        pub const serde = .{ .extras = "rest" };
+    };
+    // 63 unions and lists and one union around the struct: it is container 128.
+    try expectExtrasDepth(Extras, .{ .rest = .{ .bytes = "\xa1\x61x\x01" } }, .{ .rest = .{ .bytes = "\xa1\x61x\x81\x01" } }, error.CborNestingTooDeep);
+    try expectExtrasDepth(Text, .{ .rest = .{ .bytes = "{\"x\":1}" } }, .{ .rest = .{ .bytes = "{\"x\":[1]}" } }, error.JsonNestingTooDeep);
+}
+
+/// `flat` as the deepest container is written, and `deeper`, whose extras hold one more, is not.
+fn expectExtrasDepth(comptime T: type, comptime flat: T, comptime deeper: T, expected: anyerror) !void {
+    @setEvalBranchQuota(10_000);
+    var bytes: [65536]u8 align(16) = undefined;
+    const memory: wire.Memory = .{ .base = @intFromPtr(&bytes), .regions = &.{&bytes} };
+    var arena = std.heap.FixedBufferAllocator.init(&bytes);
+    var dest: wire.Wire(Chain(T)) = undefined;
+    try wire.toWire(Chain(T), arena.allocator(), memory, comptime Chain(T).below(flat), &dest);
+    try std.testing.expectError(expected, wire.toWire(Chain(T), arena.allocator(), memory, comptime Chain(T).below(deeper), &dest));
+}
+
+test "a typed read takes a default that no write takes, which a wire read refuses to compile" {
+    const Defaults = struct {
+        a: u8,
+        item: cbor.Raw = .{ .bytes = "" },
+        text: []const u8 = "\xff",
+    };
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const read = try zerde.parseSlice(cbor, Defaults, arena.allocator(), "\xa1\x61a\x01");
+    try std.testing.expectEqualStrings("", read.item.bytes);
+    try std.testing.expectEqualStrings("\xff", read.text);
+}

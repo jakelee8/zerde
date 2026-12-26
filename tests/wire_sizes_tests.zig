@@ -737,7 +737,7 @@ test "the lists below a list with no bound of its own are charged at their own e
     defer arena_state.deinit();
     const value: BudgetTop = .{ .rows = try budgetRows(arena_state.allocator(), 2) };
     var region: Region = .{};
-    // decode: the value as JSON, in a region of regionSizes. A read also counts the keys and the arrays, so its budget is larger.
+    // decode: the value as JSON, in a region of its sizes. A read also counts the keys and the arrays, so its budget is larger.
     const read_all = .{ .limits = .{ .max_string_len = 600, .max_items = 24 } };
     const sizes = comptime wire.sizes(.{ .whole = zerde.json }, BudgetTop, .{}, read_all);
     try std.testing.expect(sizes.output >= 2 * 520);

@@ -236,7 +236,7 @@ const LabelsOnly = struct {
     pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .labels = .{ .max_len = 4 } } };
 };
 
-test "a lenient CBOR sorted map decodes within exactly regionSizes: its keys are not recorded for a repeat check" {
+test "a lenient CBOR sorted map decodes within exactly its sizes: its keys are not recorded for a repeat check" {
     const cfg = .{ .mode = zerde.cbor.Mode.lenient, .limits = .{ .max_input_bytes = 256, .max_items = 64, .max_string_len = 16 } };
     const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, LabelsOnly, .{}, cfg);
     // Indefinite maps with definite keys, and with chunked keys; the bound must hold for both.

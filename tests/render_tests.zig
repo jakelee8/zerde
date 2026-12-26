@@ -238,7 +238,7 @@ const StreamMsg = struct {
 
 const stream_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 6000, .max_items = 100, .max_input_bytes = 20000 } };
 
-/// The decode of `input` that is cut at `cuts` in a region of exactly `streamRegionSizes`: every text and byte string is a span of
+/// The decode of `input` that is cut at `cuts` in a region of exactly the stream size: every text and byte string is a span of
 /// `input` itself (its position in the stream), and the arrays, the `Raw` and the sorted map's keys are spans of the region.
 fn expectStreamSpans(input: []const u8, expected: StreamMsg, cuts: []const usize) !void {
     const sizes = comptime wire.sizes(.stream, StreamMsg, .{}, stream_read);

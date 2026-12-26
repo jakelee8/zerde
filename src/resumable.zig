@@ -214,7 +214,7 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));
     const depth = depthOf(cbor_cfg);
     const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, .read, &.{}), depth, strings);
-    return struct {
+    const Read = struct {
         reader: ReaderType,
         state: StateType = .{},
         dest: Sink.Of(T) = undefined,
@@ -264,6 +264,25 @@ pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytyp
             return err;
         }
     };
+    comptime assertMovable(Read);
+    return Read;
+}
+
+/// Refuses an `Allocator` or a pointer to an arena anywhere in the state `S` of a decoder, by value: either is an address that is
+/// made for one call, and a decoder that stored one could not move to another call. A pointer into the output is allowed, since
+/// the output stays where it is.
+fn assertMovable(comptime S: type) void {
+    if (S == Allocator) @compileError("the state of a decoder holds no std.mem.Allocator, which a move would leave behind");
+    switch (@typeInfo(S)) {
+        .@"struct" => |info| for (info.field_types) |Field| assertMovable(Field),
+        .@"union" => |info| for (info.field_types) |Field| assertMovable(Field),
+        .optional => |info| assertMovable(info.child),
+        .array => |info| assertMovable(info.child),
+        .pointer => |info| if (info.child == std.heap.ArenaAllocator or info.child == std.heap.FixedBufferAllocator) {
+            @compileError("the state of a decoder holds no pointer to an arena, which a move would leave behind");
+        },
+        else => {},
+    }
 }
 
 /// `Reading` into the Zig value of `T`, with the allocator that the value is built in, which must be an arena or a fixed

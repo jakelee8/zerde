@@ -345,7 +345,7 @@ const JsonRawBox = struct {
     pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .r = .{ .max_len = 400 } } };
 };
 
-test "a json.Raw read keeps the names of its objects in the scratch region, as much as regionSizes says, and refuses a repeat" {
+test "a json.Raw read keeps the names of its objects in the scratch region, as much as its size says, and refuses a repeat" {
     const sizes = comptime wire.sizes(.{ .whole = zerde.json }, JsonRawBox, .{}, .{});
     // An item of 45 members (the list of names grows to its fourth capacity) of 361 bytes, in a region of exactly that scratch.
     var input: std.ArrayList(u8) = .empty;

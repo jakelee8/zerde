@@ -1057,7 +1057,7 @@ pub fn extrasBytes(extras: anytype) []const u8 {
 }
 
 /// The wire keys of every declared member, which an extras entry must not repeat.
-fn declaredKeys(comptime T: type, comptime info: std.builtin.Type.Struct, comptime cfg: anytype) []const meta.FieldKey {
+pub fn declaredKeys(comptime T: type, comptime info: std.builtin.Type.Struct, comptime cfg: anytype) []const meta.FieldKey {
     comptime {
         var keys: [info.field_names.len]meta.FieldKey = undefined;
         var count: usize = 0;

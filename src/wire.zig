@@ -331,7 +331,7 @@ fn isScalarList(comptime Elem: type) bool {
 /// It refuses what the other writes refuse, so a program that reads the layout can rely on the same facts whether `decode` or
 /// `toWire` made it: text that is not UTF-8 (`error.InvalidUtf8`), a `Raw` that is not one item (the errors of a write of it), a
 /// `SortedMap` out of order (`error.DuplicateField`, `error.NonDeterministicEncoding`), a `Timestamp` out of range
-/// (`error.TimestampOutOfRange`) and more than 128 open containers (`error.WireNestingTooDeep`, or the format's nesting error
+/// (`error.TimestampOutOfRange`), extras that a write of their format refuses and more than 128 open containers (`error.WireNestingTooDeep`, or the format's nesting error
 /// for a `Raw` that nests too deeply with those around it). Bounds and a `check` are not applied, as in the other writes.
 ///
 /// `sizes(.resumable, T, serde_cfg, cbor_cfg).output` bytes of `allocator` are enough for a value whose strict CBOR frame a
@@ -395,9 +395,11 @@ fn place(comptime T: type, counts: *Counts, allocator: Allocator, memory: Memory
             try enter(null, counts);
             defer leave(counts);
             inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
-                // An extras field without bytes holds no item, as a write takes it.
-                const held = if (comptime meta.isExtrasField(T, name)) typed.extrasBytes(@field(value, name)).len != 0 else true;
-                if (held) try place(FieldType, counts, allocator, memory, @field(value, name), &@field(dest, name));
+                if (comptime meta.isExtrasField(T, name)) {
+                    try placeExtras(T, FieldType, counts.depth - 1, allocator, memory, @field(value, name), &@field(dest, name));
+                } else {
+                    try place(FieldType, counts, allocator, memory, @field(value, name), &@field(dest, name));
+                }
             }
         },
         // A sorted map is one container, and its entries are not containers of their own.
@@ -428,6 +430,25 @@ fn place(comptime T: type, counts: *Counts, allocator: Allocator, memory: Memory
         },
         .hook, .none, .pointer, .native => unreachable,
     }
+}
+
+/// Places the extras of struct `T`, a `Raw` or an optional one, inside `depth` containers around the struct, checked as the write of
+/// their format checks them. An extras field without bytes holds no item, and `dest`, which is zeroed, stays so.
+fn placeExtras(comptime T: type, comptime Field: type, depth: usize, allocator: Allocator, memory: Memory, value: Field, dest: *Wire(Field)) !void {
+    const bytes = typed.extrasBytes(value);
+    if (bytes.len == 0) return;
+    const optional = @typeInfo(Field) == .optional;
+    const Item = if (optional) @typeInfo(Field).optional.child else Field;
+    const declared = comptime typed.declaredKeys(T, @typeInfo(T).@"struct", .{});
+    switch (Item.zerde_raw_format) {
+        .cbor => try cbor.verifyExtras(bytes, depth, declared),
+        .json => try json.verifyExtras(bytes, depth, declared),
+    }
+    const span = try placedSpan(u8, allocator, memory, bytes);
+    if (optional) {
+        dest.present = 1;
+        dest.value = span;
+    } else dest.* = span;
 }
 
 /// Writes a time into its layout field by field: the layout has padding, which an assignment of the whole struct would fill
@@ -615,6 +636,9 @@ pub fn Decoded(comptime T: type) type {
 ///
 /// `base` is the address spans are relative to, and the input and `output` must be memory it reaches. The wire value points into
 /// `input` and `output`, which must stay where they are.
+///
+/// A field that the input does not name takes a copy of its declared default, so a default that the read can place is one that a
+/// write takes (`toWire`): anything else, an empty `Raw` or a text that is not UTF-8 among them, is a compile error.
 pub fn decode(
     comptime Format: type,
     comptime T: type,
@@ -628,6 +652,7 @@ pub fn decode(
     if (comptime meta.namesLimit(@TypeOf(format_cfg), "max_input_bytes")) {
         if (input.len > format_cfg.limits.max_input_bytes) return error.InputTooLarge;
     }
+    comptime assertDefaults(T, serde_cfg, limitsOf(Format, format_cfg), 0);
     var arena = std.heap.FixedBufferAllocator.init(output);
     var work = std.heap.FixedBufferAllocator.init(scratch);
     const regions = [2][]const u8{ input, output };
@@ -734,6 +759,7 @@ pub const WireSink = struct {
     }
 
     /// The default is in static memory, which no region of a wire read holds: what a span would point at is copied into the output.
+    /// The checks of `toWire` cannot fail on it, since a default that no write takes does not compile (`assertDefaults`).
     pub fn fromDefault(self: WireSink, comptime T: type, allocator: Allocator, value: T, dest: *Wire(T)) !void {
         try toWire(T, allocator, self.memory, value, dest);
     }
@@ -1150,6 +1176,7 @@ pub fn StreamResumable(comptime T: type, comptime serde_cfg: anytype, comptime c
 
 fn ResumableIn(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime in_stream: bool) type {
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limitsOf(cbor, cbor_cfg), 0);
+    comptime assertDefaults(T, serde_cfg, limitsOf(cbor, cbor_cfg), 0);
     const Reading = resumable.Reading(WireSink, T, serde_cfg, cbor_cfg, if (in_stream) .in_stream else .copied);
 
     return struct {
@@ -1250,47 +1277,106 @@ fn placedDefault(comptime T: type, comptime name: []const u8, comptime limits: L
 /// What the default `value` takes where it is placed, each allocation with what its alignment can cost: by `toWire`, which copies
 /// everything a span points at that no region holds, or with `rebuilt` by `fromWire`, which allocates only the lists that are
 /// not lists of scalars.
-fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 {
+///
+/// A default that `toWire` places (not `rebuilt`) is checked here as that write checks it, with the same functions, so that the
+/// read that places it cannot fail on it: what no write takes is a compile error that names the field, `named`. `depth` is the
+/// containers of the default around `value`.
+fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool, comptime named: []const u8, comptime depth: usize) u64 {
     @setEvalBranchQuota(1_000_000);
+    const inner = depth + reflect.levels(T);
     var total: u64 = 0;
     switch (comptime reflect.kindOf(T)) {
         // A rebuild makes the array of a literal's type, and a slice aliases the copy that the read made.
         .text => if (!rebuilt) {
+            if (!bulk.validUtf8(value)) refuseDefault("its text is not UTF-8", named);
             total += value.len;
         } else if (comptime @typeInfo(T).pointer.size == .one) {
             total += @sizeOf(@typeInfo(T).pointer.child);
         },
-        .byte_string, .raw => if (!rebuilt) {
+        .byte_string => if (!rebuilt) {
             total += value.bytes.len;
         },
-        .sorted_map => total += placedBytes([]const T.Entry, value.entries, rebuilt),
-        .list => if (value.len != 0) {
+        .raw => if (!rebuilt) {
+            switch (T.zerde_raw_format) {
+                .cbor => cbor.verifyItem(value.bytes, false, false, depth) catch |err| refuseDefault("its Raw is not one item: " ++ @errorName(err), named),
+                .json => json.verifyText(value.bytes, depth) catch |err| refuseDefault("its Raw is not one item: " ++ @errorName(err), named),
+            }
+            total += value.bytes.len;
+        },
+        .timestamp => if (!rebuilt) {
+            _ = value.split() catch refuseDefault("its time is out of range", named);
+        },
+        .sorted_map => {
+            const entries = value.entries;
+            if (entries.len != 0) {
+                const Item = if (rebuilt) T.Entry else Wire(T.Entry);
+                total += entries.len * @sizeOf(Item) + @alignOf(Item) - 1;
+            }
+            for (entries, 0..) |entry, index| {
+                if (!rebuilt and index > 0) sorted.checkNext(entries[index - 1].key, entry.key) catch |err| refuseDefault("its sorted map is out of order: " ++ @errorName(err), named);
+                total += placedBytes([]const u8, entry.key, rebuilt, named, inner);
+                total += placedBytes(T.Value, entry.value, rebuilt, named, inner);
+            }
+        },
+        .list => {
             const Elem = @typeInfo(T).pointer.child;
-            if (comptime isScalarList(Elem)) {
-                if (!rebuilt) total += value.len * @sizeOf(Elem) + @alignOf(Elem) - 1;
-            } else {
-                const Item = if (rebuilt) Elem else Wire(Elem);
-                total += value.len * @sizeOf(Item) + @alignOf(Item) - 1;
-                for (value) |item| total += placedBytes(Elem, item, rebuilt);
+            if (value.len != 0) {
+                if (comptime isScalarList(Elem)) {
+                    if (!rebuilt) total += value.len * @sizeOf(Elem) + @alignOf(Elem) - 1;
+                } else {
+                    const Item = if (rebuilt) Elem else Wire(Elem);
+                    total += value.len * @sizeOf(Item) + @alignOf(Item) - 1;
+                    for (value) |item| total += placedBytes(Elem, item, rebuilt, named, inner);
+                }
             }
         },
         .array => for (value) |item| {
-            total += placedBytes(@typeInfo(T).array.child, item, rebuilt);
+            total += placedBytes(@typeInfo(T).array.child, item, rebuilt, named, inner);
         },
         .optional => if (value) |present| {
-            total += placedBytes(@typeInfo(T).optional.child, present, rebuilt);
+            total += placedBytes(@typeInfo(T).optional.child, present, rebuilt, named, depth);
         },
         .@"struct" => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, FieldType| {
-            total += placedBytes(FieldType, @field(value, name), rebuilt);
+            if (!rebuilt and meta.isExtrasField(T, name)) {
+                const bytes = typed.extrasBytes(@field(value, name));
+                if (bytes.len != 0) {
+                    const Item = if (@typeInfo(FieldType) == .optional) @typeInfo(FieldType).optional.child else FieldType;
+                    const declared = typed.declaredKeys(T, @typeInfo(T).@"struct", .{});
+                    switch (Item.zerde_raw_format) {
+                        .cbor => cbor.verifyExtras(bytes, depth, declared) catch |err| refuseDefault("its extras are not a map that a write takes: " ++ @errorName(err), named),
+                        .json => json.verifyExtras(bytes, depth, declared) catch |err| refuseDefault("its extras are not an object that a write takes: " ++ @errorName(err), named),
+                    }
+                    total += bytes.len;
+                }
+            } else {
+                total += placedBytes(FieldType, @field(value, name), rebuilt, named, inner);
+            }
         },
         .@"union" => switch (value) {
             inline else => |payload| if (@TypeOf(payload) != void) {
-                total += placedBytes(@TypeOf(payload), payload, rebuilt);
+                total += placedBytes(@TypeOf(payload), payload, rebuilt, named, inner);
             },
         },
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .pointer, .hook, .none, .native => {},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .pointer, .hook, .none, .native => {},
     }
+    if (!rebuilt and inner > max_open_containers) refuseDefault("it nests more than 128 containers", named);
     return total;
+}
+
+fn refuseDefault(comptime cause: []const u8, comptime named: []const u8) noreturn {
+    @compileError("a wire read places a declared default, and no write takes this one (" ++ cause ++ "); an optional field states an absent item with null: " ++ named);
+}
+
+/// The compile errors of a wire read of `T` for its declared defaults: each that the read can place is one that a write takes.
+fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) void {
+    @setEvalBranchQuota(1_000_000);
+    if (depth > limits.max_depth) return;
+    for (reflect.children(T, .{}, cfg)) |child| {
+        if (child.role == .field) if (placedDefault(T, child.name, limits)) |value| {
+            _ = placedBytes(child.type, value, false, @typeName(T) ++ "." ++ child.name, 0);
+        };
+        assertDefaults(child.type, cfg, limits, depth + reflect.levels(T));
+    }
 }
 
 /// What `fromWire` allocates to rebuild one value of `T` from its wire layout (`WireSink.check` does it for a struct with a
@@ -1327,7 +1413,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
             var total: Cost = .{};
             for (reflect.children(T, bounds, cfg)) |field| {
                 total = total.plus(rebuildOwned(field.type, field.bounds, cfg, limits, inner));
-                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, true);
+                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, true, @typeName(T) ++ "." ++ field.name, 0);
             }
             break :blk total;
         },
@@ -1510,7 +1596,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             var total: Cost = .{};
             for (reflect.children(T, bounds, cfg)) |field| {
                 total = total.plus(typedOwned(field.type, field.bounds, cfg, limits, inner));
-                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, false);
+                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, false, @typeName(T) ++ "." ++ field.name, 0);
             }
             break :blk total;
         },

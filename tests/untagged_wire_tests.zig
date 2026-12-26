@@ -348,7 +348,7 @@ test "an untagged union has the layout of the tagged one, and the same region si
     try std.testing.expectEqual(tagged.members.len, untagged.members.len);
 }
 
-test "a wire decode of the deepest value the config allows fits a region of exactly regionSizes, and encodes back" {
+test "a wire decode of the deepest value the config allows fits a region of exactly its sizes, and encodes back" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const value = try nest(arena_state.allocator(), 8, .{ .text = "x" });
@@ -406,7 +406,7 @@ test "the bounds of an untagged union count each level of nesting once, in a dec
     try std.testing.expect((try decoder.finish()).used <= resumable_sizes.output);
 }
 
-test "the rebuild for a check below union nesting is in regionSizes" {
+test "the rebuild for a check below union nesting is in the output size" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
