@@ -1962,7 +1962,7 @@ MUTANTS = [
     ('zon_read.zig', 'if (len > max_slice_bytes) return error.InputTooLarge;', '_ = len;'),
     ('zon_read.zig', 'try self.takeItems(1, token);', ''),
     ('zon_read.zig', 'try self.takeItems(fields.len, token);', ''),
-    ('zon_read.zig', 'try self.checkStringLen(discard.fullCount(), token);', ''),
+    ('zon_read.zig', 'try self.checkStringLen(@intCast(discard.fullCount()), token);', ''),
     ('zon_read.zig', '.enum_literal => if (comptime @TypeOf(self.max_string_len).named) try self.checkStringLen(self.nameText(token).len, token),', '.enum_literal => {},'),
     ('zon_read.zig', 'try self.checkStringLen(self.nameText(name).len, name);', '_ = name;'),
     ('zon_read.zig', 'if (braces > max_depth or foreign > max_nesting) {', 'if (braces > max_nesting or foreign > max_nesting) {'),

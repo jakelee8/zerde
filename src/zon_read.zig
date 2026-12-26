@@ -543,7 +543,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
                 .string_literal, .multiline_string_literal => if (comptime @TypeOf(self.max_string_len).named) {
                     var discard: std.Io.Writer.Discarding = .init(&.{});
                     try self.checkLiteral(ast.*, node, ZonGen.parseStrLit(ast, node, &discard.writer) catch unreachable);
-                    try self.checkStringLen(discard.fullCount(), token);
+                    try self.checkStringLen(@intCast(discard.fullCount()), token);
                 },
                 .enum_literal => if (comptime @TypeOf(self.max_string_len).named) try self.checkStringLen(self.nameText(token).len, token),
                 .number_literal => try self.checkNumber(token, false),
