@@ -15,8 +15,8 @@
 //!   * nesting is bounded at `max_nesting`, so a hostile input cannot exhaust the stack;
 //!   * a length cannot claim more items than the rest of the input holds;
 //!   * a tag other than 55799 (self-described CBOR, RFC 8949 §3.4.6) is `error.UnexpectedTag` when
-//!     a typed value would be read through it. A skipped value may carry any tag, unless
-//!     `ReadConfig.allowed_tags` restricts tags.
+//!     a typed value would be read through it, except the tags that a type reads: 0 and 1 at a `Timestamp`, and 64 at a byte
+//!     field. A skipped value, a `Raw` and a dynamic `Value` may carry any tag, unless `ReadConfig.allowed_tags` restricts tags.
 //!
 //! Output is deterministic whatever the input form was: reading never changes how a value is written.
 
@@ -76,9 +76,9 @@ pub const ReadConfig = struct {
     refuse_negative_zero: bool = false,
     /// The only tag numbers a read accepts; `null` accepts what a read accepts by default. Any other tag is
     /// `error.UnexpectedTag`, wherever it is: in a skipped value, a map key, a `Raw` item, a `cbor.PullReader`
-    /// event or a typed field. An empty list refuses every tag, 55799 included. The list only narrows: a typed field
-    /// still refuses every tag but 55799 in lenient mode and every tag in strict mode, so a number in the list is
-    /// accepted only where a tag is accepted without the list (a skipped value, a key or a `Raw` item).
+    /// event or a typed field. An empty list refuses every tag, 55799 included. The list only narrows: a number in it is
+    /// accepted only where a tag is accepted without the list (a skipped value, a key, a `Raw` item, a dynamic `Value`, tags 0
+    /// and 1 at a `Timestamp` and 64 at a byte field), and in strict mode no tag is.
     allowed_tags: ?[]const u64 = null,
     /// The only kinds of map key a read accepts; `null` accepts every kind. A key of another kind is
     /// `error.UnexpectedType`, whatever the schema declares: with `.text` alone an integer key is refused even
@@ -745,16 +745,22 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The next item, which is tagged, for a dynamic read: tag 0 or 1 as a time, any other as the bytes it is written in,
         /// checked as a skipped item is.
         pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
-            var start = self.index;
-            var header = try parseHeader(self.input, &self.index);
+            // A tag 55799 ahead of the item's own is read through, by the checks of every head.
+            var header = try self.peekTag();
             while (header.value == self_described_tag) {
-                start = self.index;
-                header = try parseHeader(self.input, &self.index);
+                _ = try self.nextHead();
+                header = try self.peekTag();
             }
-            self.index = start;
+            const start = self.index;
             if (header.value == 0 or header.value == 1) return .{ .timestamp = try self.readTimestamp(allocator) };
             try self.skipItem(self.stack_len);
             return .{ .native = .{ .cbor = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true } } };
+        }
+
+        /// The head at hand, which is a tag (`atNative`), not taken.
+        fn peekTag(self: *Self) !Header {
+            var cursor = self.index;
+            return parseHeader(self.input, &cursor);
         }
 
         /// A time: the text of tag 0, a text alone, or the seconds of tag 1. A strict read takes a text alone, in its one form.
@@ -1919,8 +1925,6 @@ fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: 
     try verifyAs(input, depth, deterministic, refuse_zero, .write);
 }
 
-/// `verifyItem` as a strict read checks an item: a repeated key is `error.DuplicateField`, and with `check_text` false (a read
-/// under `trusted_text`) text is not checked as UTF-8. A resumable read of a `Raw` uses it on the item once it is whole.
 /// Writes the bytes of a dynamic `Value`'s CBOR item, with `depth` containers open around it: one well-formed item that starts
 /// with a tag, and not with one of a time, for which a `Value` has a variant of its own, nor 55799 (`error.InvalidNative`).
 pub fn writeNativeItem(writer: *std.Io.Writer, bytes: []const u8, depth: usize) !void {
@@ -1934,6 +1938,8 @@ pub fn writeNativeItem(writer: *std.Io.Writer, bytes: []const u8, depth: usize) 
     try writer.writeAll(bytes);
 }
 
+/// `verifyItem` as a strict read checks an item: a repeated key is `error.DuplicateField`, and with `check_text` false (a read
+/// under `trusted_text`) text is not checked as UTF-8. A resumable read of a `Raw` uses it on the item once it is whole.
 pub fn verifyStrict(input: []const u8, check_text: bool) !void {
     try verifyAs(input, 0, true, false, if (check_text) .read else .read_trusted);
 }

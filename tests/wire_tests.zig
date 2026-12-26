@@ -570,3 +570,29 @@ test "the sizes of literals, worked out by hand" {
     };
     try std.testing.expectEqual(@as(usize, 200 + 256), wire.resumableRegionSizes(Plain, .{}, cfg).output);
 }
+
+const code: [200:0]u8 = @splat('c');
+const codes: [10]*const [200:0]u8 = @splat(&code);
+
+const Codebook = struct {
+    codes: []const *const [200:0]u8 = &codes,
+    n: u8,
+
+    pub const serde = .{ .deny_unknown_fields = true };
+
+    pub fn check(self: @This()) !void {
+        if (self.codes.len == 0) return error.InvalidValue;
+    }
+};
+
+test "the arena bound counts the arrays of the literals that a default holds" {
+    // The check rebuilds the struct, the default with it, and the items of a default are none of the input's.
+    const cfg = .{ .max_items = 3 };
+    const input = "\xa1\x61n\x01";
+    var region: Region = .{};
+    @memcpy(region.bytes[0..input.len], input);
+    const bound = comptime wire.maxArenaSize(zerde.cbor, Codebook, .{}, cfg);
+    var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
+    const w = try wire.decode(zerde.cbor, Codebook, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
+    try std.testing.expectEqual(@as(u32, 10), w.codes.len);
+}

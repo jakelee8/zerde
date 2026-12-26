@@ -96,7 +96,7 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const ty
             .@"struct" => |info| {
                 // A time's text is collected where a name is.
                 if (T == Timestamp) break :blk Timestamp.max_text;
-                if (typed.isRaw(T) or T == typed.ByteString or meta.isPacked(T)) break :blk 0;
+                if (meta.isOneValue(T)) break :blk 0;
                 for (info.field_types) |FieldType| longest = @max(longest, longestKey(FieldType, cfg, inner));
                 longest = @max(longest, typed.longestFieldName(T, cfg));
             },
@@ -146,7 +146,7 @@ fn wrapFrames(comptime T: type) usize {
             for (info.field_types) |PayloadType| most = @max(most, wrapFrames(PayloadType));
             break :blk 1 + most;
         } else 1,
-        .@"struct" => if (typed.isRaw(T) or T == typed.ByteString or T == Timestamp or meta.isPacked(T)) 0 else 1,
+        .@"struct" => if (meta.isOneValue(T)) 0 else 1,
         else => 0,
     };
 }
@@ -181,7 +181,7 @@ fn mostFrames(comptime T: type, comptime cfg: anytype, comptime path: []const ty
                 most = @max(most, @max(step, mostFrames(PayloadType, cfg, inner)));
             },
             .@"struct" => |info| {
-                if (typed.isRaw(T) or T == typed.ByteString or T == Timestamp) break :blk 0;
+                if (meta.isOneValue(T)) break :blk 0;
                 if (typed.isSortedMap(T)) {
                     break :blk @max(wrapFrames(T.Value), mostFrames(T.Value, cfg, inner));
                 }

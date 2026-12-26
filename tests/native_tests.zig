@@ -380,3 +380,12 @@ test "reflect names a format's own item" {
     try std.testing.expectEqual(zerde.reflect.Kind.native, zerde.reflect.kindOf(bson.ObjectId));
     try std.testing.expectEqual(zerde.reflect.Kind.native, zerde.reflect.kindOf(msgpack.Ext));
 }
+
+test "a tag 55799 of a dynamic read meets the checks of every head" {
+    try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("d9d9f7c240"), .{ .allowed_tags = &.{2} }));
+    try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("d9d9f7c100"), .{ .allowed_tags = &.{1} }));
+    try std.testing.expectError(error.TooManyItems, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("d9d9f7c100"), .{ .max_items = 2 }));
+    var value = try zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("d9d9f7c100"), .{ .max_items = 3 });
+    defer value.deinit(allocator);
+    try std.testing.expect(value == .timestamp);
+}

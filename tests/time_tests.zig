@@ -487,3 +487,41 @@ test "a dynamic value keeps the date-times of TOML" {
     try zerde.serialize(zerde.toml, &out.writer, struct { a: []const Local, b: []const Timestamp }{ .a = &.{.{ .text = "07:32" }}, .b = &.{whole} });
     try std.testing.expectEqualStrings("a = [07:32]\nb = [2026-12-24T19:26:20Z]\n", out.written());
 }
+
+fn expectZeroPadding(times: []const zerde.wire.Timestamp) !void {
+    for (times) |*time| {
+        for (std.mem.asBytes(time)[@offsetOf(zerde.wire.Timestamp, "nanoseconds") + 4 ..]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
+    }
+}
+
+test "the padding of a wire time is zero, however the layout was made" {
+    const W = zerde.wire.Wire(Timestamp);
+    const T = struct {
+        many: []const Timestamp,
+
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .many = .{ .max_len = 2 } } };
+    };
+    const value: T = .{ .many = &.{ whole, half } };
+    const cfg = support.chunk_read;
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
+    var region: support.Region = .{};
+    // Whatever the memory held before.
+    @memset(&region.bytes, 0xaa);
+    const input = region.bytes[0..out.written().len];
+    @memcpy(input, out.written());
+
+    var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..2048]);
+    const decoded = try zerde.wire.decode(zerde.cbor, T, &arena, region.base(), input, .{}, cfg);
+    try expectZeroPadding(try region.memory().listOf(W, decoded.many));
+
+    var decoder: zerde.wire.Resumable(T, .{}, cfg) = undefined;
+    decoder.init(region.bytes[2048..][0..zerde.wire.resumableRegionSizes(T, .{}, cfg).output], region.base());
+    _ = try decoder.feed(input);
+    try expectZeroPadding(try region.memory().listOf(W, (try decoder.finish()).value.many));
+
+    var other = std.heap.FixedBufferAllocator.init(region.bytes[8192..]);
+    const copied = try zerde.wire.toWire(T, other.allocator(), region.base(), value);
+    try expectZeroPadding(try region.memory().listOf(W, copied.many));
+}

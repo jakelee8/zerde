@@ -312,7 +312,7 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
     switch (comptime reflect.kindOf(T)) {
         .bool => dest.* = @intFromBool(value),
         .int, .float, .byte_array => dest.* = value,
-        .timestamp => dest.* = try timestampOf(value),
+        .timestamp => try putTime(dest, value),
         .text => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value) else value),
         .byte_string, .raw => dest.* = try spanOf(base, if (copy) try allocator.dupe(u8, value.bytes) else value.bytes),
         .list => {
@@ -348,9 +348,12 @@ fn toWireInto(comptime T: type, comptime copy: bool, allocator: Allocator, base:
     }
 }
 
-fn timestampOf(value: Instant) Error!Timestamp {
+/// Writes a time into its layout field by field: the layout has padding, which an assignment of the whole struct would fill
+/// with whatever a temporary holds.
+fn putTime(dest: *Timestamp, value: Instant) Error!void {
     const parts = try value.split();
-    return .{ .seconds = parts.seconds, .nanoseconds = parts.nanoseconds };
+    dest.seconds = parts.seconds;
+    dest.nanoseconds = parts.nanoseconds;
 }
 
 /// The limits a rebuild holds to for `encode`: the ones a read of the same type under `read_cfg` applies to what it builds, so the arena
@@ -602,9 +605,14 @@ pub const WireSink = struct {
         return switch (comptime reflect.kindOf(T)) {
             .bool => @intFromBool(value),
             .@"packed" => @intCast(meta.packedToInt(T, value)),
-            .timestamp => try timestampOf(value),
+            .timestamp => comptime unreachable,
             else => value,
         };
+    }
+
+    /// `dest` is zeroed already (`fresh`, `someDest`, `unionDest`).
+    pub fn timestamp(_: WireSink, dest: *Timestamp, value: Instant) !void {
+        try putTime(dest, value);
     }
 
     pub fn text(self: WireSink, comptime _: type, bytes: []const u8) !Span {
@@ -1182,8 +1190,11 @@ fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool) u64 
     @setEvalBranchQuota(1_000_000);
     var total: u64 = 0;
     switch (comptime reflect.kindOf(T)) {
+        // A rebuild makes the array of a literal's type, and a slice aliases the copy that the read made.
         .text => if (!rebuilt) {
             total += value.len;
+        } else if (comptime @typeInfo(T).pointer.size == .one) {
+            total += @sizeOf(@typeInfo(T).pointer.child);
         },
         .byte_string, .raw => if (!rebuilt) {
             total += value.bytes.len;

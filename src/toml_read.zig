@@ -343,16 +343,23 @@ const Parser = struct {
         };
     }
 
-    /// Whether a date (`1979-`) or a time (`07:`) starts here, where a number could.
-    fn startsDateTime(self: *const Parser) bool {
-        const rest = self.input[self.index..];
-        return rest.len > 4 and (rest[2] == ':' or (rest[4] == '-' and std.ascii.isDigit(rest[3])));
+    /// Whether the run of digits at `start` ends as the year of a date (`1979-`) or the hour of a time (`07:`) does, which
+    /// no number goes on with.
+    fn opensDateTime(self: *const Parser, start: usize) bool {
+        var at = start;
+        while (at < self.input.len and std.ascii.isDigit(self.input[at])) at += 1;
+        if (at == self.input.len) return false;
+        return switch (self.input[at]) {
+            '-' => at - start == 4,
+            ':' => at - start == 2,
+            else => false,
+        };
     }
 
-    noinline fn parseDateTime(self: *Parser) Error!Node {
-        const start = self.index;
+    /// The date, time or date-time at `start`.
+    noinline fn parseDateTime(self: *Parser, start: usize) Error!Node {
         const found = try scanDateTime(self.input[start..]);
-        self.index += found.len;
+        self.index = start + found.len;
         return .{ .datetime = .{ .text = self.input[start..self.index], .offset = found.offset } };
     }
 
@@ -416,11 +423,6 @@ const Parser = struct {
         const negative = self.peek() == '-';
         const signed = negative or self.peek() == '+';
         if (signed) _ = self.consume();
-        // A date or a time starts as a number does, without a sign.
-        if (!signed and self.startsDateTime()) {
-            @branchHint(.cold);
-            return self.parseDateTime();
-        }
 
         const first = self.peek() orelse return error.UnexpectedEndOfInput;
         if (first == 'i' or first == 'n') return self.parseSpecialFloat(negative);
@@ -442,31 +444,44 @@ const Parser = struct {
 
         var is_float = false;
         switch (first) {
-            '0' => _ = self.consume(),
+            // A date or a time starts as a number does, and the byte that ends its first digits tells it from one
+            // (`opensDateTime`, which a sign does not pass). Behind a leading zero a digit goes on in a date or a time alone.
+            '0' => {
+                _ = self.consume();
+                if (self.peek()) |c| if (std.ascii.isDigit(c) and self.opensDateTime(start)) return self.parseDateTime(start);
+            },
             '1'...'9' => try self.scanDigits(10),
             else => return error.InvalidNumber,
         }
 
-        if (self.peek() == '.') {
-            is_float = true;
-            _ = self.consume();
-            try self.scanDigits(10);
-        }
-
-        if (self.peek()) |c| {
-            if (c == 'e' or c == 'E') {
+        // One switch on the byte that ends the first digits: a fraction, an exponent, or the rest of a date or a time.
+        if (self.peek()) |next| switch (next) {
+            '.' => {
                 is_float = true;
                 _ = self.consume();
-                if (self.peek()) |sign| {
-                    if (sign == '+' or sign == '-') _ = self.consume();
-                }
                 try self.scanDigits(10);
-            }
-        }
+                if (self.peek()) |c| if (c == 'e' or c == 'E') try self.scanExponent();
+            },
+            'e', 'E' => {
+                is_float = true;
+                try self.scanExponent();
+            },
+            '-', ':' => if (self.opensDateTime(start)) return self.parseDateTime(start),
+            else => {},
+        };
 
         const text = self.input[start..self.index];
         if (is_float) return .{ .float = text };
         return .{ .integer = try parseInteger(text, 10) };
+    }
+
+    /// The exponent of a float, whose `e` is next.
+    fn scanExponent(self: *Parser) Error!void {
+        _ = self.consume();
+        if (self.peek()) |sign| {
+            if (sign == '+' or sign == '-') _ = self.consume();
+        }
+        try self.scanDigits(10);
     }
 
     /// `inf` or `nan`, the sign (if any) consumed by the caller.

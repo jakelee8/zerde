@@ -1049,7 +1049,7 @@ fn omitField(comptime SerializerType: type, comptime T: type, comptime field_nam
 /// The walk is destination-passing: a value is read into the `*Of(T)` the caller gives, so what a container has
 /// built so far is in the destination and not in a frame of the walk, which is what lets a resumable read
 /// (`ReadLevel`) stop in the middle of one. A sink has `Of(T)`, the type of the result for `T`, and `scalar`,
-/// `text`, `textOf`, `literal`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
+/// `timestamp`, `text`, `textOf`, `literal`, `bytesOf`, `list`, `someDest`, `none`, `enumOf`, `unionDest`, `unionVoid`, `fromDefault`, `fresh`, `check` and
 /// `free`, as `TypedSink` shows. `fresh` is called on the new destinations of a read (the root, the items of a list or a sorted
 /// map) before anything is read into them, so a layout that leaves this process can zero its padding there.
 pub const TypedSink = struct {
@@ -1059,6 +1059,11 @@ pub const TypedSink = struct {
 
     pub fn scalar(_: TypedSink, comptime T: type, value: T) !T {
         return value;
+    }
+
+    /// A time, put into the destination: a layout with padding writes its fields, so that the padding keeps what `fresh` put there.
+    pub fn timestamp(_: TypedSink, dest: *Timestamp, value: Timestamp) !void {
+        dest.* = value;
     }
 
     /// A string field, `bytes` being the input's own bytes, the reader's rewritten ones, or a copy.
@@ -1339,7 +1344,7 @@ pub fn deserializeValue(
         .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
             if (T == Timestamp) {
-                dest.* = try s.scalar(T, try readTimestamp(allocator, deserializer, rc));
+                try s.timestamp(dest, try readTimestamp(allocator, deserializer, rc));
             } else if (comptime isNativeItem(T)) {
                 if (!@hasDecl(DeserializerType, "native_format") or DeserializerType.native_format != T.zerde_native) {
                     @compileError("format " ++ @typeName(DeserializerType) ++ " cannot read a " ++ @typeName(T) ++ ", an item of " ++ @tagName(T.zerde_native));
