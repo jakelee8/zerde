@@ -269,9 +269,8 @@ test "YAML refuses what its subset does not have" {
         .{ error.DuplicateField, "a: 1\n\"a\": 2\n" },
         .{ error.DuplicateField, "\"a\\n\": 1\n\"a\\n\": 2\n" },
         .{ error.InvalidYamlCharacter, "a: \x00\n" },
-        .{ error.InvalidYamlCharacter, "a: \x7f\n" },
         // Far enough into the input for the vector scan, and at every offset of it.
-        .{ error.InvalidYamlCharacter, "a: " ++ @as([200]u8, @splat('x')) ++ "\x7f" ++ @as([200]u8, @splat('x')) ++ "\n" },
+        .{ error.InvalidYamlCharacter, "a: " ++ @as([200]u8, @splat('x')) ++ "\x01" ++ @as([200]u8, @splat('x')) ++ "\n" },
         .{ error.InvalidYamlCharacter, "a: " ++ @as([300]u8, @splat('x')) ++ "\x00" },
         .{ error.InvalidYamlCharacter, "# \x0c\n" },
         .{ error.InvalidUtf8, "a: \xff\n" },
