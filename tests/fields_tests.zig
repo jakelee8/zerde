@@ -582,7 +582,7 @@ test "a type with an encode hook takes bytes, whatever its kind, for its encoder
 }
 
 test "a packed struct that its hook writes is no integer on the wire, so the rules of one do not hold for it" {
-    const Hooked = packed struct(u64) {
+    const Hooked = packed struct(usize) {
         n: usize,
         pub const serde = .{ .bytes = .base64 };
         pub fn zerdeEncode(_: @This(), encoder: anytype) !void {
