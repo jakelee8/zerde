@@ -486,6 +486,18 @@ test "YAML reads .inf and .nan as floats, a hex integer with an E as an integer,
     try std.testing.expectEqual(@as(f64, 1.5), (try zerde.parseSlice(zerde.yaml, Doc, allocator, "y: 1e999\nx: 1.5\n")).x);
 }
 
+test "YAML reads a number prefix in lower case, and a sign only before 0x and 0b" {
+    // PyYAML writes these strings plain.
+    for ([_][]const u8{ "0X1A", "0O7", "0B11", "-0X1A", "+0B11", "+0o7", "-0o7" }) |word| {
+        var source: [32]u8 = undefined;
+        const text = try zerde.parseSlice(zerde.yaml, struct { x: []const u8 }, allocator, try std.fmt.bufPrint(&source, "x: {s}\n", .{word}));
+        defer allocator.free(text.x);
+        try std.testing.expectEqualStrings(word, text.x);
+    }
+    const numbers = try zerde.parseSlice(zerde.yaml, struct { a: i32, b: i32, c: i32, d: i32, e: i32 }, allocator, "a: 0o17\nb: 0b11\nc: +0x1A\nd: -0b11\ne: 0x1a\n");
+    try std.testing.expectEqualDeep(@TypeOf(numbers){ .a = 15, .b = 3, .c = 26, .d = -3, .e = 26 }, numbers);
+}
+
 test "TOML refuses a float too large for its field, and takes an inf literal" {
     const Doc = struct { x: f64 };
     try std.testing.expectError(error.FloatOutOfRange, zerde.parseSlice(zerde.toml, Doc, allocator, "x = 1e999\n"));

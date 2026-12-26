@@ -3,6 +3,10 @@
 `zig build bench-wire -Doptimize=ReleaseFast` decodes a commit of effects with `zerde.wire.decode`, in strict CBOR and in JSON (bytes as base64, the text with its escapes). The commit has a put for every 24 lines of `bench/common.zig`, `vendor/zig-bson/src/root.zig` and `bench/BIN.md`, and a delete after each seventh put. The corpus is this repository's own text, so its size follows the files: compare rows by bytes and effects, not by totals alone. "Arena used" is `end_index` when the decode is done, "peak" is the furthest byte written, and "bound" is `wire.maxArenaSize`.
 Time is ns for one decode, over 200 decodes, in two runs back to back under `flock` at load about 2. The corpus changes when the files it reads change, so each section compares only its own before and after, measured in the same session on the same input.
 
+## 2026-12-25 - 935e175
+
+The "render whole" row allocates from `std.heap.smp_allocator`. It allocated from the page allocator for each commit, so most of its time was system calls, and its ratio to the windowed render said nothing about the two renders. The host was too busy to record times.
+
 ## 2026-11-24 - 3bd3e6a
 
 New rows: the decode in chunks and the render in windows, against the whole-input versions, on the fixed corpus of the `2026-11-23 - e343755` section (301,382 B of strict CBOR, 195 effects; 358,403 B of JSON). The runs were under `flock` on a shared machine, so read the ratios, not the absolute times: the unchanged whole decode moved between 38 and 64 µs across three runs.
@@ -12,11 +16,11 @@ New rows: the decode in chunks and the render in windows, against the whole-inpu
 |`wire.decode`, whole input, spans into it|arena 5,462 B (input held whole)|39.4, 63.8, 38.4 µs|
 |`wire.Resumable`, chunks of 4, 16, 64 KiB|region 301,548 B (every string copied), state 9,624 B|about 2.0x of the whole (1.2x in the noisy run)|
 |`wire.StreamResumable`, chunks of 4 and 64 KiB (strings left in the stream)|region 5,460 B (the arrays only; bound 114,947 B)|1.7 to 1.9x of the whole, two runs|
-|pull reader into `json.valueWriter`, whole|358,403 B output buffer, plus a buffer per open map|8.9 to 9.9 ms|
-|`resumable.Render`, windows of 4, 16, 64 KiB|the window, state 3,408 B|0.30 to 0.46 ms (0.03 to 0.05x)|
+|pull reader into `json.valueWriter`, whole|358,403 B output buffer, plus a buffer per open map|8.9 to 9.9 ms, most of it system calls of the page allocator (see `935e175`), so it compares with no other row|
+|`resumable.Render`, windows of 4, 16, 64 KiB|the window, state 3,408 B|0.30 to 0.46 ms|
 
 - The chunked decode copies the strings, so its region is about the size of the input. `wire.StreamResumable` leaves them in the stream.
-- The windowed render is far faster than the whole render because it buffers and sorts nothing. Window size makes no measurable difference.
+- The windowed render is faster than the whole render because it buffers and sorts nothing. Window size makes no measurable difference.
 - The destination-passing typed read (every format) measured the same as before within the spread. The comparison used the bench-cbor, bench-json and bench-wire decode rows, base against this tree, alternating. The bench-memory output is identical.
 
 ## 2026-11-23 - e343755

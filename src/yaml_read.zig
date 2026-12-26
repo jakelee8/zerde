@@ -137,7 +137,8 @@ const Start = union(enum) {
 };
 
 /// A block collection that is being read. The parser keeps them in a stack of its own, so that the depth of a document, which
-/// its writer chooses, takes none of the thread's stack.
+/// its writer chooses, takes none of the thread's stack. Recursion, also with the leaf steps out of the recursive frame,
+/// takes 216 KiB of stack or more for 128 block mappings.
 const Block = union(enum) {
     mapping: Mapping,
     sequence: Sequence,
@@ -271,7 +272,7 @@ const Parser = struct {
     /// Reads the node that starts on the line at hand, when it is a scalar or a flow collection. Of a block collection it says
     /// only how it starts, and the line stays at hand. A scalar that goes over more than one line has its further lines
     /// indented by at least `min_indent`.
-    fn readNode(self: *Parser, min_indent: usize) Error!BlockStep {
+    inline fn readNode(self: *Parser, min_indent: usize) Error!BlockStep {
         const line = self.current.?;
         const value = switch (line.content[0]) {
             // A block scalar and a tagged one are no keys.
@@ -317,7 +318,7 @@ const Parser = struct {
 
     /// Reads entries of `mapping`, from its first or behind the nested `value` of the one before, up to the next block
     /// collection or to the end.
-    fn readEntries(self: *Parser, mapping: *Mapping, from: union(enum) { first: Start, value: Node }) Error!BlockStep {
+    inline fn readEntries(self: *Parser, mapping: *Mapping, from: union(enum) { first: Start, value: Node }) Error!BlockStep {
         const indent = mapping.indent;
         var next: ?Start = switch (from) {
             .first => |first| first,
@@ -435,7 +436,7 @@ const Parser = struct {
     }
 
     /// Reads items of `sequence`, after the nested `item` when there is one, up to the next block collection or to the end.
-    fn readItems(self: *Parser, sequence: *const Sequence, item: ?Node) Error!BlockStep {
+    inline fn readItems(self: *Parser, sequence: *const Sequence, item: ?Node) Error!BlockStep {
         const indent = sequence.indent;
         if (item) |value| try self.storage.addItem(sequence.array, value);
         while (self.current) |line| {
@@ -1041,8 +1042,8 @@ const Parser = struct {
         return input[start..end];
     }
 
-    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A control character other than a
-    /// tab is refused.
+    /// Where the line that starts at `start` ends: at its break, or at the end of the input. A C0 control character other than
+    /// a tab is refused.
     inline fn lineEnd(self: *Parser, start: usize) Error!usize {
         const input = self.input;
         var end = findControl(input, start);
@@ -1061,18 +1062,17 @@ inline fn afterBreak(input: []const u8, end: usize) usize {
     return end + 1 + @intFromBool(end + 1 < input.len and input[end] == '\r' and input[end + 1] == '\n');
 }
 
-/// The index of the first control character, DEL included, at or after `from`, or the length of `bytes`.
+/// The index of the first C0 control character at or after `from`, or the length of `bytes`.
 fn findControl(bytes: []const u8, from: usize) usize {
     var index = from;
     if (std.simd.suggestVectorLength(u8)) |len| {
         while (index + len <= bytes.len) : (index += len) {
             const chunk: @Vector(len, u8) = bytes[index..][0..len].*;
-            const low = chunk < @as(@Vector(len, u8), @splat(' '));
-            const found: @Int(.unsigned, len) = @bitCast(low | (chunk == @as(@Vector(len, u8), @splat(127))));
+            const found: @Int(.unsigned, len) = @bitCast(chunk < @as(@Vector(len, u8), @splat(' ')));
             if (found != 0) return index + @ctz(found);
         }
     }
-    while (index < bytes.len and bytes[index] >= ' ' and bytes[index] != 127) index += 1;
+    while (index < bytes.len and bytes[index] >= ' ') index += 1;
     return index;
 }
 
@@ -1186,8 +1186,9 @@ fn isSequenceLine(content: []const u8) bool {
 /// What a plain scalar is: the one rule for the reader and for the writer's quoting (`yaml.zig` `isPlainScalarString`), so a
 /// string that reads back as anything else is quoted. `null` (`null`, `Null`, `NULL`, `~` or nothing), a bool (`true` and
 /// `false`, also capitalized and in capitals), a bool word (`y`, `yes`, `on`, `n`, `no`, `off` in any case: a string that a
-/// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`: a hex integer is tried first, because its digits include
-/// `e` and `E`, which make a decimal text look like a float), a float (a decimal text with `.`, `e` or `E` that `float_text.isDecimal`
+/// `bool` field also reads), an integer (decimal, or `0x`/`0o`/`0b`, the prefix in lower case and a sign only before `0x` and
+/// `0b`: a hex integer is tried first, because its digits include `e` and `E`, which make a decimal text look like a float), a
+/// float (a decimal text with `.`, `e` or `E` that `float_text.isDecimal`
 /// takes), a float word (the YAML 1.2 core schema's `.inf`, `-.inf`, `+.inf` and `.nan` spellings), or else a string. An
 /// integer that does not fit `i128` is no string: the reader refuses it.
 pub const Scalar = union(enum) {
@@ -1213,14 +1214,21 @@ pub fn classifyScalar(text: []const u8) Scalar {
     if (parseNull(text)) return .null;
     if (parseBool(text)) |value| return .{ .bool = value };
     if (parseBoolWord(text)) |value| return .{ .bool_word = value };
-    // A hex text is an integer or nothing: `parseFloat` would take `0x1.8`, which YAML does not have.
-    const hex = hasHexPrefix(text);
-    if (!hex) {
-        if (specialFloat(text)) |value| return .{ .float_word = value };
-        for (text) |char| switch (char) {
-            '.', 'e', 'E' => return if (float_text.isDecimal(text)) .float else .string,
-            else => {},
-        };
+    const digits = withoutSign(text);
+    const prefix: u8 = if (digits.len > 2 and digits[0] == '0') digits[1] else 0;
+    switch (prefix) {
+        // The core schema writes a prefix in lower case, and PyYAML writes the strings `0X1A`, `-0B1` and `+0o7` plain.
+        'X', 'O', 'B' => return .string,
+        'o' => if (digits.len != text.len) return .string,
+        // A hex text is an integer or nothing: `parseFloat` would take `0x1.8`, which YAML does not have.
+        'x' => {},
+        else => {
+            if (specialFloat(text)) |value| return .{ .float_word = value };
+            for (text) |char| switch (char) {
+                '.', 'e', 'E' => return if (float_text.isDecimal(text)) .float else .string,
+                else => {},
+            };
+        },
     }
     const value = std.fmt.parseInt(i128, text, 0) catch |err| {
         // The overflow may come before the character that makes the text no number.
@@ -1229,18 +1237,12 @@ pub fn classifyScalar(text: []const u8) Scalar {
     return .{ .integer = value };
 }
 
-/// Whether `text` is `0x` or `0X`, after an optional sign.
-fn hasHexPrefix(text: []const u8) bool {
-    const digits = withoutSign(text);
-    return digits.len > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X');
-}
-
 /// Whether `text` is nothing but the digits of an integer, after its sign and base prefix.
 fn isDigits(text: []const u8) bool {
     var digits = withoutSign(text);
     var base: u8 = 10;
     if (digits.len > 2 and digits[0] == '0') {
-        base = switch (std.ascii.toLower(digits[1])) {
+        base = switch (digits[1]) {
             'x' => 16,
             'o' => 8,
             'b' => 2,
@@ -1260,7 +1262,7 @@ fn withoutSign(text: []const u8) []const u8 {
 }
 
 /// `.inf`, `.Inf`, `.INF` with an optional sign, and `.nan`, `.NaN`, `.NAN`: the float words of the YAML 1.2 core schema.
-fn specialFloat(text: []const u8) ?f64 {
+inline fn specialFloat(text: []const u8) ?f64 {
     const infinity = [_][]const u8{ ".inf", ".Inf", ".INF" };
     const not_a_number = [_][]const u8{ ".nan", ".NaN", ".NAN" };
     const negative = text.len > 0 and text[0] == '-';

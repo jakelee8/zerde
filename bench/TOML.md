@@ -37,9 +37,20 @@ The current large case produces a canonical parse input of about `68.89 MiB`, wi
 
 Runs before `8ba2955` used the older write-only harness, so the new parse numbers are not comparable to those entries.
 
+## 2026-12-25 - 45cfaca
+
+Changes since previous run: a float is converted one time, from its text to the type that the read asks for. A parse of the two smaller documents counts 3% to 4% fewer instructions than by `48f165a`, and writes count the same.
+
+Base is `48f165a`; tip is `45cfaca`. `309d39d`, the parser before the reader's last extension, is the reference. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. The host was at a load average above 14, so no time or cycle figure is recorded. The figures are user-mode instructions of one parse into the benchmark's types, counted by the processor, the lowest of 20 runs.
+
+| Document | `309d39d` | Base | Tip | Tip / base |
+| --- | ---: | ---: | ---: | ---: |
+| small, 3 KB | 177,981 | 189,040 | 181,396 | 0.96 |
+| medium, 0.7 MB | 41,781,395 | 44,200,606 | 42,913,629 | 0.97 |
+
 ## 2026-12-25 - 75ae4ff
 
-Changes since previous run: the reader takes TOML 1.1 except dates and times, which adds inline tables and the literal and multi-line strings, and its walk along a dotted path is new. `max_items` bounds its tree. A parse takes 9% to 10% longer, and the cause is not known. For a document of some 4 KB, the processor counted 263,356 user-mode instructions for a parse by the base and 263,928 by the tip, 0.2% more. Writes are level.
+Changes since previous run: the reader takes TOML 1.1 except dates and times, which adds inline tables and the literal and multi-line strings, and its walk along a dotted path is new. `max_items` bounds its tree. A parse takes 9% to 10% longer, because the parser converted each float to `f64` and the read converted its text again for a field of another width, such as `f32`. For a document of some 4 KB with few `f32` fields, the processor counted 263,356 user-mode instructions for a parse by the base and 263,928 by the tip, 0.2% more; that count does not hold for a document with many. Writes are level.
 
 Base is `309d39d`; tip is `75ae4ff`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench toml`, base and tip in turn, each started at a load average below 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `zig-toml` rows are the control. The `zig-toml` write moved by up to 7% although its code did not change, so the place of code in the binary can account for a difference of that size.
 

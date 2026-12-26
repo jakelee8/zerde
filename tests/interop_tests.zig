@@ -467,3 +467,15 @@ test "a BSON integer field takes the double that JavaScript sends a large number
     try expectRefused(zerde.bson, struct { a: u64 }, error.UnexpectedType, &hex("10000000016100010000000000404300"));
     try expectRefused(zerde.bson, struct { a: u64 }, error.UnexpectedType, &hex("10000000016100000000000000f87f00"));
 }
+
+test "what YAML encoders write raw outside the printable characters of YAML is read" {
+    const Doc = struct { a: []const u8 };
+    // goccy/go-yaml 1.19.2: yaml.Marshal(map[string]string{"a": "x\x7f\u0080\u009f\ufffe\uffffy"})
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\x7f\u{80}\u{9f}\u{fffe}\u{ffff}y" }, "a: x\x7f\u{80}\u{9f}\u{fffe}\u{ffff}y\n");
+    // yaml-rust2 0.10.4: YamlEmitter::dump of a hash with the value "x\u{80}y", and with "x\u{fffe}y"
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{80}y" }, "---\na: x\u{80}y");
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{fffe}y" }, "---\na: x\u{fffe}y");
+    // npm yaml 2.9.1: YAML.stringify({ a: "x\ufffey" }), and ({ a: "x\x80y" })
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{fffe}y" }, "a: x\u{fffe}y\n");
+    try expectRead(zerde.yaml, Doc, .{ .a = "x\u{80}y" }, "a: \"x\u{80}y\"\n");
+}
