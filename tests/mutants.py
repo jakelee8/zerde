@@ -2158,10 +2158,6 @@ class Worker(threading.Thread):
                 raise Stopped
         return process.returncode, output
 
-    def order(self, name, hint):
-        """The parts and filters to try for a mutant of the file `name`: what killed it last time, its part, and then every part. The order of the parts
-        starts with what this run found, since new mutants stand beside new tests. Then come those that kill mutants of the same file, and then the short
-        `compile-fail` ones."""
     def order(self, mutant, hint):
         """The parts and filters to try for `mutant`: what killed it last time, its part, and then every part. The order of the parts starts with what
         this run found, since new mutants stand beside new tests. Then come those that kill mutants of the same file. The many `compile-fail` parts
@@ -2174,7 +2170,6 @@ class Worker(threading.Thread):
         same_file, all_files = self.shared.kills[name], self.shared.kills[None]
         with self.shared.lock:
             now = {part: (-self.shared.kills_now[name][part], -self.shared.kills_now[None][part]) for part in self.parts}
-        for part in sorted(self.parts, key=lambda part: (now[part], -same_file[part], not part.startswith("test-compile-fail-"), -all_files[part], part)):
         for part in sorted(self.parts, key=lambda part: (now[part], -same_file[part], part.startswith("test-compile-fail-") != refuses, -all_files[part], part)):
             yield part, None
 
