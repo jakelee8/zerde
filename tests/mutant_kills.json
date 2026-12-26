@@ -1758,6 +1758,7 @@
   "f29201b31f14ca86": ["test-slow_chunks", "mutated inputs read in pieces as they read whole: the same value, or the same error"],
   "f2a4335e2be45db4": ["test-resumable_tests", "a gather encode refuses a short skeleton or list, bytes below its base, and a reference outside the memory"],
   "f2af5f23e7fe3e6b": ["test-cbor_keys_tests", "JSON refuses a repeated member, declared or not, at any depth"],
+  "f2d737e87d4feba2": ["test-compile-fail-untagged_rename_write", null],
   "f2e24b785b4caf2f": ["test-yaml_suite", "YAML suite: CVW2"],
   "f30bd836d0df925e": ["test-chunks_tests", "a resumable read keys a struct by its encoded key, and orders a key that is none of its fields as the whole read does"],
   "f311305a58e6bf2b": ["test-yaml_tests", "a YAML !!binary scalar is base64 that byte fields take"],
