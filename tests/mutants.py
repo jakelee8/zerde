@@ -1989,8 +1989,9 @@ class Run:
             groups[hint if hint and hint[1] else index].append(index)
         self.groups = iter(groups.values())
         self.found = {}
-        # How many mutants each part kills: of one source file, and of all.
+        # How many mutants each part kills, of one source file and of all: in earlier runs, and in this one.
         self.kills = collections.defaultdict(collections.Counter)
+        self.kills_now = collections.defaultdict(collections.Counter)
         for mutant in MUTANTS:
             if hint := self.hints.get(hint_key(mutant)):
                 self.kills[mutant[0]][hint[0]] += 1
@@ -2014,6 +2015,8 @@ class Run:
             if hint:
                 self.killed.add(index)
                 self.found[hint_key(mutant)] = hint
+                self.kills_now[mutant[0]][hint[0]] += 1
+                self.kills_now[None][hint[0]] += 1
 
     def stop(self, failure=None):
         with self.lock:
@@ -2087,15 +2090,19 @@ class Worker(threading.Thread):
                 raise Stopped
         return process.returncode, output
 
-    def order(self, name, hint):
-        """The parts and filters to try for a mutant of the file `name`: what killed it last time, its part, and then every part, those first that
-        kill mutants of the same file, then the short `compile-fail` ones."""
+    def order(self, mutant, hint):
+        """The parts and filters to try for `mutant`: what killed it last time, its part, and then every part. The order of the parts starts with what
+        this run found, since new mutants stand beside new tests. Then come those that kill mutants of the same file. The many `compile-fail` parts
+        come first of the others for a mutant that touches a compile error, and last for any other, which they seldom kill."""
+        name, refuses = mutant[0], "compileError" in "".join(mutant)
         if hint:
             yield hint
             if hint[1]:
                 yield hint[0], None
         same_file, all_files = self.shared.kills[name], self.shared.kills[None]
-        for part in sorted(self.parts, key=lambda part: (-same_file[part], not part.startswith("test-compile-fail-"), -all_files[part], part)):
+        with self.shared.lock:
+            now = {part: (-self.shared.kills_now[name][part], -self.shared.kills_now[None][part]) for part in self.parts}
+        for part in sorted(self.parts, key=lambda part: (now[part], -same_file[part], part.startswith("test-compile-fail-") != refuses, -all_files[part], part)):
             yield part, None
 
     @contextlib.contextmanager
@@ -2146,7 +2153,7 @@ class Worker(threading.Thread):
         """The verdict on a mutant, and the part and the filter that killed it, or None."""
         mutant = MUTANTS[index]
         with self.source(mutant) as (text, mutated, fails):
-            for part, test in self.order(mutant[0], self.shared.hints.get(hint_key(mutant))):
+            for part, test in self.order(mutant, self.shared.hints.get(hint_key(mutant))):
                 if part not in self.parts or (output := fails(mutated, "cache", part, test)) is None:
                     continue
                 for hint in dict.fromkeys(filter(None, (named_test(output, self.parts), (part, None)))):
