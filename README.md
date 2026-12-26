@@ -65,7 +65,7 @@ pub fn main() !void {
 | MessagePack | yes | yes | yes | yes | Typed MessagePack path |
 | JSON | yes | yes | yes | yes | Fully typed fast path, benchmarked against `std.json`; canonical form of RFC 8785 (JCS) |
 | ZON | yes | yes | yes | no | Typed ZON path, benchmarked against `std.zon`; slice parse currently owns decoded strings |
-| TOML | yes | yes | yes | yes | Reads TOML 1.1 without dates and times, writes TOML 1.0: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
+| TOML | yes | yes | yes | yes | Reads TOML 1.1, writes TOML 1.0: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
 | CBOR | yes | yes | yes | yes | Default write, or the deterministic encoding of RFC 8949 §4.2.1 (`WriteConfig.deterministic`); lenient or strict read |
 | YAML | yes | yes | yes | yes | A subset of YAML 1.2: see [What the TOML and YAML readers accept](docs/formats.md#what-the-toml-and-yaml-readers-accept) |
 
@@ -156,7 +156,7 @@ Then use it like:
 
 It currently supports `json`, `zon`, `toml`, `yaml`, `cbor`, `bson`, and `msgpack`. `--canonical` with `--to json` writes RFC 8785 text (see [Canonical JSON](docs/formats.md#canonical-json-rfc-8785)); `--help` says which numbers it refuses. `--max-output BYTES` bounds the output (`error: OutputTooLarge`). Set it for input that is not trusted: YAML can take some 130 times the bytes of a JSON input and 260 times those of a MessagePack one. For BSON and `--canonical` it bounds the output and not the memory, because these writes build the document first.
 
-When the input does not parse, or the output format cannot hold the value, it prints `error: NAME` to stderr, writes nothing to stdout and exits with status 1. The same rules hold for a write of a `zerde.Value`: a null has no form in TOML (`error.TomlNullUnsupported`), an infinity or a NaN none in JSON (`error.NonFiniteFloat`), a key with a NUL byte none in BSON and ZON (`error.InvalidBsonKey`, `error.InvalidZonKey`), and text is UTF-8 everywhere (`error.InvalidUtf8`).
+When the input does not parse, or the output format cannot hold the value, it prints `error: NAME` to stderr, writes nothing to stdout and exits with status 1. The same rules hold for a write of a `zerde.Value`: an item of one format, such as a BSON ObjectId, has none in another (`error.NativeValue`), a null has no form in TOML (`error.TomlNullUnsupported`), an infinity or a NaN none in JSON (`error.NonFiniteFloat`), a key with a NUL byte none in BSON and ZON (`error.InvalidBsonKey`, `error.InvalidZonKey`), and text is UTF-8 everywhere (`error.InvalidUtf8`).
 
 ## Memory and ownership
 

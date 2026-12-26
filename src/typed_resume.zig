@@ -19,6 +19,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
+const Timestamp = @import("timestamp.zig").Timestamp;
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const cbor = @import("cbor.zig");
@@ -223,6 +224,14 @@ fn shortKey(deserializer: anytype, comptime cap: usize, comptime check_text: boo
     return switch (try shortText(deserializer, cap, check_text, rc)) {
         .text => |bytes| .{ .text = bytes },
         .long => .long,
+    };
+}
+
+/// A time: its text, which a strict read takes in one form only (`Timestamp.parseStrict`).
+pub fn timestamp(deserializer: anytype, rc: anytype) anyerror!Timestamp {
+    return switch (try shortText(deserializer, Timestamp.max_text, true, rc)) {
+        .text => |bytes| Timestamp.parseStrict(bytes),
+        .long => error.NonDeterministicEncoding,
     };
 }
 

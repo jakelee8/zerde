@@ -119,6 +119,7 @@ It holds more than any form does. So two functions are the only way between it a
 | Binary format, wire layout | seconds as `i64`, nanoseconds as `u32` | seconds in an `i64` | |
 
 - **Text** is RFC 3339, written as `2026-12-24T19:26:20.5Z`: UTC, `T` and `Z` in capitals, no zeros at the end of the fraction, and no fraction when it is zero. So one instant has one text. A read takes any offset, `t` and `z`, and a space for the `T`. A strict read takes only the written form, and any other is `error.NonDeterministicEncoding`.
+- **A read takes a text of at most 64 bytes,** counted after unescaping, and refuses a longer one (`error.InvalidTimestamp`). The digits of a fraction have no bound of their own, so without one a read would need memory for a text of any length.
 - **A deterministic CBOR write puts out no tag.** The strict encoding of the library has none, and `verifyStrict`, `canonicalize`, `Raw`, `Render` and a strict read by an older schema all rest on that. The type of the field says that the text is a time.
 - **A number without a tag is refused**, because it can be seconds or milliseconds.
 - **Nothing is rounded on a write.** A time with a part below a millisecond is `error.InexactTimestamp` in BSON. `Timestamp.floor(.millisecond)` is the caller's way to state the loss.
@@ -224,7 +225,7 @@ A string is built once, and its bytes come from the input once, so the bound on 
 **Design.** The choice is the serde option `bytes`. `json.ReadConfig.bytes` and `json.WriteConfig.bytes` go. When the type states the choice, its reads and writes cannot differ. When the calls state it, neither can leave it out. `BytesEncoding` gets a fourth value, `list` (an array of integers), moves to `meta.zig` and has no default.
 
 - **Where it is stated, first one first:** for a field by the call, for a field by the type, by the type, by the call. So the choice of the call fills in for the types that state none. It never replaces the choice of a type, because the type's format would then be wrong without an error: a JOSE key states `base64url`, and a message that holds it states `base64`. `rename_all` has the same order today. A field option applies to `[N]u8`, `ByteString` and an optional of one. For the items of a list and the values of a sorted map it goes in `.elem`, as bounds do. It is a compile error on another type. A choice also passes a pointer to one value.
-- **A string literal is text** in JSON, as in CBOR, and needs no choice. MessagePack, BSON and the binary format write it as bytes.
+- **A string literal is text** in every format, in a write and in a read, and needs no choice. Its type, `*const [N:0]u8`, is read from a text of exactly N bytes.
 - **No choice is a compile error,** which names the field and the option, when the format needs one. JSON says so by a declaration of its reader and its writer. Other formats have one form for bytes, so they do not look at the option.
 - **The typed layer hands the choice to the format** as a compile-time argument of `readByteItem` and `emitBytes`. The JSON reader and writer keep no encoding in their state, and the run-time switch goes.
 - **A read** with `list` takes only a list. With another choice it takes that encoding, and a list too (item 3).
