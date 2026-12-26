@@ -381,7 +381,7 @@ pub fn Limited(comptime Format: type, comptime serde_cfg: anytype, comptime read
 }
 
 /// The most containers a read or a rebuild holds open.
-const max_open_containers = 128;
+const max_open_containers = meta.max_nesting;
 
 /// What a rebuild has counted so far.
 const Counts = struct { depth: u64 = 0, items: u64 = 0 };
@@ -586,8 +586,8 @@ fn run(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !Wire(T) {
-    if (comptime meta.hasField(@TypeOf(format_cfg), "max_input_bytes")) {
-        if (input.len > format_cfg.max_input_bytes) return error.InputTooLarge;
+    if (comptime meta.namesLimit(@TypeOf(format_cfg), "max_input_bytes")) {
+        if (input.len > format_cfg.limits.max_input_bytes) return error.InputTooLarge;
     }
     const regions = [2][]const u8{ input, arena.buffer };
     const sink: WireSink = .{ .base = base, .memory = .{ .base = base, .regions = &regions }, .arena = arena };
@@ -873,7 +873,7 @@ const Limits = struct {
 };
 
 fn optionalOf(comptime cfg: anytype, comptime name: []const u8) ?u64 {
-    return if (meta.hasField(@TypeOf(cfg), name)) @as(u64, @field(cfg, name)) else null;
+    return if (meta.namesLimit(@TypeOf(cfg), name)) @as(u64, meta.limitOf(cfg, name)) else null;
 }
 
 fn limitsOf(comptime Format: type, comptime format_cfg: anytype) Limits {
@@ -884,7 +884,7 @@ fn limitsOf(comptime Format: type, comptime format_cfg: anytype) Limits {
         .max_items = optionalOf(format_cfg, "max_items"),
         .max_string_len = optionalOf(format_cfg, "max_string_len"),
         .max_input_bytes = optionalOf(format_cfg, "max_input_bytes"),
-        .max_depth = if (meta.hasField(@TypeOf(format_cfg), "max_depth")) @min(@field(format_cfg, "max_depth"), max_open_containers) else max_open_containers,
+        .max_depth = meta.limitOf(format_cfg, "max_depth"),
         .strict = has_mode and @field(format_cfg, "mode") == cbor.Mode.strict,
     };
 }
@@ -1157,7 +1157,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
     const lists = listsOf(cost, limits, limits.strict);
 
     // Text that is rewritten: from the fields, and, where the input and the items are bounded, from the input.
-    var text = if (cost.text.pool == 0) cost.text.fixed else cost.text.total(bound("max_items", items, "the items of the input"));
+    var text = if (cost.text.pool == 0) cost.text.fixed else cost.text.total(bound("limits.max_items", items, "the items of the input"));
     if (limits.max_input_bytes) |input| {
         // Every byte of a rewritten string comes from the input, once: an escape takes two or more bytes of
         // input for one, chunks only add heads, and base64 decodes to three quarters.
@@ -1179,7 +1179,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
 /// The bytes the lists of `cost` take: from the fields, and, where the items are bounded, from the budget alone. `strict` says that
 /// each list is allocated once, at its exact size.
 fn listsOf(comptime cost: Cost, comptime limits: Limits, comptime strict: bool) u64 {
-    var lists = if (cost.lists.pool == 0) cost.lists.fixed else cost.lists.total(bound("max_items", limits.max_items, "the items of the input"));
+    var lists = if (cost.lists.pool == 0) cost.lists.fixed else cost.lists.total(bound("limits.max_items", limits.max_items, "the items of the input"));
     if (limits.max_items) |budget| if (cost.list_size != 0) {
         const per_item = listPerItem(budget, cost.list_size, cost.list_align, strict);
         lists = @min(lists, per_item * budget);
@@ -1189,7 +1189,7 @@ fn listsOf(comptime cost: Cost, comptime limits: Limits, comptime strict: bool) 
 
 /// The bytes an `amount` of a `Cost` takes: per field, and, for the elements of a list without a `max_len`, per item of the budget.
 fn amountOf(comptime amount: Amount, comptime limits: Limits) u64 {
-    return if (amount.pool == 0) amount.fixed else amount.total(bound("max_items", limits.max_items, "the items of the input"));
+    return if (amount.pool == 0) amount.fixed else amount.total(bound("limits.max_items", limits.max_items, "the items of the input"));
 }
 
 /// The declared default of field `name` of `T` that a read under `limits` can place, or null: one fills only the member a map
@@ -1302,7 +1302,7 @@ fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime eleme
         own.lists.fixed = listBytes(n, @sizeOf(Elem), @alignOf(Elem), true);
         return own.plus(element.times(n));
     }
-    const items = bound("max_items", limits.max_items, "the items of the input");
+    const items = bound("limits.max_items", limits.max_items, "the items of the input");
     own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) + element.lists.fixed;
     own.defaults.pool = element.defaults.fixed + element.defaults.pool;
     own.literals.pool = element.literals.fixed + element.literals.pool;
@@ -1486,7 +1486,7 @@ fn readList(comptime Item: type, comptime bounds: meta.Bounds, comptime element:
     }
     // From the shared budget: each item costs its share of the array and what its own
     // element costs, and one item's worth of what a list nested in it costs.
-    const items = bound("max_items", limits.max_items, "the items of the input");
+    const items = bound("limits.max_items", limits.max_items, "the items of the input");
     own.lists.pool = listPerItem(items, @sizeOf(Item), @alignOf(Item), limits.strict) + element.lists.fixed;
     own.text.pool = element.text.fixed;
     own.defaults.pool = element.defaults.fixed + element.defaults.pool;

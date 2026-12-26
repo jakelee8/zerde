@@ -183,9 +183,9 @@ A read of any bytes ends in a value or an error, in every format. These bounds h
 
 What you set for your own case:
 
-- **The size of the input.** `max_input_bytes` limits a read from a reader (16 MiB by default, 128 MiB for ZON). A slice is in memory already, so measure it before you pass it.
+- **The size of the input.** `limits.max_input_bytes` limits a read from a reader or a stream (16 MiB by default). A slice is in memory already, so measure it before you pass it; a ZON slice alone is bounded, at 128 MiB.
 - **The size of a value.** `max_len`, `min_len`, `max` and `min` on a field ([bounds](docs/schema.md#bounds-and-check)) hold in every format, and a length is checked before its memory is allocated wherever the format states it first.
-- **The size of the whole.** CBOR and JSON also take `max_depth`, `max_items` and `max_string_len` ([limits](docs/formats.md#reader-modes-and-limits)). TOML and YAML take `max_items`: they build a tree of the document, which can take some 80 times its bytes.
+- **The size of the whole.** Every format takes `max_depth`, `max_items` and `max_string_len` in the `limits` of its read config ([limits](docs/formats.md#reader-modes-and-limits)). TOML and YAML build a tree of the document, which can take some 80 times its bytes.
 - **Unknown fields.** They are skipped by default. `deny_unknown_fields` makes them an error.
 - **One encoding only.** A strict CBOR read and `json.verifyCanonical` accept only the canonical form. Use one of them before you compare, hash or sign bytes that somebody else wrote. The bytes of the binary format, MessagePack and BSON are no canonical form.
 

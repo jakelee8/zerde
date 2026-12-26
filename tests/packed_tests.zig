@@ -224,7 +224,7 @@ test "a packed struct decodes into the wire layout in every wire format and in a
         many: []const PackedFlags,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 16, .max_items = 16 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 16, .max_items = 16 } };
     const value: Doc = .{ .flags = .{ .write = true, .level = 3 }, .signed = .{ .high = -9 }, .many = &.{ .{ .read = true }, .{ .level = 7 } } };
     _ = try expectWireChunks(Doc, .{}, read, value);
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
@@ -236,7 +236,7 @@ test "a packed struct decodes into the wire layout in every wire format and in a
         const len = out.written().len;
         @memcpy(region.bytes[0..len], out.written());
         var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..]);
-        const cfg = if (Format == zerde.cbor) read else .{ .max_string_len = 16, .max_items = 16 };
+        const cfg = if (Format == zerde.cbor) read else .{ .limits = .{ .max_string_len = 16, .max_items = 16 } };
         const decoded = try wire.decode(Format, Doc, &arena, region.base(), region.bytes[0..len], .{}, cfg);
         try std.testing.expectEqual(@as(u8, @backingInt(value.flags)), decoded.flags);
         try std.testing.expectEqual(@as(i32, @backingInt(value.signed)), decoded.signed);
@@ -276,7 +276,7 @@ test "a packed struct has its own reflection kind and no members, and a region t
         list: []const i32,
         pub const serde = limits;
     };
-    const read = .{ .max_string_len = 8, .max_items = 32 };
+    const read = .{ .limits = .{ .max_string_len = 8, .max_items = 32 } };
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
         const packed_sizes = comptime wire.regionSizes(Format, WithPacked, .{}, read);
         const int_sizes = comptime wire.regionSizes(Format, WithInt, .{}, read);
@@ -299,7 +299,7 @@ test "a packed struct costs a resumable read and write what an integer costs: no
         maybe: ?u8 = null,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } };
     try std.testing.expectEqual(@sizeOf(zerde.resumable.Decoder(WithInt, .{}, read)), @sizeOf(zerde.resumable.Decoder(WithPacked, .{}, read)));
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
         try std.testing.expectEqual(
@@ -351,7 +351,7 @@ test "a checked struct that holds a text is no fault in a stream read where max_
         pub const serde = .{ .deny_unknown_fields = true };
     };
     // The root, the middle and the checked struct are three levels; a read at two never gets to it.
-    const Stream = wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8, .max_depth = 2 });
+    const Stream = wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 2 } });
     try std.testing.expect(@sizeOf(Stream) > 0);
 }
 
@@ -363,6 +363,6 @@ test "the stream check walk stops at max_depth in a type that recurses" {
             _ = self;
         }
     };
-    const Stream = wire.StreamResumable(Tree, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8, .max_depth = 4 });
+    const Stream = wire.StreamResumable(Tree, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 4 } });
     try std.testing.expect(@sizeOf(Stream) > 0);
 }

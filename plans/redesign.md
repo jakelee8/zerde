@@ -254,13 +254,14 @@ Each `ReadConfig` has `limits: Limits = .{}` in place of its own copies. Each li
 
 - **Items** count as in CBOR: every value, containers included, and every key. The binary format has no keys and counts every value that it reads.
 - **Depth** is a lower number for the bound of 128 that each format has, at the places where that one holds. In TOML these are the arrays and inline tables of the parser, and each table that a read opens.
-- **String length** counts the decoded bytes of a text, a key or a byte string.
+- **String length** counts the decoded bytes of a text, a key or a byte string. Of a native item that a `Value` or a field keeps, the data of a MessagePack extension other than a timestamp, of a BSON binary and of a TOML local time counts whole, as a byte string. Any other counts string by string, as in item 16: each text and byte string inside a CBOR tag, the pattern and the options of a BSON regular expression, the code and the keys of a BSON code with scope. An item of a fixed size, such as an ObjectId, does not count.
+- **Input bytes** bound what is read from a reader or a stream, and `wire.decode` applies them too. A slice is in memory already.
 
 The default and the upper bound of a limit are read from `Limits` in one place, for the readers and for the sizes. A `max_depth` above 128 is a compile error in both.
 
-A call that does not name a limit pays nothing: the reader looks for the name at compile time, as CBOR does now.
+A limit that a call does not name has its default. What a read of a whole input does without a name depends on the limit: the depth is checked in every read; items are counted only when the call names `max_items`, except in TOML and YAML, which count them in every read; JSON, CBOR, TOML and YAML compare `max_string_len` in every read, and MessagePack, BSON, the binary format and ZON only when the call names it; a read from a reader applies `max_input_bytes`, named or not. In TOML and YAML one check where a string enters the document counts its decoded bytes and reports the first string that is too long; a parser compiled for each config would be a second copy in a program with several configs.
 
-ZON has 128 MiB as its default today, for slices too. Its reader gets the common default for a read from a reader. For a slice, 128 MiB stays as a fixed bound inside `zon_read.zig`, because Zig's parser uses 32-bit indexes.
+A ZON read from a reader takes the common default. A ZON slice has a fixed bound of 128 MiB inside `zon_read.zig` and no other, because Zig's parser uses 32-bit indexes.
 
 ## 14. A dynamic write with options
 
@@ -320,7 +321,7 @@ For every step:
 - Each new spelling has a fixture that a real encoder wrote. The test names the encoder, its version and the call that wrote it. The encoders are Go, serde_json, ciborium, toml-rs, rmp-serde, PyYAML, msgpack-python, cbor2, pymongo, `std.zon`, and the npm packages bson and cbor-x. The repository holds the bytes and does not depend on an encoder.
 - Each new branch and each refusal has a mutant, and all mutants are killed.
 - The four test modes, the examples, the transcoder and the benchmark build pass.
-- No benchmark of a usual spelling is slower outside its noise, counted in instructions when the host is busy.
+- No benchmark of a usual spelling is slower outside its noise, counted in instructions when the host is busy. A TOML or YAML parse is the exception, by the checks of item 13.
 
 For single items:
 

@@ -315,7 +315,7 @@ pub fn unionValue(
     }
     inline for (info.field_names, info.field_types, 0..) |name, FieldType, index| {
         if (FieldType != void and level.pick == index) {
-            try typed.deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, false), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+            try typed.deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, false), allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
         }
     }
     // A union is one entry: a second one is not another variant.
@@ -532,7 +532,7 @@ pub fn list(
     }
     while (level.index < level.count) {
         const items = try levelItems(Item, allocator, level);
-        try typed.deserializeElement(s, info.child, &items[level.index], allocator, deserializer, cfg, null, diagnostics, track_diagnostics, level.index, bounds, rc);
+        try typed.deserializeElement(s, info.child, &items[level.index], allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, level.index, bounds, rc);
         level.index += 1;
     }
     deserializer.endContainer();
@@ -562,7 +562,7 @@ pub fn array(
         level.phase = 1;
     }
     while (level.index < info.len) {
-        try typed.deserializeIndexedValue(s, info.child, &dest[level.index], allocator, deserializer, cfg, null, diagnostics, track_diagnostics, level.index, rc);
+        try typed.deserializeIndexedValue(s, info.child, &dest[level.index], allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, level.index, rc);
         level.index += 1;
     }
     deserializer.endContainer();
@@ -588,7 +588,7 @@ pub fn one(
         dest.* = try allocator.create(@TypeOf(s).Of(info.child));
         level.phase = 1;
     }
-    try typed.deserializeValue(s, info.child, @constCast(dest.*), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, rc);
+    try typed.deserializeValue(s, info.child, @constCast(dest.*), allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, rc);
     level.* = .{};
 }
 
@@ -624,7 +624,7 @@ pub fn sortedMap(
             entries[level.index].key = try s.text([]const u8, key);
             level.phase = 2;
         }
-        try typed.deserializeElement(s, T.Value, &entries[level.index].value, allocator, deserializer, cfg, null, diagnostics, track_diagnostics, level.index, bounds, rc);
+        try typed.deserializeElement(s, T.Value, &entries[level.index].value, allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, level.index, bounds, rc);
         level.index += 1;
         level.phase = 1;
     }

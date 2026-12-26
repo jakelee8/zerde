@@ -134,12 +134,12 @@ pub fn check(comptime T: type, comptime serde_cfg: anytype) !void {
     try zerde.serializeWith(cbor, &out.writer, value, serde_cfg, .{ .deterministic = true });
     const input = out.written();
 
-    const limits = .{ .max_string_len = text_len, .max_items = items(T), .max_depth = depth(T) };
-    const lenient = .{ .max_string_len = limits.max_string_len, .max_items = limits.max_items, .max_depth = limits.max_depth, .max_input_bytes = 4096 };
-    const strict = .{ .mode = cbor.Mode.strict, .max_string_len = limits.max_string_len, .max_items = limits.max_items, .max_depth = limits.max_depth };
+    const own = .{ .max_string_len = text_len, .max_items = items(T), .max_depth = depth(T) };
+    const lenient = .{ .limits = .{ .max_string_len = own.max_string_len, .max_items = own.max_items, .max_depth = own.max_depth, .max_input_bytes = 4096 } };
+    const strict = .{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = own.max_string_len, .max_items = own.max_items, .max_depth = own.max_depth } };
     // The limits are the value's own: one less of any refuses it.
-    try std.testing.expectError(error.TooManyItems, zerde.parseSliceWith(cbor, T, allocator, input, serde_cfg, .{ .max_items = limits.max_items - 1 }));
-    try std.testing.expectError(error.CborNestingTooDeep, zerde.parseSliceWith(cbor, T, allocator, input, serde_cfg, .{ .max_depth = limits.max_depth - 1 }));
+    try std.testing.expectError(error.TooManyItems, zerde.parseSliceWith(cbor, T, allocator, input, serde_cfg, .{ .limits = .{ .max_items = own.max_items - 1 } }));
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.parseSliceWith(cbor, T, allocator, input, serde_cfg, .{ .limits = .{ .max_depth = own.max_depth - 1 } }));
 
     inline for (.{ lenient, strict }) |read| {
         const sizes = comptime wire.regionSizes(cbor, T, serde_cfg, read);

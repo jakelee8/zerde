@@ -1,4 +1,4 @@
-//! A limit that MessagePack does not have.
+//! A limit outside `limits`.
 const std = @import("std");
 const zerde = @import("zerde");
 

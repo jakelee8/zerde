@@ -26,7 +26,7 @@ const ValueKind = typed.ValueKind;
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
+    limits: meta.Limits = .{},
     borrow_strings: bool = false,
     /// Skips the UTF-8 check of text and keys, for input that has been checked already.
     trusted_text: bool = false,
@@ -83,13 +83,21 @@ pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) MsgpackSerializ
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !MsgpackDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
-    return MsgpackDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
+    errdefer allocator.free(input);
+    return MsgpackDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg, try countRoot(cfg));
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !MsgpackDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return MsgpackDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
+    return MsgpackDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg, try countRoot(cfg));
+}
+
+/// What is left of `max_items` behind the root; what a container holds is counted at its head.
+fn countRoot(cfg: anytype) error{TooManyItems}!meta.Held(@TypeOf(cfg), "max_items") {
+    var left: meta.Held(@TypeOf(cfg), "max_items") = .of(cfg);
+    try left.take(1);
+    return left;
 }
 
 pub fn MsgpackSerializer(comptime Config: type) type {
@@ -311,31 +319,45 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         index: usize = 0,
         owns_input: bool,
         can_borrow_strings: bool,
-        stack: [128]Container = undefined,
+        stack: [meta.max_nesting]Container = undefined,
         stack_len: usize = 0,
         /// The keys of the maps open, each checked for a repeat when its map closes.
         repeats: repeat.Record(RecordedKey, recordedOrder) = .{},
+        max_depth: meta.Held(Config, "max_depth"),
+        max_string_len: meta.Held(Config, "max_string_len"),
+        /// What is left of `max_items`.
+        items_left: meta.Held(Config, "max_items"),
 
         const Self = @This();
 
-        fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
+        fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config, items_left: meta.Held(Config, "max_items")) Self {
+            return init(allocator, input, cfg, false, items_left);
+        }
+
+        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config, items_left: meta.Held(Config, "max_items")) Self {
+            return init(allocator, input, cfg, true, items_left);
+        }
+
+        inline fn init(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool, items_left: meta.Held(Config, "max_items")) Self {
             return .{
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
-                .owns_input = false,
-                .can_borrow_strings = effectiveBorrowStrings(cfg),
+                .owns_input = owns_input,
+                .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
+                .max_depth = .of(cfg),
+                .max_string_len = .of(cfg),
+                .items_left = items_left,
             };
         }
 
-        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config) Self {
-            return .{
-                .allocator = allocator,
-                .input = input,
-                .cfg = cfg,
-                .owns_input = true,
-                .can_borrow_strings = false,
-            };
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.max_string_len.get();
+        }
+
+        /// Refuses a text, a key or a byte string of `len` bytes.
+        fn checkStringLen(self: *const Self, len: usize) error{StringTooLong}!void {
+            if (len > self.max_string_len.get()) return error.StringTooLong;
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -412,6 +434,8 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             }
             const len = try self.extensionLen(tag);
             const kind: i8 = @bitCast(try self.readByte());
+            // The data of an extension is bytes; that of a timestamp has one of three fixed lengths.
+            if (kind != @as(i8, @bitCast(timestamp_type))) try self.checkStringLen(len);
             const start = self.index;
             try self.skipBytes(len);
             return .{ .type = kind, .data = self.input[start..self.index] };
@@ -576,6 +600,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
         /// Begins the array whose head byte is `tag`, and gives its length.
         fn openArray(self: *Self, tag: u8) !usize {
             const len = try self.boundedLen(tag, .array, 1);
+            try self.items_left.take(len);
             try self.push(.{
                 .kind = .array,
                 .remaining = len,
@@ -612,6 +637,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 return false;
             }
             const len = try self.boundedLen(tag, .map, 2);
+            try self.takeEntries(len);
             try self.push(.{
                 .kind = .object,
                 .remaining = len,
@@ -746,13 +772,15 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 .string => try self.checkText(try self.readBorrowedStringTagged(tag)),
                 .binary => try self.skipBytes(try decodeRawLen(self, tag, .binary)),
                 .array => {
-                    if (depth >= self.stack.len) return error.MsgpackNestingTooDeep;
+                    if (depth >= self.max_depth.get()) return error.MsgpackNestingTooDeep;
                     const len = try decodeContainerLen(self, tag, .array);
+                    try self.items_left.take(len);
                     for (0..len) |_| try self.skipOne(depth + 1);
                 },
                 .map => {
-                    if (depth >= self.stack.len) return error.MsgpackNestingTooDeep;
+                    if (depth >= self.max_depth.get()) return error.MsgpackNestingTooDeep;
                     const len = try decodeContainerLen(self, tag, .map);
+                    try self.takeEntries(len);
                     const first = self.repeats.mark();
                     for (0..len) |_| {
                         const key = try self.skipKey(depth + 1);
@@ -763,8 +791,8 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 },
                 .extension => {
                     const len = try self.extensionLen(tag);
-                    // the type byte, then the data
-                    try self.skipBytes(1);
+                    const kind = try self.readByte();
+                    if (kind != timestamp_type) try self.checkStringLen(len);
                     try self.skipBytes(len);
                 },
                 .invalid => return error.UnexpectedToken,
@@ -802,13 +830,19 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             }
         }
 
+        /// Counts the keys and values of a map of `len` entries, each on its own since their sum can pass a `usize`.
+        fn takeEntries(self: *Self, len: usize) !void {
+            try self.items_left.take(len);
+            try self.items_left.take(len);
+        }
+
         fn skipBytes(self: *Self, len: usize) !void {
             if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
             self.index += len;
         }
 
         fn push(self: *Self, container: Container) !void {
-            if (self.stack_len == self.stack.len) return error.MsgpackNestingTooDeep;
+            if (self.stack_len >= self.max_depth.get()) return error.MsgpackNestingTooDeep;
             self.stack[self.stack_len] = container;
             self.stack_len += 1;
         }
@@ -871,7 +905,14 @@ fn classify(tag: u8) HeaderClass {
     };
 }
 
+/// The length of the text or byte string whose head is `tag`, which every read and skip of one comes through.
 fn decodeRawLen(deserializer: anytype, tag: u8, expected: HeaderClass) !usize {
+    const len = try statedRawLen(deserializer, tag, expected);
+    try deserializer.checkStringLen(len);
+    return len;
+}
+
+fn statedRawLen(deserializer: anytype, tag: u8, expected: HeaderClass) !usize {
     if (expected == .string) {
         return switch (tag) {
             0xa0...0xbf => tag & 0x1f,
@@ -1261,11 +1302,6 @@ fn writeInlineSequence(ser: anytype, comptime Sequence: type, value: Sequence) !
         const written = try ser.writeInlineValue(@TypeOf(item), item);
         if (!written) return error.UnsupportedType;
     }
-}
-
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return (ReadConfig{}).max_input_bytes;
 }
 
 fn effectiveBorrowStrings(cfg: anytype) bool {

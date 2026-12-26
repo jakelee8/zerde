@@ -16,7 +16,7 @@ const Root = struct {
 
 test "stream decoder" {
     // The root is the first level, the map the second and the checked struct the third.
-    var decoder: zerde.wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 8, .max_depth = 3 }) = undefined;
+    var decoder: zerde.wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 3 } }) = undefined;
     var output: [8]u8 = undefined;
     decoder.init(&output, 0);
 }

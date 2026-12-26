@@ -546,10 +546,10 @@ test "an encoder that writes a raw item takes only canonical text" {
 
 // ---- the value writer and Value -----------------------------------------------------------------------------
 
-test "a canonical value writer sorts by UTF-16 order, ignores sort_keys and keeps numbers exact" {
+test "a canonical value writer sorts by UTF-16 order, ignores key_order and keeps numbers exact" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    var writer = json.valueWriter(allocator, &out.writer, .{ .canonical = true, .sort_keys = false });
+    var writer = json.valueWriter(allocator, &out.writer, .{ .canonical = true, .key_order = .cbor });
     defer writer.deinit();
     try writer.beginMap();
     try writer.writeText("\u{fb33}");
@@ -677,12 +677,12 @@ test "canonicalize refuses what the reader refuses" {
 }
 
 test "canonicalizeWith applies the read limits" {
-    try std.testing.expectError(error.JsonNestingTooDeep, json.canonicalizeWith(allocator, "[[[1]]]", .{ .max_depth = 2 }));
-    try expectCanonicalizeWith("[[[1]]]", "[ [ [ 1 ] ] ]", .{ .max_depth = 3 });
-    try std.testing.expectError(error.TooManyItems, json.canonicalizeWith(allocator, "[1,2,3]", .{ .max_items = 3 }));
-    try std.testing.expectError(error.StringTooLong, json.canonicalizeWith(allocator, "\"abcd\"", .{ .max_string_len = 3 }));
-    try std.testing.expectError(error.StreamTooLong, json.canonicalizeWith(allocator, "[1,2,3]", .{ .max_input_bytes = 6 }));
-    try expectCanonicalizeWith("[1,2,3]", "[1, 2, 3]", .{ .max_input_bytes = 9 });
+    try std.testing.expectError(error.JsonNestingTooDeep, json.canonicalizeWith(allocator, "[[[1]]]", .{ .limits = .{ .max_depth = 2 } }));
+    try expectCanonicalizeWith("[[[1]]]", "[ [ [ 1 ] ] ]", .{ .limits = .{ .max_depth = 3 } });
+    try std.testing.expectError(error.TooManyItems, json.canonicalizeWith(allocator, "[1,2,3]", .{ .limits = .{ .max_items = 3 } }));
+    try std.testing.expectError(error.StringTooLong, json.canonicalizeWith(allocator, "\"abcd\"", .{ .limits = .{ .max_string_len = 3 } }));
+    try std.testing.expectError(error.StreamTooLong, json.canonicalizeWith(allocator, "[1,2,3]", .{ .limits = .{ .max_input_bytes = 6 } }));
+    try expectCanonicalizeWith("[1,2,3]", "[1, 2, 3]", .{ .limits = .{ .max_input_bytes = 9 } });
     var deep: [300]u8 = undefined;
     @memset(deep[0..129], '[');
     @memset(deep[129..258], ']');

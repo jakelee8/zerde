@@ -23,7 +23,7 @@ const ValueKind = typed.ValueKind;
 
 pub const FieldCase = meta.FieldCase;
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
+    limits: meta.Limits = .{},
     borrow_strings: bool = false,
     /// Skips the UTF-8 check of text and keys, for input that has been checked already.
     trusted_text: bool = false,
@@ -110,13 +110,21 @@ pub fn serializer(writer: *std.Io.Writer, comptime cfg: anytype) BsonSerializer(
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
-    return BsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
+    errdefer allocator.free(input);
+    return BsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg, try countRoot(cfg));
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !BsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return BsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
+    return BsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg, try countRoot(cfg));
+}
+
+/// What is left of `max_items` behind the root document; what a document holds is counted element by element.
+fn countRoot(cfg: anytype) error{TooManyItems}!meta.Held(@TypeOf(cfg), "max_items") {
+    var left: meta.Held(@TypeOf(cfg), "max_items") = .of(cfg);
+    try left.take(1);
+    return left;
 }
 
 pub fn BsonSerializer(comptime Config: type) type {
@@ -352,31 +360,45 @@ pub fn BsonDeserializer(comptime Config: type) type {
         can_borrow_strings: bool,
         /// The type of the element whose value comes next, not yet checked: a skipped value may be of any type.
         pending_type: ?BsonType = null,
-        stack: [128]ReaderFrame = undefined,
+        stack: [meta.max_nesting]ReaderFrame = undefined,
         stack_len: usize = 0,
         /// The keys of the documents open, each checked for a repeat when its document closes.
         repeats: repeat.Record([]const u8, keyOrder) = .{},
+        max_depth: meta.Held(Config, "max_depth"),
+        max_string_len: meta.Held(Config, "max_string_len"),
+        /// What is left of `max_items`.
+        items_left: meta.Held(Config, "max_items"),
 
         const Self = @This();
 
-        fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config) Self {
+        fn initBorrowed(allocator: Allocator, input: []const u8, cfg: Config, items_left: meta.Held(Config, "max_items")) Self {
+            return init(allocator, input, cfg, false, items_left);
+        }
+
+        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config, items_left: meta.Held(Config, "max_items")) Self {
+            return init(allocator, input, cfg, true, items_left);
+        }
+
+        inline fn init(allocator: Allocator, input: []const u8, cfg: Config, owns_input: bool, items_left: meta.Held(Config, "max_items")) Self {
             return .{
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
-                .owns_input = false,
-                .can_borrow_strings = effectiveBorrowStrings(cfg),
+                .owns_input = owns_input,
+                .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
+                .max_depth = .of(cfg),
+                .max_string_len = .of(cfg),
+                .items_left = items_left,
             };
         }
 
-        fn initOwned(allocator: Allocator, input: []const u8, cfg: Config) Self {
-            return .{
-                .allocator = allocator,
-                .input = input,
-                .cfg = cfg,
-                .owns_input = true,
-                .can_borrow_strings = false,
-            };
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.max_string_len.get();
+        }
+
+        /// Refuses a text, a key or a byte string of `len` bytes.
+        fn checkStringLen(self: *const Self, len: usize) error{StringTooLong}!void {
+            if (len > self.max_string_len.get()) return error.StringTooLong;
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -592,6 +614,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 return false;
             }
 
+            try self.items_left.take(1);
             const tag: BsonType = @fromBackingInt(try self.readByte());
             _ = try self.readCString();
             self.pending_type = tag;
@@ -654,6 +677,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         fn readKey(self: *Self) ![]const u8 {
             const tag: BsonType = @fromBackingInt(try self.readByte());
             const key = try self.readCString();
+            try self.checkStringLen(key.len);
             self.pending_type = tag;
             return key;
         }
@@ -669,6 +693,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 _ = self.pop();
                 return false;
             }
+            // The key and its value.
+            try self.items_left.take(2);
             return true;
         }
 
@@ -712,6 +738,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             const end = self.index + usize_len;
             if (self.input[end - 1] != 0x00) return error.InvalidStringTerminator;
             const bytes = self.input[self.index .. end - 1];
+            try self.checkStringLen(bytes.len);
             try self.checkText(bytes);
             self.index = end;
             return bytes;
@@ -728,8 +755,10 @@ pub fn BsonDeserializer(comptime Config: type) type {
             // The old binary subtype states the length of the data again, before it.
             if (subtype == 0x02) {
                 if (bytes.len < 4 or std.mem.readInt(i32, bytes[0..4], .little) != bytes.len - 4) return error.InvalidBinaryLength;
+                try self.checkStringLen(bytes.len - 4);
                 return bytes[4..];
             }
+            try self.checkStringLen(bytes.len);
             return bytes;
         }
 
@@ -795,9 +824,10 @@ pub fn BsonDeserializer(comptime Config: type) type {
                 0x02, 0x0D, 0x0E => _ = try self.readStringBytes(),
                 0x05 => _ = try self.readBinaryBytes(),
                 // regular expression: its pattern and its options
-                0x0B => {
-                    try self.checkText(try self.readCString());
-                    try self.checkText(try self.readCString());
+                0x0B => for (0..2) |_| {
+                    const text = try self.readCString();
+                    try self.checkStringLen(text.len);
+                    try self.checkText(text);
                 },
                 // DBPointer: a namespace and an ObjectId
                 0x0C => {
@@ -812,15 +842,18 @@ pub fn BsonDeserializer(comptime Config: type) type {
                     if (self.index != end) return error.InvalidDocumentLength;
                 },
                 0x03, 0x04 => {
-                    if (depth >= self.stack.len) return error.BsonNestingTooDeep;
+                    if (depth >= self.max_depth.get()) return error.BsonNestingTooDeep;
                     const document = tag == 0x03;
                     const end = try self.readDocumentEnd();
                     const first = self.repeats.mark();
                     while (self.index < end - 1) {
+                        try self.items_left.take(1);
                         const element = try self.readByte();
                         const key = try self.readCString();
                         // An array's keys are its indices.
                         if (document) {
+                            try self.items_left.take(1);
+                            try self.checkStringLen(key.len);
                             try self.checkText(key);
                             try self.repeats.add(self.allocator, key);
                         }
@@ -840,7 +873,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         fn push(self: *Self, frame: ReaderFrame) !void {
-            if (self.stack_len == self.stack.len) return error.BsonNestingTooDeep;
+            // The length rises by one, so it meets every bound, and a parse runs fewer instructions than with `>=`.
+            if (self.stack_len == self.max_depth.get()) return error.BsonNestingTooDeep;
             self.stack[self.stack_len] = frame;
             self.stack_len += 1;
         }
@@ -859,7 +893,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
 /// Appends the element of type `kind` whose payload is `data`, refused unless `data` is one payload of that type, as a
 /// skipped element is checked (`error.InvalidNative`). `depth` containers are open around it.
 pub fn appendChecked(buffer: *std.ArrayListUnmanaged(u8), kind: u8, slot: ElementSlot, data: []const u8, depth: usize) !void {
-    var check = BsonDeserializer(ReadConfig).initBorrowed(std.heap.page_allocator, data, .{});
+    var check = BsonDeserializer(@TypeOf(.{})).initBorrowed(std.heap.page_allocator, data, .{}, .{ .value = {} });
     defer check.deinit(std.heap.page_allocator);
     check.skipElement(kind, depth) catch |err| return switch (err) {
         error.OutOfMemory, error.BsonNestingTooDeep => err,
@@ -1028,11 +1062,6 @@ fn appendLittleEndian(bytes: []u8, value: anytype) void {
     for (0..bytes.len) |offset| {
         bytes[offset] = @as(u8, @truncate(value >> @as(std.math.Log2Int(Int), @intCast(offset * 8))));
     }
-}
-
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return (ReadConfig{}).max_input_bytes;
 }
 
 fn effectiveBorrowStrings(cfg: anytype) bool {

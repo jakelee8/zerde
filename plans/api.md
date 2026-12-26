@@ -26,24 +26,6 @@ canonical JSON: as a string, as RFC 8785 Appendix D recommends.
 **Acceptance.** Round-trip tests at the edges (`0`, `-1`, `maxInt(u64)`, `minInt(i64)`). A number is read too. Refusals of `"+1"`,
 `"01"`, `"1.0"` and `"1e2"`. A mutant for each refusal.
 
-## (b) `json.WriteConfig.sort_keys`
-
-**Problem.** `sort_keys` defaults to `true` with CBOR's length-first order (`src/json.zig`): shorter keys first,
-then bytewise. That is neither insertion order nor the order of RFC 8785 (UTF-16 code units). `value.serialize` writes a
-map in its stored order. A caller who reads "sort keys" expects a lexicographic order.
-
-**Design.** Item 12 of `plans/redesign.md`. `resumable.Render` writes what `valueWriter` writes, byte for byte. That holds with the written
-order as the default, because stored deterministic input is already in length-first order.
-
-**What depends on it.** `tests/events_tests.zig` expects sorted keys from a writer without options. `tests/jcs_tests.zig`,
-`tests/values_tests.zig` and three patterns of `tests/mutants.py` name the option. `docs/streaming.md` states the sorted default and
-names `.sort_keys = false`.
-
-The RFC 8785 order is not a third choice of this option: a
-`valueWriter` with `canonical` sorts by UTF-16 order whatever `sort_keys` says.
-
-**Acceptance.** The render-equivalence tests pass under the new default. The change is a `### Breaking` entry.
-
 ## (c) Fewer, clearer wire entry points
 
 **Problem.**

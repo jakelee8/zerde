@@ -371,6 +371,10 @@ pub const SerdeConfig = struct {
     /// How byte strings are written and read where the format has no byte type (`BytesEncoding`). The choice of a type and of
     /// a field comes before the call's.
     bytes: ?BytesEncoding = null,
+    /// A null for a list, a `SortedMap` or a `ByteString` that is not optional is `error.UnexpectedType`, where a read takes
+    /// it as empty. A type states it for its fields or payloads, through optionals, arrays, lists and sorted maps, up to the
+    /// next struct or union; a call states it for every type it reads.
+    deny_null_lists: bool = false,
 };
 
 pub const JsonConfig = SerdeConfig;
@@ -392,15 +396,15 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 
 /// The options of a type's `serde`. A call takes them too, except those of a type only (`type_only`), as a policy for whatever
 /// it reaches, used or not; what its `fields` names, it has to find.
-const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
+const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
 
 /// The options that say what one type is, which no call states.
 const type_only = [_][]const u8{ "union_repr", "struct_repr", "extras" };
 
 /// Which options each kind of type has. A type states no other, and a packed struct, which is one integer, states none.
 const kind_options = .{
-    .@"struct" = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "struct_repr", "bytes", "fields", "extras" },
-    .@"union" = [_][]const u8{ "rename_all", "union_repr", "bytes", "fields" },
+    .@"struct" = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "struct_repr", "bytes", "fields", "extras" },
+    .@"union" = [_][]const u8{ "rename_all", "deny_null_lists", "union_repr", "bytes", "fields" },
     .@"enum" = [_][]const u8{"enum_repr"},
 };
 
@@ -507,7 +511,8 @@ fn checkFieldOptions(comptime T: type, comptime Options: type) void {
     }
 }
 
-/// Refuses, when it is compiled, a format option that `Config` does not have; `extra` names those a function reads besides.
+/// Refuses, when it is compiled, a format option that `Config` does not have, and in its `limits` one that `Limits` does not
+/// have or a `max_depth` above its default; `extra` names the options a function reads besides.
 pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra: []const []const u8) void {
     comptime {
         @setEvalBranchQuota(100_000);
@@ -516,7 +521,77 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
                 @compileError("`" ++ option ++ "` is not an option of: " ++ @typeName(Config));
             }
         }
+        if (!hasField(@TypeOf(cfg), "limits")) return;
+        for (fieldNames(@TypeOf(cfg.limits))) |name| {
+            if (!hasField(Limits, name)) @compileError("`" ++ name ++ "` is not a limit of: " ++ @typeName(Limits));
+        }
+        if (limitOf(cfg, "max_depth") > (Limits{}).max_depth) {
+            @compileError(std.fmt.comptimePrint("max_depth is at most {d}, the depth of the container stacks", .{(Limits{}).max_depth}));
+        }
     }
+}
+
+// ---- limits of a read ----------------------------------------------------------------------------------------------
+
+/// The most containers a reader holds open, which its stack has room for: the default of `Limits.max_depth` and the most a
+/// call may state.
+pub const max_nesting = (Limits{}).max_depth;
+
+/// What a read takes at most. Each `ReadConfig` has them as `limits`, and each holds in every format:
+/// `.{ .limits = .{ .max_depth = 8 } }`. A limit that a config does not name has its default.
+pub const Limits = struct {
+    /// Most bytes of input that a read from a reader, or of a stream in chunks, takes. `json.canonicalizeWith` applies it
+    /// to the input it is given, and `wire.decode` does when its config names it; a slice given to a `parseSlice` call is
+    /// in memory already and is not measured.
+    max_input_bytes: usize = 16 * 1024 * 1024,
+    /// Most containers open at once, at most the default, which the container stacks have room for.
+    max_depth: usize = 128,
+    /// Most items in the whole input: every value, containers included, and every key.
+    max_items: usize = std.math.maxInt(usize),
+    /// Longest text, key or byte string in bytes, as decoded.
+    max_string_len: usize = std.math.maxInt(usize),
+};
+
+/// Whether a read config of type `Config` names the limit `name` in its `limits`.
+pub fn namesLimit(comptime Config: type, comptime name: []const u8) bool {
+    return comptime hasField(Config, "limits") and hasField(@FieldType(Config, "limits"), name);
+}
+
+/// The limit `name` of `cfg`: what it names, else the default of `Limits`.
+pub inline fn limitOf(cfg: anytype, comptime name: []const u8) usize {
+    if (comptime namesLimit(@TypeOf(cfg), name)) return @field(cfg.limits, name);
+    return @field(Limits{}, name);
+}
+
+/// A limit that a reader holds only where its config names it, so that a read that does not is compiled with the default.
+pub fn Held(comptime Config: type, comptime name: []const u8) type {
+    return struct {
+        pub const named = namesLimit(Config, name);
+        value: if (named) usize else void,
+
+        pub inline fn of(cfg: Config) @This() {
+            return .{ .value = if (comptime named) @field(cfg.limits, name) else {} };
+        }
+
+        pub inline fn get(self: @This()) usize {
+            if (comptime named) return self.value;
+            return @field(Limits{}, name);
+        }
+
+        /// Puts back `count` items that are about to be taken again.
+        pub inline fn give(self: *@This(), count: usize) void {
+            comptime std.debug.assert(std.mem.eql(u8, name, "max_items"));
+            if (comptime named) self.value += count;
+        }
+
+        /// Takes `count` items from those that are left of `max_items`.
+        pub inline fn take(self: *@This(), count: usize) error{TooManyItems}!void {
+            comptime std.debug.assert(std.mem.eql(u8, name, "max_items"));
+            if (comptime !named) return;
+            if (count > self.value) return error.TooManyItems;
+            self.value -= count;
+        }
+    };
 }
 
 /// Whether the walk treats the struct `T` as one value and not by its fields: a packed struct, a `Raw`, a `ByteString`, a
@@ -617,6 +692,17 @@ fn callSiteFirst(comptime Option: type, comptime T: type, comptime cfg: anytype,
 /// Call-site omission policy wins so one call can suppress nulls without editing the type.
 pub fn effectiveOmitNullFields(comptime T: type, comptime cfg: anytype) bool {
     return callSiteFirst(bool, T, cfg, "omit_null_fields", false);
+}
+
+/// Whether a read refuses a null for a list, sorted map or byte string that the struct or union `T` holds.
+pub fn effectiveDenyNullLists(comptime T: type, comptime cfg: anytype) bool {
+    return callSiteFirst(bool, T, cfg, "deny_null_lists", false);
+}
+
+/// `effectiveDenyNullLists` of a value that no struct or union holds: the call's.
+pub fn callDenyNullLists(comptime cfg: anytype) bool {
+    if (comptime cfgHasField(cfg, "deny_null_lists")) return cfg.deny_null_lists;
+    return false;
 }
 
 /// Call-site unknown-field policy wins for the same reason as null omission.

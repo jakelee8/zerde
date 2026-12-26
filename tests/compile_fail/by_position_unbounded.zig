@@ -7,5 +7,5 @@ const Bad = struct {
 };
 
 test "a size" {
-    _ = comptime zerde.wire.maxArenaSize(zerde.cbor, Bad, .{}, .{ .max_items = 8 });
+    _ = comptime zerde.wire.maxArenaSize(zerde.cbor, Bad, .{}, .{ .limits = .{ .max_items = 8 } });
 }

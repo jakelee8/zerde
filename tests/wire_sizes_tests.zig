@@ -20,7 +20,7 @@ test "a JSON string over its max_len is LengthOutOfBounds, not an arena that ran
         t: []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .t = .{ .max_len = 4 } } };
     };
-    const cfg = .{ .max_string_len = 4096, .max_items = 16 };
+    const cfg = .{ .limits = .{ .max_string_len = 4096, .max_items = 16 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Capped, .{}, cfg);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
@@ -35,7 +35,7 @@ test "a JSON string over its max_len is LengthOutOfBounds, not an arena that ran
     try std.testing.expectError(error.LengthOutOfBounds, decodeWithin(zerde.json, Capped, bound, "{\"t\":\"\\n\\n\\n\\n\\n\"}", cfg));
     // A field with no max_len keeps the config's limit and its error.
     const Free = struct { t: []const u8 };
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Free, allocator, input.items, .{}, .{ .max_string_len = 100 }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Free, allocator, input.items, .{}, .{ .limits = .{ .max_string_len = 100 } }));
     // Bytes in base64: the bound is on the decoded bytes, and the token is a third longer.
     const BlobBound = struct {
         b: zerde.ByteString,
@@ -58,7 +58,7 @@ test "nested lists share the max_items budget, and the bound holds for the input
         grid: []const []const u32,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const cfg = .{ .max_items = 256, .max_string_len = 64 };
+    const cfg = .{ .limits = .{ .max_items = 256, .max_string_len = 64 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Nested, .{}, cfg);
     // One budget, not one per level: well under the per-level product (256 * (3 * 256 + 32) * 4 = 800 KB).
     try std.testing.expect(bound < 40_000);
@@ -100,8 +100,8 @@ test "nested lists share the max_items budget, and the bound holds for the input
         rows: []const []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .rows = .{ .max_len = 3, .elem = .{ .max_len = 5 } } } };
     };
-    const own_bound = comptime wire.maxArenaSize(zerde.json, Own, .{}, .{ .max_string_len = 64, .max_items = 64 });
-    _ = try decodeWithin(zerde.json, Own, own_bound, "{\"rows\":[\"\\n\\n\\n\\n\\n\",\"\\t\\t\\t\\t\\t\",\"\\r\\r\\r\\r\\r\"]}", .{ .max_string_len = 64, .max_items = 64 });
+    const own_bound = comptime wire.maxArenaSize(zerde.json, Own, .{}, .{ .limits = .{ .max_string_len = 64, .max_items = 64 } });
+    _ = try decodeWithin(zerde.json, Own, own_bound, "{\"rows\":[\"\\n\\n\\n\\n\\n\",\"\\t\\t\\t\\t\\t\",\"\\r\\r\\r\\r\\r\"]}", .{ .limits = .{ .max_string_len = 64, .max_items = 64 } });
 }
 
 test "the bound holds for a raw item built to cost the reader most" {
@@ -109,7 +109,7 @@ test "the bound holds for a raw item built to cost the reader most" {
         meta: zerde.cbor.Raw,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .meta = .{ .max_len = 600 } } };
     };
-    const cfg = .{ .max_depth = 16, .max_items = 100_000, .max_string_len = 600 };
+    const cfg = .{ .limits = .{ .max_depth = 16, .max_items = 100_000, .max_string_len = 600 } };
     const bound = comptime wire.maxArenaSize(zerde.cbor, Held, .{}, cfg);
     // A map whose key is a map whose key is a map...: each level is a key holding the one inside it, and
     // so is recorded in canonical form again at every level. `a1 <key> 00` is four bytes more per level.
@@ -160,7 +160,7 @@ test "a union is charged at its worst variant, and a variant that fails halfway 
         picks: []const Choice,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .picks = .{ .max_len = 3 } } };
     };
-    const cfg = .{ .max_string_len = 64, .max_items = 256 };
+    const cfg = .{ .limits = .{ .max_string_len = 64, .max_items = 256 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Picks, .{}, cfg);
     // The heaviest variant, three times, with every string escaped.
     const record = "{\"key\":\"\\n\\n\",\"kind\":\"\\t\\t\",\"revision\":1,\"meta\":\"\\r\",\"level\":7,\"ratio\":1.5,\"flag\":true}";
@@ -211,7 +211,7 @@ test "a bool on the wire is 0 or 1, and anything else is refused, alone or in a 
     defer out.deinit();
     var scratch: [512]u8 = undefined;
     var scratch_arena = std.heap.FixedBufferAllocator.init(&scratch);
-    try std.testing.expectError(error.InvalidTag, wire.encode(zerde.json, Flags, &scratch_arena, mem, good, &out.writer, .{}, .{}, .{ .max_items = 16 }));
+    try std.testing.expectError(error.InvalidTag, wire.encode(zerde.json, Flags, &scratch_arena, mem, good, &out.writer, .{}, .{}, .{ .limits = .{ .max_items = 16 } }));
 }
 
 // ---- the arena bound is within a small factor of the worst the input can cost ------------------------------------
@@ -239,7 +239,7 @@ fn Request(comptime R: type) type {
 
 test "a CBOR request's bound is small next to its field bounds, and holds for chunked strings and nested raw keys" {
     const Req = Request(zerde.cbor.Raw);
-    const cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16 };
+    const cfg = .{ .limits = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16 } };
     const bound = comptime wire.maxArenaSize(zerde.cbor, Req, .{}, cfg);
     // The fields alone allow 64 effects of 262144 + 16384 + ... bytes: tens of megabytes. The input is 32 KiB.
     // Chunked text everywhere, as many chunks as the input holds: each string is assembled in the arena.
@@ -285,7 +285,7 @@ test "a CBOR request's bound is small next to its field bounds, and holds for ch
 
 test "a JSON request's bound holds for escaped strings and base64 bytes, as many as the input allows" {
     const Req = Request([]const u8);
-    const cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768 };
+    const cfg = .{ .limits = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Req, .{}, cfg);
     try std.testing.expect(bound < 1_500_000);
     var input: std.ArrayList(u8) = .empty;
@@ -367,7 +367,7 @@ test "arena bound figures, from small schemas, for the parts of the model" {
     // A string of at most 100 bytes costs 100 (it is measured first and written once, exactly sized); with an input of 10 bytes
     // the strings hold at most 10.
     try std.testing.expectEqual(@as(usize, 100 + 256), wire.maxArenaSize(zerde.json, Text, .{}, .{}));
-    try std.testing.expectEqual(@as(usize, 10 + 256), wire.maxArenaSize(zerde.json, Text, .{}, .{ .max_input_bytes = 10 }));
+    try std.testing.expectEqual(@as(usize, 10 + 256), wire.maxArenaSize(zerde.json, Text, .{}, .{ .limits = .{ .max_input_bytes = 10 } }));
     // Two strings: both held.
     const Two = struct {
         a: []const u8,
@@ -380,10 +380,10 @@ test "arena bound figures, from small schemas, for the parts of the model" {
     // A raw item of 400 bytes: its keys at 101 levels (four bytes each), or at the two the config allows below the
     // two that hold it; a raw item itself is never copied.
     try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Raws, .{}, .{}));
-    try std.testing.expectEqual(@as(usize, 24751), wire.maxArenaSize(zerde.cbor, Raws, .{}, .{ .max_depth = 4 }));
+    try std.testing.expectEqual(@as(usize, 24751), wire.maxArenaSize(zerde.cbor, Raws, .{}, .{ .limits = .{ .max_depth = 4 } }));
     // Lists with no bound of their own share the one budget of 100 items, whatever the nesting.
-    try std.testing.expectEqual(@as(usize, 8556), wire.maxArenaSize(zerde.json, Pool, .{}, .{ .max_items = 100, .max_string_len = 8 }));
-    try std.testing.expect(wire.maxArenaSize(zerde.json, Pool, .{}, .{ .max_items = 200, .max_string_len = 8 }) > 8556);
+    try std.testing.expectEqual(@as(usize, 8556), wire.maxArenaSize(zerde.json, Pool, .{}, .{ .limits = .{ .max_items = 100, .max_string_len = 8 } }));
+    try std.testing.expect(wire.maxArenaSize(zerde.json, Pool, .{}, .{ .limits = .{ .max_items = 200, .max_string_len = 8 } }) > 8556);
     // Lists of lists with bounds of their own multiply: three lists of at most four rows each.
     const Nest = struct {
         rows: []const []const Row,
@@ -406,9 +406,9 @@ test "arena bound figures, from small schemas, for the parts of the model" {
     // By hand: the outer list of 8-byte wire spans, 139 + 27; each of the three inner lists of 8-byte rows, 139 + 35.
     try std.testing.expectEqual(@as(usize, 166 + 3 * 174 + 256), wire.maxArenaSize(zerde.json, Nest, .{}, .{}));
     // The budget alone, per item: a list of one element costs (142 for 33 u32s grown to and copied) over two items.
-    try std.testing.expectEqual(@as(usize, 71 * 100 + 256), wire.maxArenaSize(zerde.json, Ints, .{}, .{ .max_items = 100 }));
+    try std.testing.expectEqual(@as(usize, 71 * 100 + 256), wire.maxArenaSize(zerde.json, Ints, .{}, .{ .limits = .{ .max_items = 100 } }));
     // Charged per item: the array of 8-byte wire lists, grown and copied, over the items of the budget: 75 an item.
-    try std.testing.expectEqual(@as(usize, 75 * 100 + 256), wire.maxArenaSize(zerde.json, Drawn, .{}, .{ .max_items = 100 }));
+    try std.testing.expectEqual(@as(usize, 75 * 100 + 256), wire.maxArenaSize(zerde.json, Drawn, .{}, .{ .limits = .{ .max_items = 100 } }));
     // Strings in a list with a max_len and elem bounds: five of at most twenty bytes (the list of 8-byte spans grows through 139 and is copied to 43; 182 in all).
     try std.testing.expectEqual(@as(usize, 182 + 100 + 256), wire.maxArenaSize(zerde.json, Times, .{}, .{}));
 }
@@ -419,7 +419,7 @@ test "a sorted map is a list of its pairs one level below it: its figure, at the
         m: zerde.SortedMap([]const u8),
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .m = .{ .max_len = 64 } } };
     };
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_depth = 2 };
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_depth = 2 } };
     // By hand: 64 pairs of two 8-byte spans, allocated once (64 * 16 + 3), and 64 keys and 64 values of 64 bytes each.
     try std.testing.expectEqual(@as(usize, 1027 + 8192 + 256), (comptime wire.resumableRegionSizes(Held, .{}, cfg)).output);
     // The keys are copied into the output of a stream decode, the values are left in the stream.
@@ -438,11 +438,11 @@ test "a Raw item is as long as its read allows: max_string_len bounds it as it a
     };
     // A whole read applies `max_string_len` to each string inside the item, so it does not shorten the item: the figures
     // are those of 400 bytes, as for `max_len` = 400 alone.
-    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Bounded, .{}, .{ .max_string_len = 64 }));
-    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Bounded, .{}, .{ .max_input_bytes = 1000 }));
-    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Free, .{}, .{ .max_input_bytes = 400 }));
+    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Bounded, .{}, .{ .limits = .{ .max_string_len = 64 } }));
+    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Bounded, .{}, .{ .limits = .{ .max_input_bytes = 1000 } }));
+    try std.testing.expectEqual(@as(usize, 187419), wire.maxArenaSize(zerde.cbor, Free, .{}, .{ .limits = .{ .max_input_bytes = 400 } }));
     // A resumable read copies the item into the output, and holds it to `max_string_len` as it does a string.
-    const resumed = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64 };
+    const resumed = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64 } };
     try std.testing.expectEqual(@as(usize, 64 + 256), (comptime wire.resumableRegionSizes(Bounded, .{}, resumed)).output);
 
     // 2,000 short keys in an item of 12,004 bytes, above `max_string_len`, which both reads whole take.
@@ -454,7 +454,7 @@ test "a Raw item is as long as its read allows: max_string_len bounds it as it a
         _ = std.fmt.bufPrint(&key, "\x64{d:0>4}\x01", .{i}) catch unreachable;
         try input.appendSlice(allocator, &key);
     }
-    const cfg = .{ .max_string_len = 64, .max_input_bytes = 16384 };
+    const cfg = .{ .limits = .{ .max_string_len = 64, .max_input_bytes = 16384 } };
     const typed = try zerde.parseSliceWith(zerde.cbor, Free, allocator, input.items, .{}, cfg);
     zerde.free(allocator, typed);
     _ = try decodeWithin(zerde.cbor, Free, comptime wire.maxArenaSize(zerde.cbor, Free, .{}, cfg), input.items, cfg);
@@ -467,7 +467,7 @@ test "a pooled list of long escaped strings fits an arena of exactly the bound" 
         names: []const []const u8,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const cfg = .{ .max_items = 4, .max_string_len = 1000 };
+    const cfg = .{ .limits = .{ .max_items = 4, .max_string_len = 1000 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Pooled, .{}, cfg);
     // One string of 1000 bytes built while the list holds nothing else: its buffer is 1.5 times its length and 128 more.
     var input: std.ArrayList(u8) = .empty;
@@ -525,7 +525,7 @@ test "a bound set on a union variant applies to its payload, and to the arena bo
         pub const serde = .{ .fields = .{ .text = .{ .max_len = 3 } } };
     } }, allocator, "{\"c\":{\"text\":\"abcd\"}}"));
     // The arena bound uses them: a 16 MiB string allowance does not make a 64-byte raw item cost 16 MiB.
-    const loose = .{ .max_string_len = 16 * 1024 * 1024 };
+    const loose = .{ .limits = .{ .max_string_len = 16 * 1024 * 1024 } };
     const bound = comptime wire.maxArenaSize(zerde.cbor, Holder, .{}, loose);
     try std.testing.expect(bound < 100_000);
     reflectVariantBounds: {
@@ -554,7 +554,7 @@ test "a strict read allocates a list of large items once, however little of the 
         items: []const Item,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .items = .{ .max_len = 2000 } } };
     };
-    const cfg = .{ .max_items = 16384, .max_string_len = 16, .max_input_bytes = 16384, .max_depth = 4, .mode = zerde.cbor.Mode.strict };
+    const cfg = .{ .limits = .{ .max_items = 16384, .max_string_len = 16, .max_input_bytes = 16384, .max_depth = 4 }, .mode = zerde.cbor.Mode.strict };
     const bound = comptime wire.maxArenaSize(zerde.cbor, T, .{}, cfg);
     const head = [_]u8{ 0xa1, 0x65, 'i', 't', 'e', 'm', 's', 0x99, 0x07, 0xd0 };
     const items: [2000][5]u8 = @splat(.{ 0xa1, 0x61, 'l', 0x81, 0x01 });
@@ -563,8 +563,8 @@ test "a strict read allocates a list of large items once, however little of the 
 
 test "a strict read rewrites no string and builds no list: the bound says so" {
     const Req = Request(zerde.cbor.Raw);
-    const lenient_cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16 };
-    const strict_cfg = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16, .mode = zerde.cbor.Mode.strict };
+    const lenient_cfg = .{ .limits = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16 } };
+    const strict_cfg = .{ .limits = .{ .max_items = 8192, .max_string_len = 262144, .max_input_bytes = 32768, .max_depth = 16 }, .mode = zerde.cbor.Mode.strict };
     const lenient = comptime wire.maxArenaSize(zerde.cbor, Req, .{}, lenient_cfg);
     const strict_bound = comptime wire.maxArenaSize(zerde.cbor, Req, .{}, strict_cfg);
     try std.testing.expect(strict_bound < lenient);
@@ -662,7 +662,7 @@ test "figures for a strict read, and for a union variant that holds a bounded li
         xs: []const []const u8,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    try std.testing.expectEqual(@as(usize, (8 + 4) * 10 + 256), wire.maxArenaSize(zerde.cbor, Drawn, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_items = 10 }));
+    try std.testing.expectEqual(@as(usize, (8 + 4) * 10 + 256), wire.maxArenaSize(zerde.cbor, Drawn, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 10 } }));
     // A variant with a list of its own bound: typed 139 + 35, wire 4 * 8 + 16, with no budget needed.
     const Pick = union(enum) {
         rows: []const Row,
@@ -678,7 +678,7 @@ test "the bound is computed in 64 bits, so limits that overflow a 32-bit usize d
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .names = .{ .max_len = 4096 } } };
     };
     // 4,096 strings of 4 MiB each is 16 GiB by the fields; the input of 8 MiB is what the bound rests on.
-    const cfg = .{ .max_items = 8192, .max_string_len = 4 * 1024 * 1024, .max_input_bytes = 8 * 1024 * 1024 };
+    const cfg = .{ .limits = .{ .max_items = 8192, .max_string_len = 4 * 1024 * 1024, .max_input_bytes = 8 * 1024 * 1024 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Big, .{}, cfg);
     try std.testing.expect(bound > 8 * 1024 * 1024 and bound < 16 * 1024 * 1024);
     // (19,227,081 on a 64-bit target and 19,043,431 on wasm32, where slices are half the size: the arithmetic is in 64 bits.)
@@ -714,7 +714,7 @@ fn budgetRows(arena: std.mem.Allocator, count: usize) ![]BudgetSmall {
 
 test "the lists below a list with no bound of its own are charged at their own element size, for encode" {
     // Two rows of one 512-byte element each, in a budget of 8 items.
-    const read = .{ .max_string_len = 8, .max_items = 8 };
+    const read = .{ .limits = .{ .max_string_len = 8, .max_items = 8 } };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const value: BudgetTop = .{ .rows = try budgetRows(arena_state.allocator(), 2) };
@@ -738,7 +738,7 @@ test "the lists below a list with no bound of its own are charged at their own e
     const value: BudgetTop = .{ .rows = try budgetRows(arena_state.allocator(), 2) };
     var region: Region = .{};
     // decode: the value as JSON, in a region of regionSizes. A read also counts the keys and the arrays, so its budget is larger.
-    const read_all = .{ .max_string_len = 600, .max_items = 24 };
+    const read_all = .{ .limits = .{ .max_string_len = 600, .max_items = 24 } };
     const sizes = comptime wire.regionSizes(zerde.json, BudgetTop, .{}, read_all);
     try std.testing.expect(sizes.output >= 2 * 520);
     var input: std.Io.Writer.Allocating = .init(allocator);
@@ -764,8 +764,8 @@ test "a validator below a list with no bound of its own is counted in the scratc
     const lone = comptime wire.regionSizes(zerde.cbor, struct {
         raw: zerde.cbor.Raw,
         pub const serde = Holder.serde;
-    }, .{}, .{ .max_string_len = 8, .max_items = 20 });
-    try std.testing.expectEqual(lone.scratch, (comptime wire.regionSizes(zerde.cbor, Top, .{}, .{ .max_string_len = 8, .max_items = 20 })).scratch);
+    }, .{}, .{ .limits = .{ .max_string_len = 8, .max_items = 20 } });
+    try std.testing.expectEqual(lone.scratch, (comptime wire.regionSizes(zerde.cbor, Top, .{}, .{ .limits = .{ .max_string_len = 8, .max_items = 20 } })).scratch);
 }
 
 test "the shared budget of a list is charged at the size and alignment of the largest list below it" {
@@ -773,9 +773,9 @@ test "the shared budget of a list is charged at the size and alignment of the la
     if (@sizeOf(usize) <= 4) return error.SkipZigTest;
     // Each budget item is at most one 520-byte element plus its 8-byte alignment, not the 8-byte row that holds the list.
     inline for (.{ 4, 16, 100 }) |n| {
-        try std.testing.expectEqual(@as(usize, (520 + 8) * n), comptime wire.encodeArenaSize(zerde.json, BudgetTop, .{}, .{ .max_items = n }));
+        try std.testing.expectEqual(@as(usize, (520 + 8) * n), comptime wire.encodeArenaSize(zerde.json, BudgetTop, .{}, .{ .limits = .{ .max_items = n } }));
         // And a decode, whose lists are charged the same, with the slack of the output on top.
-        try std.testing.expectEqual(@as(usize, 528 * n + 256), (comptime wire.regionSizes(zerde.cbor, BudgetTop, .{}, .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 600, .max_items = n })).output);
+        try std.testing.expectEqual(@as(usize, 528 * n + 256), (comptime wire.regionSizes(zerde.cbor, BudgetTop, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 600, .max_items = n } })).output);
     }
 }
 
@@ -810,6 +810,6 @@ test "lists that share the budget are charged by the most, not the sum, of what 
         big: []const Big,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .big = .{ .max_len = 1 } } };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 100 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100 } };
     try std.testing.expectEqual(comptime wire.regionSizes(zerde.cbor, One, .{}, read), comptime wire.regionSizes(zerde.cbor, Two, .{}, read));
 }

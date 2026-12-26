@@ -111,7 +111,7 @@ fn expectValidatedScratch(comptime Format: type, comptime T: type, comptime Plai
 }
 
 test "a validator under decodeInto runs in the scratch region that regionSizes reserves, and the output is as it is without one" {
-    const read = .{ .max_string_len = 64, .max_items = 200 };
+    const read = .{ .limits = .{ .max_string_len = 64, .max_items = 200 } };
     var many: std.ArrayList(u8) = .empty;
     defer many.deinit(allocator);
     try cborPairs(&many, 20, false);
@@ -143,7 +143,7 @@ test "a validator under decodeInto runs in the scratch region that regionSizes r
 }
 
 test "a validator under a JSON decodeInto, and the strings a json.Raw decodes, take the scratch region and nothing of the output" {
-    const read = .{ .max_string_len = 64, .max_items = 200 };
+    const read = .{ .limits = .{ .max_string_len = 64, .max_items = 200 } };
     // Names that need an escape, as many as the 64 bytes hold, in a profile the validator of `docs/schema.md` accepts.
     const names = "{\"\\n\":1,\"\\t\":2,\"\\r\":3,\"\\b\":4,\"\\f\":5,\"\\\"\":6,\"\\\\\":7,\"\\/\":8,\"a\":9}";
     try std.testing.expect(names.len <= 64);
@@ -178,7 +178,7 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
     const cbor_input = try cborItems(&.{&.{ 0xa1, 0x61, 'a', 0x00 }});
     defer allocator.free(cbor_input);
     const json_input = "{\"items\":[{\"a\":0}]}";
-    const read = .{ .max_string_len = 64, .max_items = 20 };
+    const read = .{ .limits = .{ .max_string_len = 64, .max_items = 20 } };
     // The typed read takes the block from its allocator and gives it back: the testing allocator checks it.
     inline for (.{ .{ zerde.cbor, cbor_input }, .{ zerde.json, json_input } }) |case| {
         const Format = case[0];
@@ -209,7 +209,7 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
 }
 
 test "a validator under a resumable read takes its block from the end of the output, and the output size counts it" {
-    const strict_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 100 };
+    const strict_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 100 } };
     var many: std.ArrayList(u8) = .empty;
     defer many.deinit(allocator);
     try cborPairs(&many, 20, false);
@@ -252,7 +252,7 @@ test "a validator under a resumable read takes its block from the end of the out
 }
 
 test "a validator that allocates more than its validate_bytes fails with OutOfMemory in a resumable read" {
-    const strict_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 100 };
+    const strict_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 100 } };
     const input = try cborItems(&.{&.{ 0xa1, 0x61, 'a', 0x00 }});
     defer allocator.free(input);
     var region: Region = .{};
@@ -295,7 +295,7 @@ test "the scratch a validator needs is the growth rule of the arena bounds, and 
     try std.testing.expectEqual(object, zerde.cbor.pullReaderScratch(.{}, 256) - zerde.cbor.validateScratch(256) - 256);
     try std.testing.expectEqual(object, zerde.cbor.pullReaderScratch(.{ .mode = zerde.cbor.Mode.strict }, 256));
     // A shallower reader keeps fewer levels of a composite key.
-    try std.testing.expect(zerde.cbor.pullReaderScratch(.{ .max_depth = 4 }, 256) < zerde.cbor.pullReaderScratch(.{}, 256));
+    try std.testing.expect(zerde.cbor.pullReaderScratch(.{ .limits = .{ .max_depth = 4 } }, 256) < zerde.cbor.pullReaderScratch(.{}, 256));
     // JSON: the names it records (a member takes four bytes) and the strings it decodes, together at most the item.
     try std.testing.expectEqual(@as(usize, 1700), zerde.json.itemScratch(64));
     try std.testing.expectEqual(@as(usize, 6202), zerde.json.itemScratch(256));
@@ -336,7 +336,7 @@ test "the scratch a validator needs is the growth rule of the arena bounds, and 
         large: zerde.cbor.Raw,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .large = .{ .max_len = 8, .validate = hungry, .validate_bytes = 100 } } };
     };
-    const read = .{ .max_string_len = 8, .max_items = 20 };
+    const read = .{ .limits = .{ .max_string_len = 8, .max_items = 20 } };
     const lone = comptime wire.regionSizes(zerde.cbor, Lone, .{}, read);
     inline for (.{ A, B, Choice, Flipped }) |T| {
         try std.testing.expectEqual(lone.scratch, comptime wire.regionSizes(zerde.cbor, T, .{}, read).scratch);

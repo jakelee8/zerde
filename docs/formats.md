@@ -7,7 +7,7 @@ What each format writes, what its reader accepts and refuses, and the limits a r
 Pass the options of a format as the last argument:
 
 - CBOR `WriteConfig.deterministic` writes the core deterministic encoding of RFC 8949 §4.2.1: definite-length maps, fields in the bytewise order of their encoded keys, and the shortest exact float width. The field order is `field_order` `.encoded_key`, which gives the §4.2.1 order for any mix of text and integer keys. Equal values produce equal bytes, so the output can be hashed or signed. A deterministic write with another `field_order` is a compile error. The default write uses indefinite-length maps in declaration order. `serialize` is this default write, not the deterministic one; pass `.{ .deterministic = true }` to `serializeWith` for bytes that can be hashed or signed.
-- JSON has no byte type: the serde option `bytes` chooses how byte strings are carried, and there is no default; see [Byte fields](schema.md#byte-fields). A `zerde.Value` can hold bytes, so it is written to JSON by `zerde.value.serializeWith(allocator, zerde.json, writer, value, .{ .bytes = .list })`, or with another choice; `zerde.value.serialize(zerde.json, ...)` does not compile.
+- JSON has no byte type: the serde option `bytes` chooses how byte strings are carried, and there is no default; see [Byte fields](schema.md#byte-fields). A `zerde.Value` can hold bytes, so it is written to JSON by `zerde.value.serializeWith(allocator, zerde.json, writer, value, .{ .bytes = .list })`, or with another choice; `zerde.value.serialize(zerde.json, ...)` does not compile. `value.serializeWith` also takes `canonical` for JSON, `deterministic` for CBOR (`.{ .deterministic = true }`) and `indent_width` for YAML; any other option is a compile error.
 
 ```zig
 // The same value always encodes to the same bytes.
@@ -42,7 +42,7 @@ A JSON read skips one byte order mark before the text, as RFC 8259 section 8.1 a
 
 Each refuses more than 128 open containers (`error.BinaryNestingTooDeep`, `error.MsgpackNestingTooDeep`, `error.BsonNestingTooDeep`), so a hostile input cannot exhaust the stack. In the binary format a pointer counts as a container, since a recursive type would otherwise let the input choose the depth. The typed writers of the binary format and MessagePack do not count the levels, so they write a deeper value, which a read refuses.
 
-A binary format item that takes no input (`struct {}`, or a pointer to one) costs the input nothing, so all lists of them in one read share `max_input_bytes`, an item counted with its memory and as one byte at least (`error.LengthOutOfBounds`).
+A binary format item that takes no input (`struct {}`, or a pointer to one) costs the input nothing, so all lists of them in one read share `limits.max_input_bytes`, an item counted with its memory and as one byte at least (`error.LengthOutOfBounds`).
 
 The binary format writes an integer as a varint of at most 64 bits. A varint with a bit above 64 is `error.IntegerOverflow`. A longer spelling of a value (`80 80 00` for 0) is read, so these bytes are not a canonical form: do not compare or sign them as one.
 
@@ -60,7 +60,7 @@ A BSON typed read takes the types double, string, document, array, binary, boole
 
 Both readers take a subset of their format and refuse the rest, so that nothing is read with data dropped or changed. The whole input must be UTF-8 (`error.InvalidUtf8`), and at most 128 containers may be open (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`). A YAML read of 128 open containers runs on a stack of 128 KiB in a release build and of 512 KiB in a debug build. The TOML parser holds only arrays and inline tables to that bound: the tables of a dotted key or a header count where a read opens them, so a deeper path that no field takes is read past. A repeated key is `error.DuplicateField`.
 
-Both readers build a tree of the whole document before the typed read, whatever the type declares. The tree can take some 80 times the bytes of the text (`[a.a.a]`, where each key is a table). An arena also keeps the lists that the tree outgrew, some 150 times in all. `max_input_bytes` bounds a read from a reader, 16 MiB by default. `max_items` bounds the tree itself, counted as in [CBOR and JSON](#reader-modes-and-limits): every value, and every key, one that makes a table included (`error.TooManyItems`). It is unbounded by default.
+Both readers build a tree of the whole document before the typed read, whatever the type declares. The tree can take some 80 times the bytes of the text (`[a.a.a]`, where each key is a table). An arena also keeps the lists that the tree outgrew, some 150 times in all. `limits.max_input_bytes` bounds a read from a reader, 16 MiB by default. `limits.max_items` bounds the tree itself ([limits](#reader-modes-and-limits)): every value, and every key, one that makes a table included (`error.TooManyItems`). It is unbounded by default.
 
 TOML:
 
@@ -86,9 +86,11 @@ What the writers put out reads back equal, and text that is not UTF-8 is `error.
 
 ## What the ZON reader accepts
 
+A slice of more than 128 MiB is `error.InputTooLarge`, whatever the limits say: Zig's parser indexes it with 32 bits. A read from a reader takes `limits.max_input_bytes`, 16 MiB by default.
+
 ZON text goes through Zig's own parser, so the reader takes the whole of ZON. The syntax tree must be ZON throughout, in fields that no type declares too (`error.ParseZon`). A number is converted when a field reads it, in the type of the field, so it is rounded once. It refuses:
 
-- more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens that belong to Zig and not to ZON (`error.ParseZon`), a number literal of more than 16,384 bytes (`error.InvalidNumber`), and text that is not UTF-8, also when an escape such as `\xff` makes it so (`error.InvalidUtf8`). A `[N]u8` or a `ByteString` takes such a literal as its bytes, and is written that way. A skipped string is not decoded, so an escape in it is not checked.
+- more than 128 open containers (`error.ZonNestingTooDeep`), more than 128 tokens that belong to Zig and not to ZON (`error.ParseZon`), a number literal of more than 16,384 bytes (`error.InvalidNumber`), and text that is not UTF-8, also when an escape such as `\xff` makes it so (`error.InvalidUtf8`). A `[N]u8` or a `ByteString` takes such a literal as its bytes, and is written that way. A skipped string is not decoded, so an escape in it is not checked, unless the read states `limits.max_string_len`, which decodes it to count it.
 - a name that a struct literal repeats (`error.ParseZon`), and, in a dynamic `Value`, a number too large for an `f64` (`error.FloatOutOfRange`)
 
 The reader decides whether a float literal is a whole number from the text of the literal (decimal, `_` allowed, or a hex float such as `0x1p4`), not from a binary128 value, so a literal with more digits than `f128` holds is not rounded.
@@ -132,7 +134,16 @@ CBOR `ReadConfig.mode` is `.lenient` (the default; everything described above) o
 
 A strict read finds a repeated key as its neighbour and keeps no record and no sort for it. One data item has one deterministic encoding, so equal keys are adjacent in the ascending order and are compared as bytes. The bound of a `Raw` item has no key scratch. One pair of different encodings is one key: 0.0 and -0.0 (RFC 8949 §5.6.1). A map with both is `error.DuplicateField` (checked with two flags per map). A key that is an array or a map and holds a float zero anywhere inside it is `error.NonDeterministicEncoding`. This is the one input that a strict read refuses although it is well-formed and valid, because telling its repeats needs a record. A deterministic write applies the same rule to the `Raw` and extras values it puts out, and to the keys of its value writer and hook encoder.
 
-Both readers take limits, so a hostile input costs a bounded amount: `max_depth` (open containers; at most 128, a larger value is a compile error), `max_items` (data items in the whole input, keys and values each counted, `error.TooManyItems`; the TOML and YAML readers take it too) and `max_string_len` (bytes of one string after decoding, `error.StringTooLong`). `max_input_bytes` sets the input size for a reader; a slice is already in memory and is not measured.
+Every format takes the same limits, as `limits` of its `ReadConfig` (`zerde.Limits`), so a hostile input costs a bounded amount: `.{ .limits = .{ .max_depth = 8 } }`. A limit that a call does not name has its default. What a read of a whole input does without a name depends on the limit: the depth is checked in every read; items are counted only when the call names `max_items`, except in TOML and YAML, which count them in every read; JSON, CBOR, TOML and YAML compare `max_string_len` in every read, and MessagePack, BSON, the binary format and ZON only when the call names it; a read from a reader applies `max_input_bytes`, named or not.
+
+| Limit | What it bounds | Default | Error |
+|---|---|---|---|
+| `max_input_bytes` | The input of a read from a reader or of a stream in chunks, `wire.decode` when the config states it, and `json.canonicalizeWith`. A slice given to a `parseSlice` call is in memory already and is not measured; a ZON slice alone has a fixed bound ([ZON](#what-the-zon-reader-accepts)) | 16 MiB | `error.StreamTooLong` from a reader, `error.InputTooLarge` from a stream and from `wire.decode` |
+| `max_depth` | Containers open at once. A larger value than the default, which the container stacks have room for, is a compile error | 128 | the format's nesting error, such as `error.CborNestingTooDeep` |
+| `max_items` | Items in the whole input: every value, containers included, and every key. The binary format has no keys and counts every value that it reads | none | `error.TooManyItems` |
+| `max_string_len` | The decoded bytes of one text, key or byte string. Of a native item that a field or a `Value` keeps, the data of a MessagePack extension other than a timestamp, of a BSON binary and of a TOML local time counts whole, as one byte string. Any other counts string by string: each text and byte string inside a CBOR tag, the pattern and the options of a BSON regular expression, the code and the keys of a BSON code with scope. An item of a fixed size, such as an ObjectId, does not count | none | `error.StringTooLong` |
+
+The items, strings and containers of a member that no field declares count too. TOML is one exception for the depth: a skipped member is bounded by the arrays and inline tables of the document, and a table that a header opens counts when a read opens it.
 
 NaN and the infinities are values in CBOR (RFC 8949 §3.3). They are read into float fields and written. JSON has none (RFC 8259 §6), so the JSON writer refuses them (`error.NonFiniteFloat`). A profile that forbids them in CBOR sets `ReadConfig.refuse_non_finite`. Any NaN or infinity, in a field, a skipped value or a key, is then `error.NonFiniteFloat`.
 

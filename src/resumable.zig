@@ -117,11 +117,8 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime hooks: reflect.H
 
 /// The deepest nesting a read of `cfg` allows, which fixes the size of its state.
 fn depthOf(comptime cfg: anytype) usize {
-    if (comptime @hasField(@TypeOf(cfg), "max_depth")) {
-        if (cfg.max_depth > cbor.max_nesting) @compileError("max_depth is at most 128, the depth of the container stack");
-        return cfg.max_depth;
-    }
-    return cbor.max_nesting;
+    comptime meta.checkOptions(cbor.ReadConfig, cfg, &.{});
+    return meta.limitOf(cfg, "max_depth");
 }
 
 /// The frames a read holds while it is in a value of type `T` until it reaches the first container inside, that one included: an
@@ -330,7 +327,7 @@ fn itemRead(left: []u64, map: []const bool, key: []bool) void {
 
 /// Stored CBOR rendered as JSON in windows, by a cursor the caller owns: the same bytes as reading the item with `cbor.pullReader`
 /// (strict) into `json.valueWriter` with `json_cfg`, which is what a whole-buffer render is. A map's keys are written in the order
-/// they are stored, which for a deterministic item is the order the value writer sorts them into, so nothing is buffered, sorted or
+/// they are stored, which for a deterministic item is the order of either `key_order` of the value writer, so nothing is buffered, sorted or
 /// written twice: a window ends at a token or inside a long string or byte string, which goes on from its byte. The item must be
 /// well-formed and deterministic with keys that are text and floats that are finite; the first window decides that, for the whole
 /// item, so that no window of an item that cannot be rendered is written (`cbor.verifyStrict` and the rules of JSON). Its errors are

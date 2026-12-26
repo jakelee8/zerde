@@ -152,6 +152,107 @@ test "a strict CBOR read refuses a null for a list and for a map" {
     try std.testing.expectError(error.UnexpectedToken, zerde.cbor.parseSliceWith([]const u32, allocator, "\xf6", .{}, restricted));
 }
 
+/// Every value a null can stand for as empty, at each place the option of this struct reaches. `Inner` states its own.
+const Deny = struct {
+    list: []const u32 = &.{},
+    map: zerde.SortedMap(u32) = .{ .entries = &.{} },
+    bytes: zerde.ByteString = .{ .bytes = "" },
+    below: []const ?[1][]const u32 = &.{},
+    boxed: ?*const []const u32 = null,
+    values: zerde.SortedMap([]const u32) = .{ .entries = &.{} },
+    kept: ?[]const u32 = null,
+    kept_map: ?zerde.SortedMap(u32) = null,
+    kept_bytes: ?zerde.ByteString = null,
+    inner: struct { list: []const u32 = &.{9} } = .{},
+    pub const serde = .{ .deny_null_lists = true };
+};
+
+/// `Deny` without the statement, for the call to make it.
+const Allow = struct {
+    list: []const u32 = &.{},
+    map: zerde.SortedMap(u32) = .{ .entries = &.{} },
+    bytes: zerde.ByteString = .{ .bytes = "" },
+    below: []const ?[1][]const u32 = &.{},
+};
+
+fn expectDenied(comptime Format: type, list: []const u8, map: []const u8, bytes: []const u8) !void {
+    for ([_][]const u8{ list, map, bytes }) |input| {
+        try expectRefused(Format, Deny, error.UnexpectedType, input);
+        try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(Format, Allow, allocator, input, .{ .bytes = .base64, .deny_null_lists = true }, .{}));
+        // The call's word comes before the type's.
+        const taken = try zerde.parseSliceWith(Format, Deny, allocator, input, .{ .bytes = .base64, .deny_null_lists = false }, .{});
+        zerde.free(allocator, taken);
+    }
+}
+
+test "deny_null_lists refuses a null for a list, a map and a byte string in every format with null" {
+    try expectDenied(zerde.json, "{\"list\":null}", "{\"map\":null}", "{\"bytes\":null}");
+    try expectDenied(zerde.cbor, "\xa1\x64list\xf6", "\xa1\x63map\xf6", "\xa1\x65bytes\xf6");
+    try expectDenied(zerde.msgpack, "\x81\xa4list\xc0", "\x81\xa3map\xc0", "\x81\xa5bytes\xc0");
+    try expectDenied(zerde.bson, &hex("0b0000000a6c6973740000"), &hex("0a0000000a6d61700000"), &hex("0c0000000a62797465730000"));
+    try expectDenied(zerde.yaml, "list: null\n", "map: null\n", "bytes: null\n");
+    try expectDenied(zerde.zon, ".{.list=null}", ".{.map=null}", ".{.bytes=null}");
+}
+
+test "deny_null_lists reaches below lists and map values, and into an optional's own value" {
+    try expectRefused(zerde.json, Deny, error.UnexpectedType, "{\"below\":[[null]]}");
+    try expectRefused(zerde.json, Deny, error.UnexpectedType, "{\"values\":{\"a\":null}}");
+    const call_deny = .{ .deny_null_lists = true };
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(zerde.json, []const []const u32, allocator, "[null]", call_deny, .{}));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(zerde.json, []const u32, allocator, "null", call_deny, .{}));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(zerde.yaml, []const u32, allocator, "", call_deny, .{}));
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(zerde.json, zerde.SortedMap([]const u32), allocator, "{\"a\":null}", call_deny, .{}));
+}
+
+test "deny_null_lists leaves an optional its null, and stops at the next struct" {
+    // An optional keeps its null, and a null is a value of the list's optional child.
+    try expectRead(zerde.json, Deny, .{ .below = &.{null} }, "{\"kept\":null,\"kept_map\":null,\"kept_bytes\":null,\"boxed\":null,\"below\":[null]}");
+    // `inner` states nothing, so it reads a null as empty; the call reaches it.
+    try expectRead(zerde.json, Deny, .{ .inner = .{ .list = &.{} } }, "{\"inner\":{\"list\":null}}");
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(zerde.json, Deny, allocator, "{\"inner\":{\"list\":null}}", .{ .bytes = .base64, .deny_null_lists = true }, .{}));
+}
+
+test "a union states deny_null_lists for its payloads" {
+    const Tagged = union(enum) {
+        list: []const u32,
+        map: zerde.SortedMap(u32),
+        pub const serde = .{ .deny_null_lists = true };
+    };
+    const Untagged = union(enum) {
+        nested: []const []const u32,
+        number: u32,
+        pub const serde = .{ .union_repr = .untagged, .deny_null_lists = true };
+    };
+    try expectRefused(zerde.json, Tagged, error.UnexpectedType, "{\"list\":null}");
+    try expectRefused(zerde.json, Tagged, error.UnexpectedType, "{\"map\":null}");
+    try expectRefused(zerde.json, Untagged, error.UnexpectedType, "[null]");
+    // A struct around the union does not reach its payloads.
+    const Plain = union(enum) { list: []const u32 };
+    const Around = struct {
+        u: Plain,
+        pub const serde = .{ .deny_null_lists = true };
+    };
+    try expectRead(zerde.json, Around, .{ .u = .{ .list = &.{} } }, "{\"u\":{\"list\":null}}");
+}
+
+test "a struct by position is refused a null for a list as a struct by name is" {
+    const Row = struct {
+        list: []const u32,
+        pub const serde = .{ .struct_repr = .array, .deny_null_lists = true };
+    };
+    try expectRefused(zerde.json, Row, error.UnexpectedType, "[null]");
+    try expectRefused(zerde.json, Row, error.UnexpectedType, "{\"list\":null}");
+}
+
+test "a layout refuses a null for a list under deny_null_lists" {
+    const T = struct { list: []const u32 };
+    const input = "{\"list\":null}";
+    var region: [256]u8 align(16) = undefined;
+    @memcpy(region[0..input.len], input);
+    var arena = std.heap.FixedBufferAllocator.init(region[input.len..]);
+    try std.testing.expectError(error.UnexpectedType, zerde.wire.decode(zerde.json, T, &arena, @intFromPtr(&region), region[0..input.len], .{ .deny_null_lists = true }, .{}));
+}
+
 test "a layout takes a null for a list and for a map as empty" {
     const T = struct { list: []const u32, map: zerde.SortedMap(u32) };
     const input = "{\"list\":null,\"map\":null}";
@@ -309,17 +410,17 @@ test "a byte list is held to max_len and max_string_len as a byte string is" {
     inline for (.{ zerde.json, zerde.cbor }) |Format| {
         const input = if (Format == zerde.json) "[1,2,3]" else "\x83\x01\x02\x03";
         inline for (.{ zerde.ByteString, [3]u8 }) |T| {
-            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, call, .{ .max_string_len = 2 }));
+            try std.testing.expectError(error.StringTooLong, Format.parseSliceWith(T, allocator, input, call, .{ .limits = .{ .max_string_len = 2 } }));
         }
     }
     // The count stops at the limit, before a later item is read.
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, .{ .limits = .{ .max_string_len = 2 } }));
     // The smaller limit names the error.
-    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .max_string_len = 2 });
+    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .limits = .{ .max_string_len = 2 } });
     try std.testing.expectError(error.StringTooLong, read);
     // A list whose length is stated and passes both is named as a byte string of that length is.
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, .{ .max_string_len = 2 }));
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, .{ .max_string_len = 2 }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, .{ .limits = .{ .max_string_len = 2 } }));
 }
 
 test "a diagnostic names the item of a byte list" {
@@ -357,7 +458,7 @@ test "a wire read of the largest list of bytes fits the size of a byte string, w
     const json = "{\"b\":[" ++ items ++ "]}";
     // A size needs a bound of the field or of the config (`max_len` or `max_string_len`); in the last case that bound is far
     // above what the input can hold, so `max_input_bytes` is what the size is computed from.
-    inline for (.{ .{ Bounded, .{} }, .{ Free, .{ .max_string_len = 1000 } }, .{ Free, .{ .max_string_len = 1 << 30, .max_input_bytes = json.len } } }) |case| {
+    inline for (.{ .{ Bounded, .{} }, .{ Free, .{ .limits = .{ .max_string_len = 1000 } } }, .{ Free, .{ .limits = .{ .max_string_len = 1 << 30, .max_input_bytes = json.len } } } }) |case| {
         const bound = comptime zerde.wire.maxArenaSize(zerde.json, case[0], .{}, case[1]);
         const used = try support.decodeWithin(zerde.json, case[0], bound, json, case[1]);
         try std.testing.expect(used >= 1000 and used <= bound);

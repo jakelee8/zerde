@@ -23,6 +23,10 @@
 - A struct skips a MessagePack member whose key is no text; it was `error.UnexpectedType`. A JSON read skips one byte order mark before the text; it was `error.UnexpectedToken`.
 - The YAML reader takes what other writers put out: plain and quoted scalars over more than one line, block scalars, flow mappings, flow collections over more than one line, a scalar key behind `? `, `!!binary`, and a scalar or a flow collection on the line of `---`. Each was an error. A plain scalar with `: ` in a later line is `error.UnexpectedToken` (it was `error.InvalidYamlIndentation`), and a block sequence or mapping with a tab before it behind `-`, `?` or `:` is `error.InvalidYamlIndentation` (it was read). Of two faults in a document, the first one in the text is reported.
 - The YAML reader reads a number prefix in upper case (`0X1A`, `0O7`, `0B11`) and a sign before `0o` as text, as PyYAML writes these strings plain; each was an integer. It reads DEL, which it refused. The writer escapes U+FFFE and U+FFFF.
+- `json.WriteConfig.sort_keys` is `key_order`, `.written` (the default) or `.cbor` (shorter keys first, then bytewise), which was `sort_keys = true` and the default: a `json.valueWriter` now writes the keys in the order it is given them. Pass `.key_order = .cbor` for the old order.
+- The limits of a read are `limits` of each `ReadConfig` (`zerde.Limits`): `.max_depth`, `.max_items`, `.max_string_len` and `.max_input_bytes` of a config are removed, so `.{ .max_depth = 8 }` is `.{ .limits = .{ .max_depth = 8 } }`. Every format takes all four; MessagePack, BSON, the binary format and ZON gain the three they lacked, and TOML and YAML gain `max_depth` and `max_string_len`. Of a native item, `max_string_len` counts the data of a MessagePack extension, a BSON binary and a TOML local time whole, and each string inside any other.
+- A ZON slice has the fixed bound of 128 MiB and no other: a `max_input_bytes` that a call states bounds a read from a reader and no longer a slice, as in every other format. A call that stated a lower limit for a slice loses it, so it measures the slice itself.
+- A ZON read from a reader takes at most 16 MiB by default, as every format does; it took 128 MiB.
 - How JSON carries byte strings is the serde option `bytes` (of a type, a field, an `elem` or a call) and has no default: `json.ReadConfig.bytes` and `json.WriteConfig.bytes` are removed. A byte field, or bytes at the root, without a choice is a compile error. `.string` is the raw bytes in a string, which was the default. `json.BytesEncoding` is `zerde.BytesEncoding` and has a fourth value, `.list` (an array of integers).
 - A base64 read takes both alphabets, with or without padding; each took its own and refused the other (`error.InvalidBytes`).
 - Each option of an `elem` comes from the call, else from the type, at every depth. An `elem` of the call replaced the type's whole `elem`, so it dropped the bounds that it did not state.
@@ -86,7 +90,7 @@
 - The encoder of an encode hook counts the containers around the hook's item in its bound of 128, for its own containers and its `writeRaw` text (`error.JsonNestingTooDeep`, `error.CborNestingTooDeep`).
 - A write refuses a `Raw` or extras item that nests past 128 containers with those around it, in the typed writes, the value writers and the hook encoders.
 - `PullReader.skip` at the end of a container, where there is no value, is `error.UnexpectedType`, in JSON and CBOR.
-- A `json.valueWriter` with `sort_keys = false` refuses a repeated key (`error.DuplicateField`).
+- A `json.valueWriter` in the written order (`key_order`) refuses a repeated key (`error.DuplicateField`).
 - A deterministic `cbor.valueWriter` or encoder refuses a map with the keys 0.0 and -0.0 (`error.DuplicateField`), and an array or map key that holds a float zero (`error.NonDeterministicEncoding`). `cbor.canonicalize` refuses such a key too.
 - `json.canonicalize`, `json.serializeCanonical` and a JSON read of extras report that memory ran out as `error.OutOfMemory`. It was `error.WriteFailed`. So do the JSON and CBOR value writers when a map or array they hold in memory cannot grow.
 - A `cbor.valueWriter` without `deterministic` refuses a repeated key (`error.DuplicateField`).
@@ -111,6 +115,8 @@
 
 ### Added
 
+- `value.serializeWith` takes `deterministic` for CBOR and `indent_width` for YAML.
+- The serde option `deny_null_lists`, of a type or a call: a `null` for a list, a `SortedMap` or a `ByteString` that is not optional is `error.UnexpectedType`, where a read takes it as empty.
 - `bson.ObjectId`, `bson.Decimal128`, `bson.Element`, `msgpack.Ext` and `toml.Local`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
 - `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, the TOML offset date-time, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
 #### Canonical JSON (RFC 8785)
@@ -155,7 +161,7 @@
 - `cbor.canonicalize` returns the deterministic form of an item. `cbor.validate` checks an item.
 - `cbor.canonicalizeInto(dst, scratch, bytes)` and `cbor.canonicalScratchSize(n)` canonicalize into caller buffers without an allocator. The result is never longer than the input. A map key that is an array or map gives `error.UnexpectedType`.
 - `cbor.pullReader` and `json.pullReader`: an event reader (`zerde.Event`) over one item. It provides `skip`, `raw()` (the next item whole) and `readTyped`, and applies the mode, limits and repeated-key check of a typed read.
-- `cbor.valueWriter` and `json.valueWriter`: writers for runtime-defined values with `writeEvent`. CBOR lengths are definite. Maps are sorted on close (CBOR deterministic: encoded-key order; JSON: length-first `sort_keys`). A repeated key gives `error.DuplicateField`.
+- `cbor.valueWriter` and `json.valueWriter`: writers for runtime-defined values with `writeEvent`. CBOR lengths are definite. Maps are sorted on close (CBOR deterministic: encoded-key order; JSON: length-first with `key_order = .cbor`). A repeated key gives `error.DuplicateField`.
 - `max_container_bytes` for both value writers (unbounded by default) limits the output one open container buffers. A write or close past it gives `error.ContainerTooLarge`, before any allocation.
 - Wire-type hooks `zerdeDecode` (over a pull reader), `zerdeEncode` and `zerdeFree` for CBOR and JSON. `zerdeEncode` receives a streaming `Encoder` that enforces its stated lengths, nesting, UTF-8 and, when deterministic, ascending keys. An unfinished hook gives `error.HookIncomplete`. `zerde.free` leaves a type with a hook and no `zerdeFree` alone.
 - `Diagnostic.detail` (`zerde.DiagnosticDetail`, `zerde.DiagnosticKind`) gives the expected and found kind, the bounds or range, or the missing, duplicate or unknown field; for JSON and CBOR a value's failure points at the value's first byte.

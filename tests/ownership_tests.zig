@@ -75,7 +75,7 @@ test "a chunked string is refused at its bound before it is joined" {
     const ok = try zerde.cbor.parseSlice(Capped, allocator, &.{ 0xa1, 0x61, 's', 0x7f, 0x61, 'a', 0x61, 'b', 0xff });
     defer zerde.free(allocator, ok);
     try std.testing.expectEqualStrings("ab", ok.s);
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, &.{ 0xa1, 0x61, 's', 0x7f, 0x62, 'a', 'b', 0xff }, .{}, .{ .max_string_len = 1 }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, &.{ 0xa1, 0x61, 's', 0x7f, 0x62, 'a', 'b', 0xff }, .{}, .{ .limits = .{ .max_string_len = 1 } }));
 }
 
 test "a writer refuses text that is not UTF-8 in either format, so its output reads back" {
@@ -243,7 +243,7 @@ test "a wire read of a writable string field keeps the span, so the regions of t
         s: []u8,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const read = .{ .max_input_bytes = 64, .max_string_len = 32 };
+    const read = .{ .limits = .{ .max_input_bytes = 64, .max_string_len = 32 } };
     const sizes = comptime wire.regionSizes(zerde.cbor, T, .{}, read);
     var region: Region = .{};
     const input = "\xa1\x61s\x65hello";

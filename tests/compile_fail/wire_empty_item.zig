@@ -5,5 +5,5 @@ const Empty = struct {};
 const Holder = struct { items: []const Empty };
 
 test "wire sizes" {
-    _ = comptime zerde.wire.regionSizes(zerde.json, Holder, .{ .deny_unknown_fields = true }, .{ .max_items = 8 });
+    _ = comptime zerde.wire.regionSizes(zerde.json, Holder, .{ .deny_unknown_fields = true }, .{ .limits = .{ .max_items = 8 } });
 }

@@ -328,7 +328,7 @@ test "bin holds the lists of items that take no input to a limit" {
         try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSlice(T, fixed.allocator(), huge));
     }
     // The limit counts the pointer and what it points at, and all the lists of a read together.
-    const limit: zerde.bin.ReadConfig = .{ .max_input_bytes = 200 * @sizeOf(usize) + 10 };
+    const limit: zerde.bin.ReadConfig = .{ .limits = .{ .max_input_bytes = 200 * @sizeOf(usize) + 10 } };
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const Lists = []const []const *const Empty;

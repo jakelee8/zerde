@@ -24,7 +24,7 @@ const wire = zerde.wire;
 
 // ---- the resumable read and write ----------------------------------------------------------------------------
 
-const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 64, .max_items = 4096 };
+const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 4096 } };
 
 const Point = struct {
     label: []const u8,
@@ -263,7 +263,7 @@ const Region = struct {
     }
 };
 
-const wire_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_items = 64, .max_string_len = 16 };
+const wire_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 8, .max_items = 64, .max_string_len = 16 } };
 
 const Cell = struct {
     a: [128]u8,
@@ -285,9 +285,9 @@ const Ladder = union(enum) {
     pub const serde = .{ .union_repr = .untagged, .fields = .{ .rungs = .{ .max_len = 2 } } };
 };
 
-const checked_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 128 };
+const checked_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 8, .max_string_len = 128 } };
 
-const ladder_read = .{ .mode = zerde.cbor.Mode.strict, .max_depth = 8, .max_string_len = 16 };
+const ladder_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 8, .max_string_len = 16 } };
 
 /// A full binary tree of arrays, `depth` levels deep: two items in each array, which are the next arrays or, at the bottom, leaves.
 fn ladder(arena: std.mem.Allocator, depth: usize) !Ladder {

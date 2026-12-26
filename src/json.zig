@@ -31,14 +31,8 @@ pub const Raw = typed.RawOf(.json);
 
 /// Reader-side limits and aliasing policy.
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
+    limits: meta.Limits = .{},
     borrow_strings: bool = false,
-    /// Most containers open at once, at most 128 (`error.JsonNestingTooDeep`).
-    max_depth: usize = 128,
-    /// Most values in the whole input, object keys and values each counted (`error.TooManyItems`).
-    max_items: usize = std.math.maxInt(usize),
-    /// Longest string in bytes after its escapes are decoded (`error.StringTooLong`).
-    max_string_len: usize = std.math.maxInt(usize),
     /// Do not check that text is UTF-8 (`error.InvalidUtf8`): for an item known to be valid already,
     /// such as one this library wrote and a store authenticated, where checking again costs more than
     /// the rest of the read. Input that has not been checked once must not be read this way.
@@ -48,16 +42,24 @@ pub const WriteConfig = struct {
     /// Do not check that text is UTF-8 on the way out (`error.InvalidUtf8`): for text known to be
     /// valid already, such as a string just read from a source that was checked.
     trusted_text: bool = false,
-    /// For `valueWriter`: sort each map's keys as deterministic CBOR does (shorter first, then bytewise).
-    sort_keys: bool = true,
+    /// For `valueWriter`: the order of each map's keys (`KeyOrder`).
+    key_order: KeyOrder = .written,
     /// Write RFC 8785 (JSON Canonicalization Scheme) text: keys in UTF-16 order, numbers as ECMAScript writes them and only when
     /// that text carries the exact value (`error.InexactNumber`). A typed write streams, so it takes no allocator and refuses
     /// what needs memory (a `SortedMap`) or is not canonical already (a `Raw` or extras item, `error.NonCanonicalJson`);
-    /// `serializeCanonical` has an allocator and does both. A `valueWriter` with it sorts by UTF-16 order whatever `sort_keys` says
+    /// `serializeCanonical` has an allocator and does both. A `valueWriter` with it sorts by UTF-16 order whatever `key_order` says
     /// and canonicalizes a `writeRaw` text.
     canonical: bool = false,
 };
 pub const ParseError = anyerror;
+
+/// The order of the keys of a map that a `valueWriter` writes. A repeated key is `error.DuplicateField` in both.
+pub const KeyOrder = enum {
+    /// The order the keys are given in.
+    written,
+    /// The order of deterministic CBOR: shorter keys first, equal lengths bytewise. It is not lexicographic.
+    cbor,
+};
 
 const ContainerKind = enum {
     object,
@@ -94,18 +96,10 @@ pub fn fieldOrderPolicy(comptime cfg: anytype) meta.FieldOrderPolicy {
     return .{};
 }
 
-/// The container stack is fixed at 128, so a larger `max_depth` cannot be honoured.
-fn checkLimits(comptime cfg: anytype) void {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_depth") and cfg.max_depth > 128) {
-        @compileError("max_depth is at most 128, the depth of the container stack");
-    }
-}
-
 /// Reader-backed deserializer. The reader payload is copied and owned by the backend.
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     var deserializer = JsonDeserializer(@TypeOf(cfg)).initOwned(allocator, input, cfg);
     deserializer.skipByteOrderMark();
     return deserializer;
@@ -114,7 +108,6 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
 /// Slice-backed deserializer. The raw bytes are borrowed from the caller.
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !JsonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     var deserializer = JsonDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
     deserializer.skipByteOrderMark();
     return deserializer;
@@ -332,7 +325,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             var result: Encoder(choice) = .{ .writer = self.writer, .trusted_text = readLimitFlag(self.cfg, "trusted_text", false), .canonical = canonical, .outer = self.stack_len };
             if (comptime buffered) {
                 if (self.values_open) self.values.deinit();
-                self.values = ValueWriter(null).init(self.allocator, self.writer, true);
+                self.values = ValueWriter(null).init(self.allocator, self.writer);
                 self.values.trusted_text = result.trusted_text;
                 self.values.canonical = true;
                 self.values.outer = self.stack_len;
@@ -497,11 +490,11 @@ pub fn JsonDeserializer(comptime Config: type) type {
         user_data: usize = 0,
         /// Where the key of the last member `nextObjectFieldIndex` called unknown starts.
         last_key: usize = 0,
-        stack: [128]ReadContainer = undefined,
+        stack: [meta.max_nesting]ReadContainer = undefined,
         stack_len: usize = 0,
-        max_depth: usize = 128,
-        max_items: usize = std.math.maxInt(usize),
-        items: usize = 0,
+        max_depth: usize = meta.max_nesting,
+        /// What is left of `max_items`.
+        items_left: meta.Held(Config, "max_items"),
         /// Members collected for an extras field, innermost struct last; see `captureExtra`.
         extras: std.ArrayList(ExtraEntry) = .empty,
         extra_keys: std.ArrayList(u8) = .empty,
@@ -526,9 +519,9 @@ pub fn JsonDeserializer(comptime Config: type) type {
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
-                .parser = .{ .input = input, .max_string_len = readLimit(cfg, "max_string_len", std.math.maxInt(usize)), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
-                .max_depth = readLimit(cfg, "max_depth", 128),
-                .max_items = readLimit(cfg, "max_items", std.math.maxInt(usize)),
+                .parser = .{ .input = input, .max_string_len = meta.limitOf(cfg, "max_string_len"), .trusted_text = readLimitFlag(cfg, "trusted_text", false) },
+                .max_depth = meta.limitOf(cfg, "max_depth"),
+                .items_left = .of(cfg),
                 .owns_input = owns_input,
                 .can_borrow_strings = !owns_input and effectiveBorrowStrings(cfg),
             };
@@ -989,8 +982,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
 
         /// Counts one value against `max_items`.
         fn count(self: *Self) !void {
-            self.items += 1;
-            if (self.items > self.max_items) return error.TooManyItems;
+            try self.items_left.take(1);
         }
 
         fn push(self: *Self, container: ReadContainer) !void {
@@ -1015,7 +1007,6 @@ pub fn JsonDeserializer(comptime Config: type) type {
 /// text event is valid until the next call. The input must outlive the reader.
 pub fn pullReader(allocator: Allocator, input: []const u8, comptime cfg: anytype) !PullReader(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     return PullReader(@TypeOf(cfg)).init(allocator, input, cfg);
 }
 
@@ -1029,7 +1020,7 @@ pub fn PullReader(comptime Config: type) type {
         scratch: ?[]u8 = null,
         done: bool = false,
         /// Whether an object frame, by depth, has read a key and expects its value.
-        want_value: [128]bool = @splat(false),
+        want_value: [meta.max_nesting]bool = @splat(false),
 
         const Self = @This();
 
@@ -1400,21 +1391,21 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
 }
 
 /// A writer for a value whose shape is only known while writing; see `cbor.ValueWriter`. A map's
-/// keys are text, and the map is buffered until it closes so its members can be sorted: with
-/// `sort_keys` (the default) shorter keys come first and equal lengths bytewise, which is the order of
-/// deterministic CBOR keys, and a repeated key is `error.DuplicateField`. Arrays are written as they
-/// come. A NaN or infinity is refused.
-/// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `sort_keys` says, a
+/// keys are text, and the map is buffered until it closes, so that its members can be put in the order of
+/// `cfg.key_order` (`KeyOrder`, `written` by default) and a repeated key is `error.DuplicateField`. Arrays
+/// are written as they come. A NaN or infinity is refused.
+/// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `key_order` says, a
 /// number must be carried exactly by its canonical text (`error.InexactNumber`), and `writeRaw` canonicalizes its text (`canonicalize`).
 /// Bytes are written as `cfg.bytes` says, which a writer that writes none leaves out: `writeBytes`, and `writeEvent` with it, do
 /// not compile without it.
-/// `cfg` may set `sort_keys`, `canonical`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
+/// `cfg` may set `key_order`, `canonical`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
 /// may hold (default unbounded). A map is held whole to be sorted, with the arrays inside it, so this bounds the one place the
 /// writer buffers: a write that would pass it is `error.ContainerTooLarge`, before anything is allocated for it. Output
 /// outside every map goes straight to `writer` and is not counted.
 pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter(meta.callBytes(cfg)) {
     comptime meta.checkOptions(WriteConfig, cfg, &.{ "bytes", "max_container_bytes" });
-    var result = ValueWriter(meta.callBytes(cfg)).init(allocator, writer, readLimitFlag(cfg, "sort_keys", true));
+    var result = ValueWriter(meta.callBytes(cfg)).init(allocator, writer);
+    if (comptime meta.hasField(@TypeOf(cfg), "key_order")) result.key_order = cfg.key_order;
     result.trusted_text = readLimitFlag(cfg, "trusted_text", false);
     result.canonical = readLimitFlag(cfg, "canonical", false);
     if (comptime meta.hasField(@TypeOf(cfg), "max_container_bytes")) result.max_container_bytes = @field(cfg, "max_container_bytes");
@@ -1426,7 +1417,7 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
         const Self = @This();
         allocator: Allocator,
         out: *std.Io.Writer,
-        sort_keys: bool,
+        key_order: KeyOrder = .written,
         trusted_text: bool = false,
         /// RFC 8785 text; see `valueWriter`.
         canonical: bool = false,
@@ -1453,8 +1444,8 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
         /// A map entry: its key text in `keys`, and its `"key":value` text in the buffer.
         const Entry = struct { key_start: usize, key_len: usize, start: usize, end: usize };
 
-        fn init(allocator: Allocator, writer: *std.Io.Writer, sort_keys: bool) Self {
-            return .{ .allocator = allocator, .out = writer, .sort_keys = sort_keys };
+        fn init(allocator: Allocator, writer: *std.Io.Writer) Self {
+            return .{ .allocator = allocator, .out = writer };
         }
 
         /// Releases the buffers of containers still open.
@@ -1646,8 +1637,8 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
                 const before = entries[previous];
                 if (std.mem.eql(u8, keys[before.key_start..][0..before.key_len], keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;
             }
-            // An unsorted writer sorts only to find a repeated key, and writes the entries in the order they came.
-            if (!self.sort_keys and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);
+            // A writer of the written order sorts only to find a repeated key, and writes the entries as they came.
+            if (self.key_order == .written and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);
             // The map's text goes to the map around it: its entries, the commas between them and the braces.
             try self.roomAt(self.depth - 1, body.len + entries.len + 2);
             const out = self.sinkAt(self.depth - 1);
@@ -1798,10 +1789,10 @@ pub fn canonicalize(allocator: Allocator, bytes: []const u8) ![]u8 {
     return canonicalizeWith(allocator, bytes, .{});
 }
 
-/// `canonicalize` with the read limits of a `ReadConfig`: `max_depth`, `max_items`, `max_string_len` and `max_input_bytes`
-/// (`error.StreamTooLong`).
+/// `canonicalize` with the read limits of a `ReadConfig` (`limits`). An input longer than `max_input_bytes` is
+/// `error.StreamTooLong`.
 pub fn canonicalizeWith(allocator: Allocator, bytes: []const u8, comptime read_cfg: anytype) ![]u8 {
-    if (bytes.len > effectiveMaxInputBytes(read_cfg)) return error.StreamTooLong;
+    if (bytes.len > meta.limitOf(read_cfg, "max_input_bytes")) return error.StreamTooLong;
     var reader = try sliceDeserializer(allocator, bytes, read_cfg);
     defer reader.deinit(allocator);
     return canonicalizeFrom(allocator, &reader);
@@ -2103,7 +2094,7 @@ const byte_order_mark = "\xef\xbb\xbf";
 fn verifyCanonicalAt(bytes: []const u8, outer: usize) !void {
     const Level = struct { object: bool, first: bool, key: []const u8 };
     var parser: Parser = .{ .input = bytes };
-    var stack: [128]Level = undefined;
+    var stack: [meta.max_nesting]Level = undefined;
     var depth: usize = 0;
     value: while (true) {
         const c = parser.peek() orelse return error.UnexpectedEndOfInput;
@@ -2423,11 +2414,6 @@ fn quotedName(comptime name: []const u8) []const u8 {
     return &literal;
 }
 
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return 16 * 1024 * 1024;
-}
-
 /// A member of an extras object being written: its key literal and value text, and where the next member starts.
 const ExtraMember = struct { key: []const u8, value: []const u8, next: usize };
 
@@ -2451,7 +2437,6 @@ pub fn itemScratch(comptime n: u64) u64 {
 /// own object, which is large (the container stack), and `itemScratch`.
 pub fn pullReaderScratch(comptime cfg: anytype, comptime n: u64) u64 {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    comptime checkLimits(cfg);
     const object = @sizeOf(JsonDeserializer(@TypeOf(cfg))) + @alignOf(JsonDeserializer(@TypeOf(cfg))) - 1;
     return object + itemScratch(n);
 }
@@ -2538,11 +2523,6 @@ fn parseFiniteFloat(comptime T: type, slice: []const u8) error{ InvalidNumber, F
     const value = float_text.parsePlain(T, slice) catch return error.InvalidNumber;
     if (std.math.isInf(value)) return error.FloatOutOfRange;
     return value;
-}
-
-fn readLimit(cfg: anytype, comptime name: []const u8, default: usize) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), name)) return @field(cfg, name);
-    return default;
 }
 
 fn effectiveBorrowStrings(cfg: anytype) bool {
@@ -3093,7 +3073,7 @@ const Parser = struct {
         switch (self.peek() orelse return error.UnexpectedEndOfInput) {
             '"' => try self.skipString(),
             '{', '[' => {
-                if (depth >= 128) return error.JsonNestingTooDeep;
+                if (depth >= meta.max_nesting) return error.JsonNestingTooDeep;
                 const object = self.consume().? == '{';
                 const close: u8 = if (object) '}' else ']';
                 self.skipWhitespace();

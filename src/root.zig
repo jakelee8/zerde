@@ -34,6 +34,8 @@ pub const isRaw = typed.isRaw;
 /// One step of a pull read; see `typed.Event`.
 pub const Event = typed.Event;
 pub const SerdeConfig = meta.SerdeConfig;
+/// The limits of a read, which each `ReadConfig` has as `limits`.
+pub const Limits = meta.Limits;
 pub const Diagnostic = diagnostic_impl.Diagnostic;
 pub const DiagnosticLocation = diagnostic_impl.Location;
 pub const DiagnosticPathSegment = diagnostic_impl.PathSegment;
@@ -673,4 +675,5 @@ test {
     _ = @import("wasm.zig");
     _ = @import("yaml.zig");
     _ = @import("zon.zig");
+    _ = @import("zon_read.zig");
 }

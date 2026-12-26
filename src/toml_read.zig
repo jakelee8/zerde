@@ -21,9 +21,8 @@ const Table = document.Table;
 pub const ParseError = anyerror;
 
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
-    /// The most data items in the whole input, tables and arrays included; keys and values each counted. The read builds a tree of them.
-    max_items: usize = std.math.maxInt(usize),
+    /// The read builds a tree of the items it counts.
+    limits: meta.Limits = .{},
 };
 
 pub const TomlDeserializer = document.Deserializer(struct {
@@ -102,14 +101,14 @@ pub fn isLocal(text: []const u8) bool {
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     errdefer allocator.free(input);
-    return TomlDeserializer.init(allocator, input, true, effectiveMaxItems(cfg), null);
+    return TomlDeserializer.init(allocator, input, true, cfg, null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return TomlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), null);
+    return TomlDeserializer.init(allocator, input, false, cfg, null);
 }
 
 /// Like `sliceDeserializer`, but records the failing input offset in `diagnostic` when the document does not parse.
@@ -120,7 +119,7 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !TomlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return TomlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), diagnostic);
+    return TomlDeserializer.init(allocator, input, false, cfg, diagnostic);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -193,6 +192,7 @@ const Parser = struct {
         InvalidTomlState,
         TomlNestingTooDeep,
         TooManyItems,
+        StringTooLong,
     };
 
     fn parseDocument(self: *Parser) Error!*Table {
@@ -399,7 +399,7 @@ const Parser = struct {
 
     /// Takes the bracket that opens an array or an inline table and what stands before its first item. Returns the depth inside it.
     fn open(self: *Parser, depth: usize) Error!usize {
-        if (depth == document.max_nesting) return error.TomlNestingTooDeep;
+        if (depth >= self.storage.max_depth) return error.TomlNestingTooDeep;
         self.index += 1;
         try self.skipTrivia();
         return depth + 1;
@@ -702,16 +702,6 @@ const Parser = struct {
         return self.index >= self.input.len;
     }
 };
-
-fn effectiveMaxItems(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_items")) return @field(cfg, "max_items");
-    return (ReadConfig{}).max_items;
-}
-
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return 16 * 1024 * 1024;
-}
 
 test "typed deserialize nested struct from toml" {
     const Example = struct {

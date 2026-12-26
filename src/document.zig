@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const diagnostic_mod = @import("diagnostic.zig");
 const typed = @import("typed.zig");
+const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const float_text = @import("float_text.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
@@ -21,7 +22,7 @@ const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
 
 /// The most containers a document may hold open at once.
-pub const max_nesting = 128;
+pub const max_nesting = meta.max_nesting;
 
 /// The depth inside one more container, `too_deep` when a reader refuses it. A writer that counts with this has stacks of `max_nesting`.
 pub fn deeper(depth: usize, comptime too_deep: anytype) @TypeOf(too_deep)!usize {
@@ -177,6 +178,9 @@ pub const Storage = struct {
     allocator: Allocator,
     /// What is left of the read config's `max_items`, which counts as CBOR and JSON do: every value, and every key of a table.
     items_left: usize = std.math.maxInt(usize),
+    /// The read config's `max_depth`, of arrays and tables, and `max_string_len`.
+    max_depth: usize = max_nesting,
+    max_string_len: usize = std.math.maxInt(usize),
     tables: ?*Table = null,
     arrays: ?*Array = null,
     strings: std.ArrayList([]u8) = .empty,
@@ -196,18 +200,37 @@ pub const Storage = struct {
     }
 
     /// Adds a member to a table of this document.
-    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, OutOfMemory }!void {
+    pub fn addEntry(self: *Storage, table: *Table, key: StringToken, value: Node) error{ DuplicateField, TooManyItems, StringTooLong, OutOfMemory }!void {
         try self.count(2);
+        // Without a limit a parse pays one branch here, not a look at each node.
+        if (self.max_string_len != std.math.maxInt(usize)) {
+            if (key.bytes.len > self.max_string_len) return error.StringTooLong;
+            try self.checkStringLen(value);
+        }
         // Most tables of a long dotted path have one member, so the first takes the room of one.
         if (table.entries.capacity == 0) try table.entries.ensureTotalCapacityPrecise(self.allocator, 1);
         try table.add(self.allocator, key, value);
     }
 
     /// Adds an item to an array of this document.
-    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, OutOfMemory }!void {
+    pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, StringTooLong, OutOfMemory }!void {
         try self.count(1);
+        if (self.max_string_len != std.math.maxInt(usize)) try self.checkStringLen(item);
         if (array.items.capacity == 0) try array.items.ensureTotalCapacityPrecise(self.allocator, 1);
         try array.items.append(self.allocator, item);
+    }
+
+    /// Refuses a node that is a text, a byte string or a local time, which a read keeps as its text, past `max_string_len`.
+    /// A string of the document comes into the tree by `addEntry`, `addItem` or as its root, and nowhere else is one checked:
+    /// the text a byte string is decoded from is none.
+    pub noinline fn checkStringLen(self: *const Storage, node: Node) error{StringTooLong}!void {
+        const len = switch (node) {
+            .string, .binary => |token| token.bytes.len,
+            .bool_word => |word| word.text.len,
+            .datetime => |time| if (time.offset) return else time.text.len,
+            else => return,
+        };
+        if (len > self.max_string_len) return error.StringTooLong;
     }
 
     fn count(self: *Storage, items: usize) error{TooManyItems}!void {
@@ -282,10 +305,15 @@ pub fn Deserializer(comptime Dialect: type) type {
             allocator: Allocator,
             input: []const u8,
             owns_input: bool,
-            max_items: usize,
+            comptime cfg: anytype,
             diagnostic: ?*diagnostic_mod.Diagnostic,
         ) !Self {
-            var storage: Storage = .{ .allocator = allocator, .items_left = max_items };
+            var storage: Storage = .{
+                .allocator = allocator,
+                .items_left = meta.limitOf(cfg, "max_items"),
+                .max_depth = meta.limitOf(cfg, "max_depth"),
+                .max_string_len = meta.limitOf(cfg, "max_string_len"),
+            };
             errdefer storage.deinit();
             var offset: ?usize = null;
             errdefer if (diagnostic) |d| {
@@ -527,8 +555,13 @@ pub fn Deserializer(comptime Dialect: type) type {
             return self.current orelse &self.root;
         }
 
+        /// The bytes a list of integers may have as a byte string (`typed.readByteList`).
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.storage.max_string_len;
+        }
+
         fn push(self: *Self, frame: Frame) !void {
-            if (self.stack_len == self.stack.len) return Dialect.nesting_error;
+            if (self.stack_len >= self.storage.max_depth) return Dialect.nesting_error;
             self.stack[self.stack_len] = frame;
             self.stack_len += 1;
         }

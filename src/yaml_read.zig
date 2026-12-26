@@ -24,9 +24,8 @@ const Table = document.Table;
 pub const ParseError = anyerror;
 
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 16 * 1024 * 1024,
-    /// The most data items in the whole input, mappings and sequences included; keys and values each counted. The read builds a tree of them.
-    max_items: usize = std.math.maxInt(usize),
+    /// The read builds a tree of the items it counts.
+    limits: meta.Limits = .{},
 };
 
 const Line = struct {
@@ -60,19 +59,19 @@ pub fn sliceDeserializerWithDiagnostic(
     diagnostic: *diagnostic_mod.Diagnostic,
 ) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return YamlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), diagnostic);
+    return YamlDeserializer.init(allocator, input, false, cfg, diagnostic);
 }
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    const input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     errdefer allocator.free(input);
-    return YamlDeserializer.init(allocator, input, true, effectiveMaxItems(cfg), null);
+    return YamlDeserializer.init(allocator, input, true, cfg, null);
 }
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !YamlDeserializer {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    return YamlDeserializer.init(allocator, input, false, effectiveMaxItems(cfg), null);
+    return YamlDeserializer.init(allocator, input, false, cfg, null);
 }
 
 pub fn deserialize(comptime T: type, allocator: Allocator, reader: *std.Io.Reader) ParseError!T {
@@ -228,6 +227,7 @@ const Parser = struct {
         YamlNestingTooDeep,
         InvalidNumber,
         TooManyItems,
+        StringTooLong,
     };
 
     /// Input offset of the failure: the one that was set, or else the line being parsed, or the end of input once all lines are
@@ -246,9 +246,15 @@ const Parser = struct {
     fn parse(self: *Parser) Error!document.Parsed {
         try self.advance();
         if (self.current == null) return .{ .root = .null, .empty = true };
+        const first = self.current.?.content;
         const root = try self.parseBlock();
         // A line that no node took is misplaced, or continues a scalar that a comment ended.
         if (self.current != null) return error.InvalidYamlIndentation;
+        // A scalar root enters no collection that would check it.
+        self.storage.checkStringLen(root) catch |err| {
+            self.failure_offset = self.offsetOf(first);
+            return err;
+        };
         return .{ .root = root };
     }
 
@@ -299,7 +305,7 @@ const Parser = struct {
     }
 
     fn enter(self: *Parser) Error!void {
-        if (self.depth == document.max_nesting) return error.YamlNestingTooDeep;
+        if (self.depth >= self.storage.max_depth) return error.YamlNestingTooDeep;
         self.depth += 1;
     }
 
@@ -1167,16 +1173,6 @@ fn isComment(rest: []const u8) bool {
 
 fn trimStart(text: []const u8) []const u8 {
     return std.mem.trimStart(u8, text, " \t");
-}
-
-fn effectiveMaxItems(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_items")) return @field(cfg, "max_items");
-    return (ReadConfig{}).max_items;
-}
-
-fn effectiveMaxInputBytes(comptime cfg: anytype) usize {
-    if (comptime meta.hasField(@TypeOf(cfg), "max_input_bytes")) return @field(cfg, "max_input_bytes");
-    return (ReadConfig{}).max_input_bytes;
 }
 
 fn isSequenceLine(content: []const u8) bool {

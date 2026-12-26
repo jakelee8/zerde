@@ -26,11 +26,23 @@ const ValueKind = typed.ValueKind;
 pub const ParseError = anyerror;
 
 pub const ReadConfig = struct {
-    max_input_bytes: usize = 128 * 1024 * 1024,
+    limits: meta.Limits = .{},
 };
 
+/// The longest slice, which the 32-bit indexes of Zig's parser need a bound on.
+const max_slice_bytes = 128 * 1024 * 1024;
+
+fn checkSliceLen(len: usize) error{InputTooLarge}!void {
+    if (len > max_slice_bytes) return error.InputTooLarge;
+}
+
+test "a slice has a fixed bound, at the length the parser's indexes allow" {
+    try checkSliceLen(max_slice_bytes);
+    try std.testing.expectError(error.InputTooLarge, checkSliceLen(max_slice_bytes + 1));
+}
+
 /// The most containers open at once, and the most tokens foreign to ZON a document may hold (`checkTokens`).
-const max_nesting = 128;
+const max_nesting = meta.max_nesting;
 
 /// The longest number literal in bytes. The largest `f128` has 4,933 digits. A read scans a literal more than once, and the decimal
 /// digits of one that a wide float field reads cost the square of their count.
@@ -83,7 +95,7 @@ const FieldName = struct {
 
 pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime cfg: anytype) !ZonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    const raw_input = try reader.allocRemaining(allocator, .limited(effectiveMaxInputBytes(cfg)));
+    const raw_input = try reader.allocRemaining(allocator, .limited(meta.limitOf(cfg, "max_input_bytes")));
     defer allocator.free(raw_input);
 
     const input = try allocator.dupeSentinel(u8, raw_input, 0);
@@ -92,7 +104,7 @@ pub fn readerDeserializer(allocator: Allocator, reader: *std.Io.Reader, comptime
 
 pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: anytype) !ZonDeserializer(@TypeOf(cfg)) {
     comptime meta.checkOptions(ReadConfig, cfg, &.{});
-    if (input.len > effectiveMaxInputBytes(cfg)) return error.InputTooLarge;
+    try checkSliceLen(input.len);
     return ZonDeserializer(@TypeOf(cfg)).init(allocator, try allocator.dupeSentinel(u8, input, 0), cfg);
 }
 
@@ -144,6 +156,10 @@ pub fn ZonDeserializer(comptime Config: type) type {
         stack: [max_nesting]Frame = undefined,
         stack_len: usize = 0,
         last_error_location: ?diagnostic_mod.Location = null,
+        max_depth: meta.Held(Config, "max_depth"),
+        max_string_len: meta.Held(Config, "max_string_len"),
+        /// What is left of `max_items`.
+        items_left: meta.Held(Config, "max_items"),
 
         const Self = @This();
 
@@ -155,7 +171,14 @@ pub fn ZonDeserializer(comptime Config: type) type {
                 .allocator = allocator,
                 .input = input,
                 .cfg = cfg,
+                .max_depth = .of(cfg),
+                .max_string_len = .of(cfg),
+                .items_left = .of(cfg),
             };
+        }
+
+        pub fn maxStringLen(self: *const Self) usize {
+            return self.max_string_len.get();
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -511,11 +534,18 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         /// Refuses the node and what it holds unless it is ZON: Zig's parser takes any expression where a value is due. A string
         /// literal is checked when it is read. The depth is within `max_nesting` (`checkTokens`). `field_names` is scratch.
-        fn validate(self: *Self, node: Ast.Node.Index, field_names: *std.ArrayList(FieldName)) error{ ParseZon, OutOfMemory }!void {
+        /// What the read config's limits refuse is refused here too, for every node, read or skipped.
+        fn validate(self: *Self, node: Ast.Node.Index, field_names: *std.ArrayList(FieldName)) error{ ParseZon, OutOfMemory, TooManyItems, StringTooLong, InvalidStringLiteral }!void {
             const ast = &self.ast.?;
             const token = ast.nodeMainToken(node);
+            try self.takeItems(1, token);
             switch (ast.nodeTag(node)) {
-                .string_literal, .multiline_string_literal, .enum_literal => {},
+                .string_literal, .multiline_string_literal => if (comptime @TypeOf(self.max_string_len).named) {
+                    var discard: std.Io.Writer.Discarding = .init(&.{});
+                    try self.checkLiteral(ast.*, node, ZonGen.parseStrLit(ast, node, &discard.writer) catch unreachable);
+                    try self.checkStringLen(@intCast(discard.fullCount()), token);
+                },
+                .enum_literal => if (comptime @TypeOf(self.max_string_len).named) try self.checkStringLen(self.nameText(token).len, token),
                 .number_literal => try self.checkNumber(token, false),
                 .char_literal => switch (std.zig.parseCharLiteral(ast.tokenSlice(token))) {
                     .success => {},
@@ -538,6 +568,11 @@ pub fn ZonDeserializer(comptime Config: type) type {
                 .struct_init_dot_two, .struct_init_dot_two_comma, .struct_init_dot, .struct_init_dot_comma => {
                     var buffer: [2]Ast.Node.Index = undefined;
                     const fields = children(ast, &buffer, node);
+                    try self.takeItems(fields.len, token);
+                    if (comptime @TypeOf(self.max_string_len).named) for (fields) |field| {
+                        const name = fieldToken(ast, field);
+                        try self.checkStringLen(self.nameText(name).len, name);
+                    };
                     try self.checkRepeats(fields, field_names);
                     for (fields) |field| try self.validate(field, field_names);
                 },
@@ -548,6 +583,20 @@ pub fn ZonDeserializer(comptime Config: type) type {
                     return self.refuse(ast.nodeMainToken(type_node.unwrap().?), 0);
                 },
                 else => return self.refuse(token, 0),
+            }
+        }
+
+        fn takeItems(self: *Self, count: usize, token: Ast.TokenIndex) error{TooManyItems}!void {
+            self.items_left.take(count) catch |err| {
+                self.last_error_location = locationFromAstToken(self.ast.?, token, 0);
+                return err;
+            };
+        }
+
+        fn checkStringLen(self: *Self, len: usize, token: Ast.TokenIndex) error{StringTooLong}!void {
+            if (len > self.max_string_len.get()) {
+                self.last_error_location = locationFromAstToken(self.ast.?, token, 0);
+                return error.StringTooLong;
             }
         }
 
@@ -589,9 +638,10 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         /// Bounds the recursion of Zig's parser, which has no limit of its own and parses any Zig expression where a value is due,
         /// so that `.{` or `!` repeated overflows the stack. Each of its steps down takes a brace or a token that ZON has no use
-        /// for, so its depth is at most the braces open and those tokens together. A document of up to 128 bytes cannot be deep.
+        /// for, so its depth is at most the braces open and those tokens together. A document of up to `max_depth` bytes cannot be deep.
         fn checkTokens(self: *Self) !void {
-            if (self.input.len <= max_nesting) return;
+            const max_depth = self.max_depth.get();
+            if (self.input.len <= max_depth) return;
             var tokenizer: std.zig.Tokenizer = .init(self.input);
             var braces: usize = 0;
             var foreign: usize = 0;
@@ -622,9 +672,9 @@ pub fn ZonDeserializer(comptime Config: type) type {
                     },
                     else => foreign += 1,
                 }
-                if (braces > max_nesting or foreign > max_nesting) {
+                if (braces > max_depth or foreign > max_nesting) {
                     self.last_error_location = diagnostic_mod.locationFromOffset(self.input, token.loc.start);
-                    return if (braces > max_nesting) error.ZonNestingTooDeep else error.ParseZon;
+                    return if (braces > max_depth) error.ZonNestingTooDeep else error.ParseZon;
                 }
                 previous = token.tag;
             }
@@ -673,11 +723,6 @@ pub fn ZonDeserializer(comptime Config: type) type {
             return err;
         }
     };
-}
-
-fn effectiveMaxInputBytes(cfg: anytype) usize {
-    if (@hasField(@TypeOf(cfg), "max_input_bytes")) return cfg.max_input_bytes;
-    return 128 * 1024 * 1024;
 }
 
 /// The items of an array or the values of a struct's fields, in `buffer` when there are at most two.

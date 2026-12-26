@@ -14,6 +14,7 @@ Supported typed-layer options today:
 - `rename_all`
 - `omit_null_fields`
 - `deny_unknown_fields`
+- `deny_null_lists`: a `null` for a list, a `SortedMap` or a `ByteString` is a type error ([Optional fields](#optional-fields))
 - `field_order`: `.declaration`, `.length_first`, `.bytewise`, `.encoded_key` or `.utf16` (RFC 8785); when unset, the format chooses
 - `declared_in_order`: the struct declares its fields in the order of their CBOR encoded keys: shorter text keys first, integer keys before text keys, ascending. The declaration is then the canonical order.
   - Any CBOR use of a type with a field out of that order is a compile error that names the first such field. `typed.declaredOrderFault` is the check, for use in a test.
@@ -257,7 +258,9 @@ On the wire (`wire.Wire(T)`) the backing integer is widened to the smallest of `
 
 ## Optional fields
 
-A `null` for a list or a `SortedMap` that is not optional is read as empty, at a field, an item or the root: Go writes `null` for a nil slice and a nil map. A `min_len` still holds, and a field default is not used, since the input states a value. `?[]T` keeps the two apart. Text, `[N]T` and a struct take no `null`, and a strict CBOR read takes none here, since an empty list has one encoding. An untagged union does not change: `null` goes to its variant without a payload.
+A `null` for a list, a `SortedMap` or a `ByteString` that is not optional is read as empty, at a field, an item or the root: Go writes `null` for a nil slice and a nil map. A `min_len` still holds, and a field default is not used, since the input states a value. `?[]T` keeps the two apart. Text, `[N]T` and a struct take no `null`, and a strict CBOR read takes none here, since an empty list has one encoding. An untagged union does not change: `null` goes to its variant without a payload.
+
+The serde option `deny_null_lists` refuses such a `null` (`error.UnexpectedType`). A type states it for its own fields or payloads, through optionals, arrays, lists and sorted maps, up to the next struct or union, which has its own `serde`. A call states it for every type that it reads, a list at the root included, and its word comes before the type's. It suits a JSON merge patch (RFC 7396), where `null` removes a value. An optional still reads its `null`.
 
 A plain `?T` field reads an absent field and `null` alike. It is written as `null` or, with `omit_null_fields`, left out. Three more cases are set in the type or per field:
 

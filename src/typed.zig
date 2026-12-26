@@ -203,6 +203,25 @@ fn rootChoice(comptime F: type, comptime T: type, comptime cfg: anytype) ?meta.B
     }
 }
 
+/// What a struct or union, or the call at the root, states for the values below it up to the next struct or union: it goes
+/// through optionals, pointers, arrays, lists and sorted maps.
+pub const Reach = struct {
+    /// How byte strings are carried (`meta.BytesEncoding`), for a format that takes the choice.
+    bytes: ?meta.BytesEncoding = null,
+    /// A null is not read as an empty list, `SortedMap` or `ByteString` (`deny_null_lists`).
+    deny_null_lists: bool = false,
+};
+
+/// The reach of the call over a `T` that no struct or union holds.
+fn rootReach(comptime F: type, comptime T: type, comptime cfg: anytype) Reach {
+    return .{ .bytes = rootChoice(F, T, cfg), .deny_null_lists = meta.callDenyNullLists(cfg) };
+}
+
+/// The reach of the struct or union `T` over its field or variant `name`, whose type is `Member`.
+fn memberReach(comptime F: type, comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) Reach {
+    return .{ .bytes = memberChoice(F, T, name, Member, cfg), .deny_null_lists = meta.effectiveDenyNullLists(T, cfg) };
+}
+
 /// `rootChoice` for the field or variant `name` of `T`, whose type is `Member`.
 fn memberChoice(comptime F: type, comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) ?meta.BytesEncoding {
     comptime {
@@ -309,7 +328,7 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
 pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
     comptime meta.checkConfig(T, cfg, .read);
     var result: T = undefined;
-    try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
+    try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
 }
 
@@ -344,11 +363,11 @@ pub fn deserializeWithDiagnostics(
     diagnostics: ?*diagnostic_mod.Diagnostic,
 ) anyerror!T {
     comptime meta.checkConfig(T, cfg, .read);
-    const choice = comptime rootChoice(@TypeOf(deserializer.*), T, cfg);
+    const reach = comptime rootReach(@TypeOf(deserializer.*), T, cfg);
     var result: T = undefined;
     const at = startOf(deserializer, true);
-    deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, choice, diagnostics, true, NoRead{}) catch |err| {
-        noteFailure(T, cfg, choice, .{}, deserializer, diagnostics.?, at, err);
+    deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, reach, diagnostics, true, NoRead{}) catch |err| {
+        noteFailure(T, cfg, reach.bytes, .{}, deserializer, diagnostics.?, at, err);
         diagnostics.?.finishPath();
         return err;
     };
@@ -1272,7 +1291,7 @@ pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, de
     comptime meta.checkConfig(T, cfg, .read);
     var result: @TypeOf(sink).Of(T) = undefined;
     sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
-    try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
+    try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
 }
 
@@ -1291,7 +1310,7 @@ pub fn deserializeResumable(
     rc: anytype,
 ) anyerror!void {
     comptime meta.checkConfig(T, cfg, .read);
-    try deserializeValue(sink, T, dest, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, rc);
+    try deserializeValue(sink, T, dest, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, rc);
 }
 
 /// Marks a read that is not resumable: every resume step compiles to nothing.
@@ -1350,7 +1369,7 @@ pub fn deserializeValue(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     rc: anytype,
@@ -1387,11 +1406,11 @@ pub fn deserializeValue(
             try deserializer.readFloat(T)
         else
             try decodeFloatNumber(T, try deserializer.readNumber())),
-        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
+        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc),
         .@"enum" => dest.* = try s.enumOf(T, try decodeEnumValue(T, allocator, deserializer, cfg, rc)),
         .@"union" => |info| try deserializeUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc),
-        .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc),
-        .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc),
+        .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc),
+        .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc),
         .@"struct" => |info| {
             if (T == Timestamp) {
                 try s.timestamp(dest, try readTimestamp(allocator, deserializer, rc));
@@ -1401,11 +1420,11 @@ pub fn deserializeValue(
                 }
                 dest.* = try s.scalar(T, try deserializer.readNative(T, allocator));
             } else if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, .{}, rc));
             } else if (comptime isSortedMap(T)) {
-                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, .{}, rc);
+                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc);
             } else {
                 try deserializeStruct(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
             }
@@ -1424,7 +1443,7 @@ fn deserializeOptional(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
@@ -1448,9 +1467,9 @@ fn deserializeOptional(
     }
     const child_dest = s.someDest(T, dest, first);
     if (comptime bounds.isDefault()) {
-        try deserializeValue(s, info.child, child_dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
+        try deserializeValue(s, info.child, child_dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc);
     } else {
-        try deserializeBounded(s, info.child, bounds, child_dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
+        try deserializeBounded(s, info.child, bounds, child_dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc);
     }
     level.* = .{};
 }
@@ -1510,7 +1529,7 @@ fn deserializeUnion(
                 const matches = variantIs(T, name, cfg, key.value);
                 if (FieldType != void and matches) {
                     matched = true;
-                    try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, memberChoice(DeserializerType, T, name, FieldType, cfg), diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+                    try deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, memberReach(DeserializerType, T, name, FieldType, cfg), diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
                 }
             }
             if (!matched) return error.InvalidEnumTag;
@@ -1545,7 +1564,7 @@ fn deserializeNumberedUnion(
     inline for (info.field_names, info.field_types) |name, FieldType| {
         if (tag == @field(Tag, name)) {
             if (FieldType == void) return s.unionVoid(T, name, dest);
-            return deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
+            return deserializeFieldValue(s, FieldType, s.unionDest(T, name, dest, true), allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, name, meta.effectiveBounds(T, name, cfg), rc);
         }
     }
     // A value without a name of a non-exhaustive tag type is no variant.
@@ -1589,7 +1608,7 @@ fn deserializeUntagged(
     }
     inline for (info.field_names, info.field_types, 0..) |name, FieldType, i| {
         if (FieldType != void and level.pick == i) {
-            try deserializeVariantPayload(s, FieldType, s.unionDest(T, name, dest, first), allocator, deserializer, cfg, memberChoice(DeserializerType, T, name, FieldType, cfg), diagnostics, track_diagnostics, meta.effectiveBounds(T, name, cfg), rc);
+            try deserializeVariantPayload(s, FieldType, s.unionDest(T, name, dest, first), allocator, deserializer, cfg, memberReach(DeserializerType, T, name, FieldType, cfg), diagnostics, track_diagnostics, meta.effectiveBounds(T, name, cfg), rc);
         }
     }
     level.* = .{};
@@ -1881,7 +1900,7 @@ fn deserializeArray(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     rc: anytype,
@@ -1894,7 +1913,7 @@ fn deserializeArray(
 
     if (info.child == u8) {
         // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers.
-        switch (try readByteItem(deserializer, allocator, std.math.maxInt(usize), choice)) {
+        switch (try readByteItem(deserializer, allocator, std.math.maxInt(usize), reach.bytes)) {
             .bytes => |token| {
                 defer token.deinit(allocator);
 
@@ -1926,14 +1945,14 @@ fn deserializeArray(
     if (known_len) |_| {
         if (@hasDecl(DeserializerType, "finishKnownLenArray")) {
             inline for (0..info.len) |index| {
-                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
+                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, index, rc);
                 initialized = index + 1;
             }
             try deserializer.finishKnownLenArray();
         } else {
             inline for (0..info.len) |index| {
                 if (!try deserializer.nextArrayItem()) return error.LengthMismatch;
-                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
+                try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, index, rc);
                 initialized = index + 1;
             }
             if (try deserializer.nextArrayItem()) return error.LengthMismatch;
@@ -1944,7 +1963,7 @@ fn deserializeArray(
     var index: usize = 0;
     while (try deserializer.nextArrayItem()) {
         if (index >= info.len) return error.LengthMismatch;
-        try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
+        try deserializeIndexedValue(s, info.child, &dest[index], allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, index, rc);
         index += 1;
         initialized = index;
     }
@@ -2018,7 +2037,7 @@ fn deserializePointer(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
@@ -2057,10 +2076,8 @@ fn deserializePointer(
 
             const known_len = switch (try deserializer.beginList()) {
                 .items => |len| len,
-                // A field default is not used: the input stated a value.
                 .none => {
-                    try checkLength(bounds, 0);
-                    dest.* = try s.list(T, try allocator.alloc(Out(info.child), 0));
+                    dest.* = try s.list(T, try emptyFromNull(Out(info.child), allocator, bounds, reach));
                     return;
                 },
             };
@@ -2083,7 +2100,7 @@ fn deserializePointer(
                 if (@hasDecl(DeserializerType, "finishKnownLenArray")) {
                     for (0..len) |index| {
                         try growList(Out(info.child), allocator, &items, index, len);
-                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, bounds, rc);
+                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
                     try deserializer.finishKnownLenArray();
@@ -2091,7 +2108,7 @@ fn deserializePointer(
                     for (0..len) |index| {
                         if (!try deserializer.nextArrayItem()) return error.LengthMismatch;
                         try growList(Out(info.child), allocator, &items, index, len);
-                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, bounds, rc);
+                        try deserializeElement(s, info.child, &items[index], allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, index, bounds, rc);
                         initialized = index + 1;
                     }
 
@@ -2111,7 +2128,7 @@ fn deserializePointer(
             while (try deserializer.nextArrayItem()) {
                 if (items.items.len >= bounds.max_len) return error.LengthOutOfBounds;
                 const slot = try nextSlot(s, Out(info.child), allocator, &items);
-                try deserializeElement(s, info.child, slot, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+                try deserializeElement(s, info.child, slot, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, items.items.len, bounds, rc);
                 items.items.len += 1;
             }
             try checkLength(bounds, items.items.len);
@@ -2124,7 +2141,7 @@ fn deserializePointer(
                 const len = @typeInfo(info.child).array.len;
                 const Slice = []const u8;
                 var text: Out(Slice) = undefined;
-                deserializePointer(s, Slice, @typeInfo(Slice).pointer, &text, allocator, deserializer, cfg, null, diagnostics, track_diagnostics, .{ .min_len = len, .max_len = len }, rc) catch |err| switch (err) {
+                deserializePointer(s, Slice, @typeInfo(Slice).pointer, &text, allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, .{ .min_len = len, .max_len = len }, rc) catch |err| switch (err) {
                     error.LengthOutOfBounds => return error.LengthMismatch,
                     else => return err,
                 };
@@ -2136,7 +2153,7 @@ fn deserializePointer(
             defer if (@hasDecl(DeserializerType, "leavePointer")) deserializer.leavePointer();
             const ptr = try allocator.create(Out(info.child));
             errdefer allocator.destroy(ptr);
-            try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
+            try deserializeValue(s, info.child, ptr, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc);
             dest.* = ptr;
         },
         else => @compileError("zerde cannot deserialize " ++ @typeName(T)),
@@ -2174,14 +2191,14 @@ fn readByteString(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
     if (comptime @TypeOf(rc) != NoRead) return resume_read.textInto(s, T, dest, 2, allocator, deserializer, bounds, rc);
-    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds));
+    dest.* = try s.bytesOf(T, try readByteSlice(allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds));
 }
 
 /// Reads a variable-length byte string into memory the caller owns, or into the input when the
@@ -2190,12 +2207,12 @@ fn readByteSlice(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
 ) anyerror![]const u8 {
-    switch (try readByteItem(deserializer, allocator, bounds.max_len, choice)) {
+    switch (try readByteItem(deserializer, allocator, bounds.max_len, reach.bytes)) {
         .bytes => |token| {
             errdefer token.deinit(allocator);
             try checkLength(bounds, token.bytes.len);
@@ -2204,11 +2221,16 @@ fn readByteSlice(
             return allocator.dupe(u8, token.bytes);
         },
         .list => |len| return readByteList(allocator, deserializer, len, cfg, diagnostics, track_diagnostics, bounds),
-        .none => {
-            try checkLength(bounds, 0);
-            return allocator.alloc(u8, 0);
-        },
+        .none => return emptyFromNull(u8, allocator, bounds, reach),
     }
+}
+
+/// The empty value of a list, a `SortedMap` or a `ByteString` that a null stands for, unless `deny_null_lists` refuses the
+/// null. A field default is not used: the input stated a value.
+fn emptyFromNull(comptime Item: type, allocator: Allocator, comptime bounds: meta.Bounds, comptime reach: Reach) anyerror![]Item {
+    if (reach.deny_null_lists) return error.UnexpectedType;
+    try checkLength(bounds, 0);
+    return allocator.alloc(Item, 0);
 }
 
 /// The bytes of a list of integers that has begun, each read as a `u8` field is, in one allocation of their exact number. The
@@ -2233,7 +2255,7 @@ fn readByteList(
         while (try probe.nextArrayItem()) {
             count += 1;
             try checkByteCount(bounds, stringLimit(deserializer), count);
-            try deserializeIndexedValue(TypedSink{}, u8, &item, allocator, &probe, cfg, null, diagnostics, track_diagnostics, count - 1, NoRead{});
+            try deserializeIndexedValue(TypedSink{}, u8, &item, allocator, &probe, cfg, .{}, diagnostics, track_diagnostics, count - 1, NoRead{});
         }
         break :blk count;
     };
@@ -2260,7 +2282,7 @@ fn readByteItems(
     const counted = stated and @hasDecl(DeserializerType, "finishKnownLenArray");
     for (bytes, 0..) |*byte, index| {
         if (!counted and !try deserializer.nextArrayItem()) return error.LengthMismatch;
-        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, null, diagnostics, track_diagnostics, index, NoRead{});
+        try deserializeIndexedValue(TypedSink{}, u8, byte, allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, index, NoRead{});
     }
     if (counted) {
         if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
@@ -2372,7 +2394,7 @@ fn deserializeStruct(
         inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
             // Every member is there, so the outer null of a nested optional is a presence byte of its own.
             if (comptime !isNestedOptional(field_type)) {
-                try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, null, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
+                try deserializeFieldValue(s, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, .{}, diagnostics, track_diagnostics, field_name, meta.effectiveBounds(T, field_name, cfg), rc);
             } else {
                 const at = startOf(deserializer, track_diagnostics);
                 const absent = readNullIfPresent(field_type, deserializer) catch |err| {
@@ -2511,7 +2533,7 @@ fn deserializeSortedMap(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
@@ -2523,8 +2545,7 @@ fn deserializeSortedMap(
     const borrowed_strings = borrowsStrings(deserializer);
     if (comptime @TypeOf(rc) != NoRead) return resume_read.sortedMap(s, T, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, bounds, rc);
     if (!try deserializer.beginMap()) {
-        try checkLength(bounds, 0);
-        dest.* = .{ .entries = try s.list([]const Entry, try allocator.alloc(Out(Entry), 0)) };
+        dest.* = .{ .entries = try s.list([]const Entry, try emptyFromNull(Out(Entry), allocator, bounds, reach)) };
         return;
     }
     var items: std.ArrayList(Out(Entry)) = .empty;
@@ -2559,7 +2580,7 @@ fn deserializeSortedMap(
         previous = key;
         const slot = try nextSlot(s, Out(Entry), allocator, &items);
         slot.key = try s.text([]const u8, key);
-        try deserializeElement(s, T.Value, &slot.value, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, items.items.len, bounds, rc);
+        try deserializeElement(s, T.Value, &slot.value, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, items.items.len, bounds, rc);
         items.items.len += 1;
         owned = false;
     }
@@ -2708,7 +2729,7 @@ pub fn deserializeStructField(
     rc: anytype,
 ) anyerror!void {
     const bounds = comptime meta.effectiveBounds(T, field_name, cfg);
-    const choice = comptime memberChoice(@TypeOf(deserializer.*), T, field_name, FieldType, cfg);
+    const reach = comptime memberReach(@TypeOf(deserializer.*), T, field_name, FieldType, cfg);
     if (comptime isNestedOptional(FieldType)) {
         const Inner = @typeInfo(FieldType).optional.child;
         var local: ReadLevel = .{};
@@ -2716,7 +2737,7 @@ pub fn deserializeStructField(
         defer leaveRead(rc);
         const inner = s.someDest(FieldType, dest, level.phase == 0);
         level.phase = 1;
-        try deserializeFieldValue(s, Inner, inner, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, field_name, bounds, rc);
+        try deserializeFieldValue(s, Inner, inner, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, field_name, bounds, rc);
         level.* = .{};
         return;
     }
@@ -2726,14 +2747,14 @@ pub fn deserializeStructField(
         const level = enterRead(rc, &local);
         defer leaveRead(rc);
         if (level.phase == 0) {
-            if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, choice, field_name, deserializer, diagnostics, track_diagnostics);
+            if (try deserializer.peekKind() == .null) return refuseNull(FieldType, cfg, reach.bytes, field_name, deserializer, diagnostics, track_diagnostics);
             level.phase = 1;
         }
-        try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, field_name, bounds, rc);
+        try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, field_name, bounds, rc);
         level.* = .{};
         return;
     }
-    try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, field_name, bounds, rc);
+    try deserializeFieldValue(s, FieldType, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, field_name, bounds, rc);
 }
 
 /// Resolves fields the input did not name, after the object is fully consumed: a declared default,
@@ -2794,7 +2815,7 @@ pub fn deserializeElement(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     index: usize,
@@ -2802,11 +2823,11 @@ pub fn deserializeElement(
     rc: anytype,
 ) anyerror!void {
     const elem = comptime meta.elemBounds(bounds);
-    if (comptime elem.isDefault()) return deserializeIndexedValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
+    if (comptime elem.isDefault()) return deserializeIndexedValue(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, index, rc);
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBounded(s, T, elem, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {
+    deserializeBounded(s, T, elem, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc) catch |err| {
         if (track_diagnostics) {
-            noteFailure(T, cfg, choice, elem, deserializer, diagnostics.?, at, err);
+            noteFailure(T, cfg, reach.bytes, elem, deserializer, diagnostics.?, at, err);
             diagnostics.?.unwindIndex(index);
         }
         return err;
@@ -2820,16 +2841,16 @@ pub fn deserializeIndexedValue(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     index: usize,
     rc: anytype,
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
-    deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {
+    deserializeValue(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc) catch |err| {
         if (track_diagnostics) {
-            noteFailure(T, cfg, choice, .{}, deserializer, diagnostics.?, at, err);
+            noteFailure(T, cfg, reach.bytes, .{}, deserializer, diagnostics.?, at, err);
             diagnostics.?.unwindIndex(index);
         }
         return err;
@@ -2865,19 +2886,19 @@ fn deserializeBounded(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     rc: anytype,
 ) anyerror!void {
     if (comptime meta.isPacked(T)) @compileError("bounds do not apply to a packed struct, which is one integer: " ++ @typeName(T));
     switch (@typeInfo(T)) {
-        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc),
+        .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds, rc),
         .int => {
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
             if (comptime bounds.min_len != 0 or hasMax(bounds)) @compileError("`min_len` and `max_len` bound a length: " ++ @typeName(T));
             comptime assertElem(T, bounds);
-            try deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
+            try deserializeValue(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc);
             if (bounds.min) |min| if (dest.* < min) return error.ValueOutOfRange;
             if (bounds.max) |max| if (dest.* > max) return error.ValueOutOfRange;
         },
@@ -2886,18 +2907,18 @@ fn deserializeBounded(
             comptime assertNoRange(T, bounds);
             if (info.child == u8) comptime assertElem(T, bounds);
             if (comptime bounds.validate != null) @compileError("validate applies to a Raw field: " ++ @typeName(T));
-            try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc);
+            try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds, rc);
         },
         .@"struct" => {
             if (comptime bounds.validate != null and !isRaw(T)) @compileError("validate applies to a Raw field: " ++ @typeName(T));
             comptime assertNoRange(T, bounds);
             if (comptime !isSortedMap(T)) comptime assertElem(T, bounds);
             if (T == ByteString) {
-                try readByteString(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc);
+                try readByteString(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds, rc);
             } else if (comptime isRaw(T)) {
                 dest.* = try s.bytesOf(T, try readRawSlice(@TypeOf(s), T, allocator, deserializer, bounds, rc));
             } else if (comptime isSortedMap(T)) {
-                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc);
+                try deserializeSortedMap(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds, rc);
             } else {
                 @compileError("bounds apply to text, bytes, arrays and integers: " ++ @typeName(T));
             }
@@ -2926,7 +2947,7 @@ pub fn deserializeFieldValue(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime field_name: []const u8,
@@ -2934,8 +2955,8 @@ pub fn deserializeFieldValue(
     rc: anytype,
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc) catch |err| {
-        if (track_diagnostics) noteFieldFailure(T, cfg, choice, bounds, deserializer, diagnostics.?, at, err, field_name);
+    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds, rc) catch |err| {
+        if (track_diagnostics) noteFieldFailure(T, cfg, reach.bytes, bounds, deserializer, diagnostics.?, at, err, field_name);
         return err;
     };
 }
@@ -2966,17 +2987,17 @@ fn deserializeVariantPayload(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, bounds, rc) catch |err| {
+    deserializeBoundedOrPlain(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, bounds, rc) catch |err| {
         if (track_diagnostics) switch (err) {
             error.UnexpectedType, error.UnexpectedToken, error.InvalidNumber, error.UnexpectedTag => {},
-            else => noteFailure(T, cfg, choice, bounds, deserializer, diagnostics.?, at, err),
+            else => noteFailure(T, cfg, reach.bytes, bounds, deserializer, diagnostics.?, at, err),
         };
         return err;
     };
@@ -2990,14 +3011,14 @@ inline fn deserializeBoundedOrPlain(
     allocator: Allocator,
     deserializer: anytype,
     comptime cfg: anytype,
-    comptime choice: ?meta.BytesEncoding,
+    comptime reach: Reach,
     diagnostics: ?*diagnostic_mod.Diagnostic,
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
-    if (comptime bounds.isDefault()) return deserializeValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
-    return deserializeBounded(s, T, bounds, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc);
+    if (comptime bounds.isDefault()) return deserializeValue(s, T, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc);
+    return deserializeBounded(s, T, bounds, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc);
 }
 
 /// Where a value starts, kept for a diagnostic: an offset when the read tracks diagnostics and the format can describe a value.

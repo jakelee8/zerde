@@ -45,8 +45,8 @@ test "the output region holds the rebuild a check needs, and no less than the re
     try std.testing.expect(@sizeOf(wire.Wire(CheckedLine)) * 2 == @sizeOf(CheckedLine));
     const rows = checkedRows(64);
     const value: CheckedRows = .{ .rows = &rows };
-    const cbor_read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 500 };
-    const json_read = .{ .max_string_len = 8, .max_items = 500 };
+    const cbor_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
+    const json_read = .{ .limits = .{ .max_string_len = 8, .max_items = 500 } };
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
         const read = if (Format == zerde.cbor) cbor_read else json_read;
         var out: std.Io.Writer.Allocating = .init(allocator);
@@ -85,7 +85,7 @@ test "the output region holds the rebuild a check needs, and no less than the re
 
 test "the resumable regions hold the rebuild a check needs, at every cut of the input" {
     const rows = checkedRows(64);
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 500 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     const sizes = comptime wire.resumableRegionSizes(CheckedRows, .{}, read);
     const input = try deterministicBytes(CheckedRows, .{}, .{ .rows = &rows });
     defer allocator.free(input);
@@ -131,7 +131,7 @@ const CheckedRaw = struct {
 };
 
 test "a check that reads only a Raw and a sorted map's keys works where the strings stay in the stream" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 50, .max_input_bytes = 200 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 50, .max_input_bytes = 200 } };
     const entries = [_]zerde.SortedMap(u8).Entry{ .{ .key = "a", .value = 1 }, .{ .key = "bb", .value = 2 } };
     const input = try deterministicBytes(CheckedRaw, .{}, .{ .raw = .{ .bytes = &.{ 0x82, 0x01, 0x02 } }, .labels = .{ .entries = &entries }, .count = 3 });
     defer allocator.free(input);
@@ -194,7 +194,7 @@ fn CheckedBelow(comptime C: type) [6]type {
 }
 
 test "the rebuild of a check is counted wherever the struct that declares it is" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 500 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     // 64 typed rows of 24 bytes, in an allocation that may need up to 7 bytes of padding.
     const rebuild = 64 * @sizeOf(CheckedLine) + @alignOf(CheckedLine) - 1;
     const checked = comptime CheckedBelow(CheckedRows);
@@ -257,7 +257,7 @@ const RebuildPlain = struct {
 };
 
 test "the rebuild of a check follows the typed layout of everything below the struct: lists in lists, arrays, optionals, unions and maps" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 500 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     const with = comptime wire.regionSizes(zerde.cbor, RebuildChecked, .{}, read);
     const without = comptime wire.regionSizes(zerde.cbor, RebuildPlain, .{}, read);
     // A list of text is a list of 16-byte slices that is rebuilt (3 of them); a list of u32 is not (it aliases).
@@ -278,7 +278,7 @@ test "the rebuild of a check follows the typed layout of everything below the st
         rows: []const CheckedLine,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const small = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 10 };
+    const small = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 10 } };
     try std.testing.expectEqual(
         10 * (@sizeOf(CheckedLine) + @alignOf(CheckedLine)),
         comptime wire.regionSizes(zerde.cbor, Unbounded, .{}, small).output - wire.regionSizes(zerde.cbor, UnboundedPlain, .{}, small).output,
@@ -296,7 +296,7 @@ test "the rebuild of a check follows the typed layout of everything below the st
         kids: []const @This(),
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .kids = .{ .max_len = 2 } } };
     };
-    const shallow = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 100, .max_depth = 5 };
+    const shallow = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 5 } };
     const level = 2 * @sizeOf(Tree) + @alignOf(Tree) - 1;
     try std.testing.expectEqual(
         level + 2 * (level + 2 * level),
@@ -314,7 +314,7 @@ const EncSet = struct {
     pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .rows = .{ .max_len = 4, .elem = .{ .max_len = 4 } } } };
 };
 
-const enc_read = .{ .max_string_len = 8, .max_items = 100 };
+const enc_read = .{ .limits = .{ .max_string_len = 8, .max_items = 100 } };
 
 /// A wire value of `EncSet` built in `region`: `rows` spans, each naming one array of `per_row` pairs (the same array, so they alias).
 fn aliasedSet(region: *Region, arena: *std.heap.FixedBufferAllocator, rows: u32, per_row: u32) !wire.Wire(EncSet) {
@@ -380,16 +380,16 @@ test "encode refuses a wire value that the limits of the read would not build" {
     try std.testing.expectEqual(@as(usize, 5), (try wire.fromWire(EncSet, null, plain_arena.allocator(), mem, long_outer)).rows.len);
     // Spans that alias: 4 rows naming one array of 4 pairs rebuild 4 + 16 elements, though the wire value holds 4 stored.
     const aliased = try aliasedSet(&region, &build, 4, 4);
-    const tight = .{ .max_string_len = 8, .max_items = 19 };
+    const tight = .{ .limits = .{ .max_string_len = 8, .max_items = 19 } };
     try std.testing.expectError(error.TooManyItems, wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, tight));
     try wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, enc_read);
     out.clearRetainingCapacity();
-    const exactly = .{ .max_string_len = 8, .max_items = 20 };
+    const exactly = .{ .limits = .{ .max_string_len = 8, .max_items = 20 } };
     try wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, exactly);
     // The depth is given back as each container closes: 4 rows of 4 pairs are 4 levels, whatever their number.
     out.clearRetainingCapacity();
-    try wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, .{ .max_items = 100, .max_depth = 4 });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, .{ .max_items = 100, .max_depth = 3 }));
+    try wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, .{ .limits = .{ .max_items = 100, .max_depth = 4 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, EncSet, &spare, mem, aliased, &out.writer, .{}, .{}, .{ .limits = .{ .max_items = 100, .max_depth = 3 } }));
     // The arena is put back after a refusal.
     try std.testing.expectEqual(@as(usize, 0), spare.end_index);
 }
@@ -421,7 +421,7 @@ test "encode refuses nesting past max_depth with the format's own error, also fo
     // A node is a struct and its list of kids: two containers. Four nodes fit 8 levels, five do not; the root counts as the first.
     const four = try nodeChain(&region, &build, 4);
     const five = try nodeChain(&region, &build, 5);
-    const eight = .{ .max_depth = 8 };
+    const eight = .{ .limits = .{ .max_depth = 8 } };
     try wire.encode(zerde.json, EncNode, &spare, mem, four, &out.writer, .{}, .{}, eight);
     try std.testing.expectEqualStrings("{\"kids\":[{\"kids\":[{\"kids\":[{\"kids\":[]}]}]}]}", out.written());
     try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, EncNode, &spare, mem, five, &out.writer, .{}, .{}, eight));
@@ -434,14 +434,14 @@ test "encode refuses nesting past max_depth with the format's own error, also fo
     const text = json.written();
     @memcpy(region.bytes[8192..][0..text.len], text);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[16384..][0..8192]);
-    _ = try wire.decode(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .max_depth = 8 });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.decode(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .max_depth = 7 }));
+    _ = try wire.decode(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 8 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, wire.decode(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 7 } }));
     // A node whose kids are the array that holds it: the recursion ends at the limit, at the default and at a small one.
     const self_array = try build.allocator().alloc(wire.Wire(EncNode), 1);
     const self_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(self_array));
     self_array[0] = .{ .kids = .{ .offset = self_span.offset, .len = 1 } };
     try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{}));
-    try std.testing.expectError(error.CborNestingTooDeep, wire.encode(zerde.cbor, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{ .max_depth = 3 }));
+    try std.testing.expectError(error.CborNestingTooDeep, wire.encode(zerde.cbor, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3 } }));
     // A sorted map is one container, and its entries are not: the struct, the map and the inner map are 3 levels, as a read counts them.
     const Nested = struct {
         m: zerde.SortedMap(zerde.SortedMap(u8)),
@@ -450,12 +450,12 @@ test "encode refuses nesting past max_depth with the format's own error, also fo
     const maps = "{\"m\":{\"a\":{\"x\":1}}}";
     @memcpy(region.bytes[8192..][0..maps.len], maps);
     arena.reset();
-    const decoded = try wire.decode(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .max_depth = 3, .max_items = 20 });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.decode(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .max_depth = 2, .max_items = 20 }));
+    const decoded = try wire.decode(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .limits = .{ .max_depth = 3, .max_items = 20 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, wire.decode(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .limits = .{ .max_depth = 2, .max_items = 20 } }));
     out.clearRetainingCapacity();
-    try wire.encode(zerde.json, Nested, &spare, mem, decoded, &out.writer, .{}, .{}, .{ .max_depth = 3, .max_items = 20 });
+    try wire.encode(zerde.json, Nested, &spare, mem, decoded, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3, .max_items = 20 } });
     try std.testing.expectEqualStrings(maps, out.written());
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, Nested, &spare, mem, decoded, &out.writer, .{}, .{}, .{ .max_depth = 2, .max_items = 20 }));
+    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, Nested, &spare, mem, decoded, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 2, .max_items = 20 } }));
 }
 
 test "a scalar list needs no bound for encode, and is held to its max_len" {
@@ -478,8 +478,8 @@ test "a scalar list needs no bound for encode, and is held to its max_len" {
     try wire.encode(zerde.json, Scalars, &spare, region.memory(), w, &out.writer, .{}, .{}, .{});
     try std.testing.expectEqualStrings("{\"xs\":[1,2,3],\"names\":[\"a\",\"b\"]}", out.written());
     // The scalar list is not rebuilt, so it is not counted: the two names fill a budget of two.
-    try wire.encode(zerde.json, Scalars, &spare, region.memory(), w, &out.writer, .{}, .{}, .{ .max_items = 2 });
-    try std.testing.expectError(error.TooManyItems, wire.encode(zerde.json, Scalars, &spare, region.memory(), w, &out.writer, .{}, .{}, .{ .max_items = 1 }));
+    try wire.encode(zerde.json, Scalars, &spare, region.memory(), w, &out.writer, .{}, .{}, .{ .limits = .{ .max_items = 2 } });
+    try std.testing.expectError(error.TooManyItems, wire.encode(zerde.json, Scalars, &spare, region.memory(), w, &out.writer, .{}, .{}, .{ .limits = .{ .max_items = 1 } }));
     var long = w;
     long.names.len = 3;
     try std.testing.expectError(error.LengthOutOfBounds, wire.encode(zerde.json, Scalars, &spare, region.memory(), long, &out.writer, .{}, .{}, .{}));
@@ -515,7 +515,7 @@ test "a sorted map is one level for the sizes too: what is below it within max_d
         m: zerde.SortedMap(DepthLeaf),
         pub const serde = Checked.serde;
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .max_string_len = 8, .max_items = 100, .max_depth = 3 };
+    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 3 } };
     try std.testing.expectEqual(
         3 * @sizeOf([]const u8) + @alignOf([]const u8) - 1,
         comptime wire.regionSizes(zerde.cbor, Checked, .{}, read).output - wire.regionSizes(zerde.cbor, Plain, .{}, read).output,
@@ -529,7 +529,7 @@ test "a sorted map is one level for the sizes too: what is below it within max_d
     var region: Region = .{};
     @memcpy(region.bytes[0..text.len], text);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[256..][0..4096]);
-    const cfg = .{ .max_string_len = 8, .max_items = 40, .max_depth = 5 };
+    const cfg = .{ .limits = .{ .max_string_len = 8, .max_items = 40, .max_depth = 5 } };
     const decoded = try wire.decode(zerde.json, Deep, &arena, region.base(), region.bytes[0..text.len], .{}, cfg);
     const peak = try rebuildPeak(Deep, zerde.json, cfg, region.memory(), decoded);
     try std.testing.expect(peak >= 3 * @sizeOf([]const u8));
@@ -557,9 +557,9 @@ test "encode counts an array and a union as containers, and holds a union's payl
     // The struct, the array and its element struct: three levels. The same levels a read counts.
     const Arrayed = struct { pair: [1]EncPair };
     const arrayed: wire.Wire(Arrayed) = .{ .pair = .{.{ .a = 1, .b = 2 }} };
-    try wire.encode(zerde.json, Arrayed, &spare, mem, arrayed, &out.writer, .{}, .{}, .{ .max_depth = 3 });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, Arrayed, &spare, mem, arrayed, &out.writer, .{}, .{}, .{ .max_depth = 2 }));
-    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceWith(Arrayed, allocator, "{\"pair\":[{\"a\":1,\"b\":2}]}", .{}, .{ .max_depth = 2 }));
+    try wire.encode(zerde.json, Arrayed, &spare, mem, arrayed, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, Arrayed, &spare, mem, arrayed, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 2 } }));
+    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceWith(Arrayed, allocator, "{\"pair\":[{\"a\":1,\"b\":2}]}", .{}, .{ .limits = .{ .max_depth = 2 } }));
     // The struct, the union's one-entry map and its payload: three levels.
     const Chosen = struct { choice: EncChoice };
     const pairs = try build.allocator().dupe(wire.Wire(EncPair), &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 }, .{ .a = 5, .b = 6 } });
@@ -567,11 +567,11 @@ test "encode counts an array and a union as containers, and holds a union's payl
     var chosen: wire.Wire(Chosen) = std.mem.zeroes(wire.Wire(Chosen));
     chosen.choice.tag = 0;
     chosen.choice.payload.pairs = .{ .offset = span.offset, .len = 2 };
-    try wire.encode(zerde.json, Chosen, &spare, mem, chosen, &out.writer, .{}, .{}, .{ .max_depth = 4 });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, Chosen, &spare, mem, chosen, &out.writer, .{}, .{}, .{ .max_depth = 3 }));
+    try wire.encode(zerde.json, Chosen, &spare, mem, chosen, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 4 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, Chosen, &spare, mem, chosen, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3 } }));
     // The payload is a list of its variant's bound.
     chosen.choice.payload.pairs.len = 3;
-    try std.testing.expectError(error.LengthOutOfBounds, wire.encode(zerde.json, Chosen, &spare, mem, chosen, &out.writer, .{}, .{}, .{ .max_depth = 4, .max_items = 10 }));
+    try std.testing.expectError(error.LengthOutOfBounds, wire.encode(zerde.json, Chosen, &spare, mem, chosen, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 4, .max_items = 10 } }));
     // A sorted map's entries are held to the bound of the field that holds the map, and its values to the `elem` bound.
     const Nested = struct {
         m: zerde.SortedMap(zerde.SortedMap(u8)),
@@ -586,7 +586,7 @@ test "encode counts an array and a union as containers, and holds a union's payl
     const large_entries = try build.allocator().alloc(wire.Wire(LargeEntry), 3);
     for (large_entries, 0..) |*entry, index| entry.* = .{ .key = try wire.spanOf(region.base(), keys[index..][0..1]), .value = .{ .entries = .{ .offset = small_span.offset, .len = 1 } } };
     const large_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(large_entries));
-    const limits = .{ .max_depth = 8, .max_items = 100 };
+    const limits = .{ .limits = .{ .max_depth = 8, .max_items = 100 } };
     var maps: wire.Wire(Nested) = .{ .m = .{ .entries = .{ .offset = large_span.offset, .len = 2 } } };
     try wire.encode(zerde.json, Nested, &spare, mem, maps, &out.writer, .{}, .{}, limits);
     maps.m.entries.len = 3;

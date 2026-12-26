@@ -135,7 +135,7 @@ test "a JSON integer field takes a whole number inside a struct, with the typed 
     const input = "{\"count\":1e1,\"steps\":[2.0],\"ratio\":1}";
     @memcpy(region.bytes[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const w = try wire.decode(zerde.json, Fields, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .max_items = 16, .max_string_len = 16 });
+    const w = try wire.decode(zerde.json, Fields, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .limits = .{ .max_items = 16, .max_string_len = 16 } });
     try std.testing.expectEqual(@as(u16, 10), w.count);
 }
 
@@ -638,7 +638,7 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
         s: []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .s = .{ .max_len = 2700 } } };
     };
-    const cfg = .{ .max_string_len = 4096 };
+    const cfg = .{ .limits = .{ .max_string_len = 4096 } };
     const bound = comptime wire.maxArenaSize(zerde.json, Long, .{}, cfg);
     // A rewritten string is written once, at its length, so it costs nothing more while it is built.
     try std.testing.expectEqual(@as(usize, 2700 + 256), bound);
@@ -648,7 +648,7 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
     for (0..2699) |_| try plain.append(allocator, 'a');
     try plain.appendSlice(allocator, "\\n\"}");
     _ = try decodeWithin(zerde.json, Long, bound, plain.items, cfg);
-    _ = try decodeWithin(zerde.json, Long, bound, plain.items, .{ .max_string_len = 4096, .max_input_bytes = 8192 });
+    _ = try decodeWithin(zerde.json, Long, bound, plain.items, .{ .limits = .{ .max_string_len = 4096, .max_input_bytes = 8192 } });
     // Every byte an escape.
     var escapes: std.ArrayList(u8) = .empty;
     defer escapes.deinit(allocator);
@@ -688,7 +688,7 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
     try optional_input.appendSlice(allocator, "{\"s\":\"");
     try optional_input.appendSlice(allocator, small.items);
     try optional_input.appendSlice(allocator, "\\n\"}");
-    const small_cfg = .{ .max_string_len = 1000 };
+    const small_cfg = .{ .limits = .{ .max_string_len = 1000 } };
     _ = try decodeWithin(zerde.json, Optional, comptime wire.maxArenaSize(zerde.json, Optional, .{}, small_cfg), optional_input.items, small_cfg);
     var variant_input: std.ArrayList(u8) = .empty;
     defer variant_input.deinit(allocator);
@@ -701,7 +701,7 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
         b: zerde.ByteString,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .b = .{ .max_len = 2700 } } };
     };
-    const bytes_cfg = .{ .max_string_len = 8192 };
+    const bytes_cfg = .{ .limits = .{ .max_string_len = 8192 } };
     var token: std.ArrayList(u8) = .empty;
     defer token.deinit(allocator);
     try token.appendSlice(allocator, "{\"b\":\"");
