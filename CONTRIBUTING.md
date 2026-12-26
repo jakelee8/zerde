@@ -34,11 +34,11 @@ A filter that no name contains runs nothing and passes.
 
 Each file of tests covers one feature, which its first line names, and the build fails when a file has more than 48 KiB: split it. Each file is one compile. Its
 memory depends on the types that its tests use, so `build.zig` states the most that one takes in each mode, and Zig runs only as many at once as fit the
-memory of the host. A compile that takes more prints an error and does not fail: split its file too. On a host that does other work, bound the compiles,
-here to four at once in Debug and two in the other modes:
+memory of the host. A compile that takes more prints an error and does not fail: split its file too, or name it in `large` of `build.zig`. On a Linux host
+that does other work, `tests/alone.sh` runs one command at a time over all checkouts of the repository, and gives it half of the free memory:
 
 ```sh
-zig build test --maxrss 1600000000
+tests/alone.sh zig build test
 ```
 
 Only a Debug build for the host has debug info, because it takes half the memory of an optimized compile. So a failure in another mode names its test and
@@ -137,7 +137,7 @@ When adding invalid fixtures:
 - typed-layer behaviour tests for the formats that carry untrusted bodies (`tests/*_tests.zig`, a file for each feature): byte strings, unions, optional fields, integer keys, strict and lenient input, and duplicate keys
 - compile-fail tests: each source in `tests/compile_fail` must fail to compile, with the error that its entry in the table in `build.zig` ends in. A compile error that a rule raises is tested there; a guard that only a runtime input reaches is tested in the file of its feature
 
-`tests/mutants.py` removes or weakens one guard at a time and checks that `zig build test` fails. Add a mutant for each new guard, and run it before you commit: `python3 tests/mutants.py 12 13` runs the mutants with these indexes, and no index runs all. It works on copies in a directory of its own, `tmp/mutants-*`. Delete the one that a killed run left. A run of all takes some 30 minutes with three workers and at most 6 GiB, when each mutant has a hint. One without a hint can go through every part, so after a change that drops many hints, first run `--missing` with some of the indexes at a time; `--jobs N` changes the number of workers, `--missing` runs only the mutants that no run has killed, and the head of the script shows a line that caps a run. The exit status is 0 only when every mutant was killed. A run writes which test killed each mutant to `tests/mutant_kills.json`, which makes the next run faster. Commit that file. `python3 tests/mutants.py --check` lists the mutants whose pattern the source no longer contains, and those that are not legal Zig, which would fail without a test. CI runs it.
+`tests/mutants.py` removes or weakens one guard at a time and checks that `zig build test` fails. Add a mutant for each new guard, and run it before you commit: `python3 tests/mutants.py 12 13` runs the mutants with these indexes, and no index runs all. It works on copies in a directory of its own, `tmp/mutants-*`. Delete the one that a killed run left. As many workers run as half of the free memory holds at 2 GiB each, and at most six. One without a hint can go through every part, so after a change that drops many hints, first run `--missing` with some of the indexes at a time; `--missing` runs only the mutants that no run has killed, and the head of the script shows a line that caps a run. The exit status is 0 only when every mutant was killed. A run writes which test killed each mutant to `tests/mutant_kills.json`, which makes the next run faster. Commit that file. `python3 tests/mutants.py --check` lists the mutants whose pattern the source no longer contains, and those that are not legal Zig, which would fail without a test. CI runs it.
 
 When changing parser behavior or adding a new format, keep the valid corpus,
 invalid corpus, and fuzz coverage aligned.

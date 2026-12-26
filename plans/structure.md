@@ -59,15 +59,3 @@ proof, because one line can hold more than one case.
 
 **Acceptance.** For each deleted test that is not trivial, an edit of `src/` that a remaining test catches. Every mutant is killed, no line of `src/`
 loses its coverage, and the four modes pass. The largest and the total compile memory of each mode are lower than before.
-
-## (g) One control run for the mutants of one test
-
-**Problem.** `tests/mutants.py` compiles the source without a mutant for each kill, so that the kill proves itself. 1,383 mutants have some 490
-different killing tests, so two of three of these compiles repeat one.
-
-**Proposed design.** A worker takes the mutants with the same hint as one group: each fails one time, then the control passes, then each fails again.
-The second failures come from the compile cache.
-
-It is worth its second order of runs: it saves about a third of the compiles, which is an estimate.
-
-**Acceptance.** The same verdicts as without groups, in less processor time.

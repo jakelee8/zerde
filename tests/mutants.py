@@ -13,13 +13,13 @@ that a kill proves.
     python3 tests/mutants.py --check      # every pattern is still in the source, and every mutant is legal Zig (run it after editing src/)
 
 Each worker changes a copy of the checkout under tmp/, in a directory of the run's own, so the checkout can be edited during a run. A worker has one
-compile or one test process at a time, which takes some 170 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT. So the
-three workers that run by default take at most 6 GiB. This caps a run on a systemd host:
+compile or one test process at a time, which takes some 170 MB, and one whose mutant removed the bound of a read's memory up to MEMORY_LIMIT. By
+default as many workers run as half of the free memory holds of that, and at most six. This caps a run on a systemd host:
 
     systemd-run --user --pty --same-dir -q -p MemoryMax=8G -p MemorySwapMax=0 --setenv=PATH="$PATH" python3 tests/mutants.py
 
 A kill is three runs of one part of the tests: the mutant fails, the source without it passes, and the mutant fails again. The run in the middle excludes
-a test that fails anyway and a fault of the host, so only the exit statuses count. When it fails, the mutant has no verdict. A mutant survives when every
+a test that fails anyway and a fault of the host, so only the exit statuses count. It is made once for all the mutants that one named test kills. When it fails, the mutant has no verdict. A mutant survives when every
 part passes. A test without an end is stopped at CPU_LIMIT seconds of processor time, which a loaded host does not use up, and one that only waits, as a
 crash in the crash handler does, at TEST_TIMEOUT.
 
@@ -1741,6 +1741,8 @@ class Run:
         self.indexes = iter(indexes)
         self.hints = read_hints()
         self.found = {}
+        # The parts and named tests that passed without a mutant in this run.
+        self.passed = set()
         # How many mutants each part kills: of one source file, and of all.
         self.kills = collections.defaultdict(collections.Counter)
         for mutant in MUTANTS:
@@ -1866,12 +1868,15 @@ class Worker(threading.Thread):
                 if part not in self.parts or (output := fails(mutated, "cache", part, test)) is None:
                     continue
                 for hint in dict.fromkeys(filter(None, (named_test(output, self.parts), (part, None)))):
-                    # Zig does not run a source again that has passed, and the comment makes it a new one.
-                    self.controls += 1
-                    if (control := fails(f"{text}\n// {self.controls}\n", "control-cache", *hint)) is not None:
-                        return f"NO VERDICT: {hint[0]} fails without the mutant too: {first_error(control)}", None
-                    # A broken cache names no failed test. So a failure without a name has to come from the cache that the control just used,
-                    # and one with a name comes from the compile that the first run left.
+                    # A named test passes without a mutant once for all the mutants that it kills. A broken cache names no failed test, so a
+                    # failure without a name has to come from the cache that a control just used.
+                    if not hint[1] or hint not in self.shared.passed:
+                        # Zig does not run a source again that has passed, and the comment makes it a new one.
+                        self.controls += 1
+                        if (control := fails(f"{text}\n// {self.controls}\n", "control-cache", *hint)) is not None:
+                            return f"NO VERDICT: {hint[0]} fails without the mutant too: {first_error(control)}", None
+                        self.shared.passed.add(hint)
+                    # A failure with a name comes from the compile that the first run left.
                     if fails(mutated, "cache" if hint[1] else "control-cache", *hint) is not None:
                         return f"KILLED by {hint[0]} {hint[1] and repr(hint[1]) or first_error(output)}", hint
             return "SURVIVED", None
@@ -1925,10 +1930,19 @@ def write_hints(run):
     print(f"wrote {HINTS}")
 
 
+def default_jobs():
+    try:
+        with open("/proc/meminfo") as file:
+            free = int(re.search(r"^MemAvailable:\s+(\d+) kB", file.read(), re.M)[1]) * 1024
+    except OSError:  # Not Linux.
+        return 3
+    return min(6, max(1, free // 2 // MEMORY_LIMIT))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("indexes", nargs="*", type=int)
-    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--jobs", type=int, default=default_jobs(), help="the workers, by default as many as half of the free memory holds, at most 6")
     parser.add_argument("--missing", action="store_true", help="only the mutants without a hint")
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
