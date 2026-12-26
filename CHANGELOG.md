@@ -4,6 +4,10 @@
 
 ### Breaking
 
+- `reflect.Kind` has a new value, `sorted_map`, which `kindOf` and `wire.describe` give for a `SortedMap`; it was `.@"struct"`. Its `describe` node has no members: `element` is the pair, and the span at offset 0 counts the pairs. `reflect.fields` of a sorted map is a compile error.
+- `SortedMap.Entry` has no `serde`. A field of the type `[]const SortedMap(V).Entry` is a list of plain structs, which skip an unknown member; each refused it.
+- A field option of a call that names `entries`, `key` or `value` of a `SortedMap` is a compile error; no read or write looked at it.
+- The size of a lenient, JSON or resumable wire read charges a `Raw` item by its `max_len` and by `max_input_bytes` (whole) or `max_string_len` (resumable); a whole read used `max_string_len`, which does not bound the item. One with `max_string_len` as its only bound needs `max_len` or `max_input_bytes`, or it does not compile.
 - `wire.Error` gets `TimestampOutOfRange` and `InvalidTimestamp`.
 - `zerde.Value` has two variants more, `timestamp` and `native`, so a `switch` over it must name them. A dynamic read keeps a CBOR tag, a MessagePack extension and every BSON element type, which were errors (`error.UnexpectedTag`, `error.UnsupportedExtensionType`, `error.UnsupportedBsonType`), and reads a CBOR tag 0 or 1, a MessagePack extension -1 and a BSON datetime as a time. A write of an item in another format is `error.NativeValue`.
 - The binary format writes every field of a struct, in declaration order. A null with `omit_null_fields` or `.optional = .absent` is the byte `00`; it was left out. A `??T` field has a presence byte for each of its two levels (`00`, `01 00`, `01 01 v`); it was left out, `00` or `01 v`, which no read of the type took. `field_order` no longer reorders the fields; the reordered bytes read back wrong. A struct or union with an integer `key` is written, and such a union read; each was a compile error.

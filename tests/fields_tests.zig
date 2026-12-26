@@ -502,3 +502,58 @@ test "a JSON encode hook refuses NaN and nests no deeper than 128" {
     try zerde.serializeWith(zerde.json, &out.writer, Deep{ .depth = 128 }, .{}, .{});
     try std.testing.expectError(error.JsonNestingTooDeep, zerde.serializeWith(zerde.json, &out.writer, Deep{ .depth = 129 }, .{}, .{}));
 }
+
+test "what a type holds, with the bounds it gives each value and the levels it opens" {
+    const reflect = zerde.reflect;
+    const Held = struct {
+        items: []const u8,
+        rest: ?zerde.cbor.Raw,
+        pub const serde = .{ .extras = "rest", .fields = .{ .items = .{ .max_len = 3 } } };
+    };
+    const Empty = union(enum) { a, b };
+    const Some = union(enum) { a, b: u8 };
+    comptime {
+        const inside = reflect.inside(Held, .either);
+        check(inside.len == 2 and inside[0].role == .field and !inside[0].extras and inside[1].extras, @src().line);
+        const children = reflect.children(Held, .{}, .{});
+        check(children.len == 1 and children[0].bounds.max_len == 3, @src().line);
+        const map = reflect.children(zerde.SortedMap([]const u16), .{ .elem = &.{ .max_len = 2 } }, .{});
+        check(map.len == 2 and map[0].role == .key and map[0].bounds.isDefault(), @src().line);
+        check(map[1].role == .value and map[1].bounds.max_len == 2, @src().line);
+        check(reflect.children([]const u16, .{ .elem = &.{ .max = 4 } }, .{})[0].bounds.max.? == 4, @src().line);
+        check(reflect.children(?u16, .{ .max = 4 }, .{})[0].bounds.max.? == 4, @src().line);
+        check(reflect.inside([4]u8, .either).len == 0 and reflect.inside([]const u8, .either).len == 0, @src().line);
+        check(reflect.inside(Some, .either).len == 1 and reflect.inside(Empty, .either).len == 0, @src().line);
+        for (.{ []const u16, [2]u16, Held, zerde.SortedMap(u8), Some }) |T| check(reflect.levels(T) == 1, @src().line);
+        for (.{ ?[]const u16, []const u8, [4]u8, zerde.ByteString, Empty, u8 }) |T| check(reflect.levels(T) == 0, @src().line);
+    }
+}
+
+test "a hook ends the walk of its direction alone, and no option behind it is looked at there" {
+    // A misspelled option: the walk that comes to it is a compile error.
+    const Unread = struct {
+        x: u8,
+        pub const serde = .{ .rename_al = .camelCase };
+    };
+    const DecodeHooked = struct {
+        unread: Unread,
+        pub fn zerdeDecode(_: std.mem.Allocator, _: anytype) !@This() {
+            return error.UnexpectedType;
+        }
+    };
+    const EncodeHooked = struct {
+        unread: Unread,
+        pub fn zerdeEncode(_: @This(), encoder: anytype) !void {
+            try encoder.writeNull();
+        }
+    };
+    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(zerde.json, DecodeHooked, std.testing.allocator, "1"));
+    var buffer: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try zerde.serialize(zerde.json, &writer, EncodeHooked{ .unread = .{ .x = 1 } });
+    try std.testing.expectEqualStrings("null", writer.buffered());
+    comptime {
+        check(zerde.reflect.inside(DecodeHooked, .read).len == 0 and zerde.reflect.inside(DecodeHooked, .write).len == 1, @src().line);
+        check(zerde.reflect.inside(EncodeHooked, .write).len == 0 and zerde.reflect.inside(EncodeHooked, .read).len == 1, @src().line);
+    }
+}

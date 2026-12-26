@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const typed = @import("typed.zig");
+const reflect = @import("reflect.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
 
 /// Global rename strategies understood by the typed layer.
@@ -144,6 +145,21 @@ pub const Bounds = struct {
         return self.min_len == 0 and self.max_len == std.math.maxInt(usize) and self.min == null and self.max == null and self.elem == null and self.validate == null;
     }
 };
+
+/// The bounds of an item of a list, and of a value of a sorted map, whose own bounds are `bounds`: its `elem`.
+pub fn elemBounds(comptime bounds: Bounds) Bounds {
+    return if (bounds.elem) |elem| elem.* else .{};
+}
+
+/// The most bytes of a `Raw` item that a read takes, or null for no bound: its `max_len` and the limit of the read's config
+/// that holds for the item as a whole. A resumable read holds the item as it holds a string, to `max_string_len`. A whole
+/// read applies that one to each string inside the item and not to the item, which only `max_input_bytes` holds. So the size
+/// of a read and the read itself take it from here.
+pub fn rawLimit(resumable: bool, max_len: ?u64, max_string_len: ?u64, max_input_bytes: ?u64) ?u64 {
+    const whole = if (resumable) max_string_len else max_input_bytes;
+    const own = max_len orelse return whole;
+    return if (whole) |limit| @min(own, limit) else own;
+}
 
 // ---- structs by position ------------------------------------------------------------------------------------------
 
@@ -398,7 +414,7 @@ const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_optio
 pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []const u8) void {
     comptime {
         @setEvalBranchQuota(10_000_000);
-        const types = reachable(T, hook);
+        const types = reachable(T, if (std.mem.eql(u8, hook, "zerdeDecode")) .read else .write);
         for (types) |Reached| {
             if (!hasSerde(Reached)) continue;
             for (fieldNames(@TypeOf(Reached.serde))) |option| {
@@ -487,26 +503,15 @@ pub fn isOneValue(comptime T: type) bool {
     return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp or typed.isNativeItem(T);
 }
 
-/// Every type a walk of `T` can come to, `T` first. It does not look inside a type that the walk treats as one value: one with the
-/// hook `hook`, or a struct that `isOneValue` names.
-fn reachable(comptime T: type, comptime hook: []const u8) []const type {
+/// Every type a walk of `T` in the direction of `hooks` can come to, `T` first (`reflect.inside`).
+fn reachable(comptime T: type, comptime hooks: reflect.Hooks) []const type {
     var types: []const type = &.{T};
     var at: usize = 0;
     while (at < types.len) : (at += 1) {
-        const Reached = types[at];
-        if (typed.hasHook(Reached, hook)) continue;
-        const inner: []const type = switch (@typeInfo(Reached)) {
-            .optional => |info| &.{info.child},
-            .array => |info| &.{info.child},
-            .pointer => |info| &.{info.child},
-            .@"struct" => |info| if (isOneValue(Reached)) &.{} else info.field_types,
-            .@"union" => |info| info.field_types,
-            else => &.{},
-        };
-        for (inner) |Child| {
+        for (reflect.inside(types[at], hooks)) |inner| {
             for (types) |Known| {
-                if (Known == Child) break;
-            } else types = types ++ &[_]type{Child};
+                if (Known == inner.type) break;
+            } else types = types ++ &[_]type{inner.type};
         }
     }
     return types;
@@ -522,7 +527,8 @@ fn hasSerde(comptime T: type) bool {
 /// The type of the field or variant `name` of `T`, or null when it has none.
 fn memberType(comptime T: type, comptime name: []const u8) ?type {
     switch (@typeInfo(T)) {
-        .@"struct" => |info| if (!isOneValue(T) and !info.is_tuple and hasField(T, name)) return @FieldType(T, name),
+        // A sorted map is a map of its keys: `entries` is no member of it.
+        .@"struct" => |info| if (!isOneValue(T) and !typed.isSortedMap(T) and !info.is_tuple and hasField(T, name)) return @FieldType(T, name),
         .@"union" => |info| if (contains(info.field_names, name)) return @FieldType(T, name),
         else => {},
     }

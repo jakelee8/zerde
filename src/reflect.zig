@@ -47,6 +47,8 @@ pub const Kind = enum {
     @"enum",
     /// A struct; see `fields`.
     @"struct",
+    /// A `zerde.SortedMap(V)`: a map of text keys to `V`, its `Value`.
+    sorted_map,
     /// A `packed struct`: one integer, its backing integer (`backing`), whatever its fields are.
     @"packed",
     /// A tagged union; see `variants`.
@@ -75,13 +77,110 @@ pub fn kindOf(comptime T: type) Kind {
             .one => if (typed.isTextLiteral(info.child)) .text else .pointer,
             else => .pointer,
         },
-        .@"struct" => if (typed.isNativeItem(T)) .native else if (T == Timestamp) .timestamp else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else .@"struct",
+        .@"struct" => if (typed.isNativeItem(T)) .native else if (T == Timestamp) .timestamp else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else if (typed.isSortedMap(T)) .sorted_map else .@"struct",
         else => @compileError("zerde has no wire form for " ++ @typeName(T)),
     };
 }
 
 fn hasAnyHook(comptime T: type) bool {
     return typed.hasHook(T, "zerdeDecode") or typed.hasHook(T, "zerdeEncode");
+}
+
+// ---- what a type holds ----------------------------------------------------------------------------------------------
+
+/// Which hooks end a walk of a type: that of a read (`zerdeDecode`), that of a write (`zerdeEncode`), or either. A type may
+/// declare one alone, and is walked as usual in the other direction.
+pub const Hooks = enum { read, write, either };
+
+/// What a value inside another one is to it: an item of a list or an array, a field of a struct, the payload of a variant, the
+/// key or the value of a sorted map, or the target of an optional or a pointer.
+pub const Role = enum { item, field, payload, key, value, target };
+
+pub const Inner = struct {
+    type: type,
+    role: Role,
+    /// The name of a field or a variant, and `key` or `value` of a sorted map's entry; empty for any other.
+    name: []const u8 = "",
+    /// The extras field of a struct, which is not a member of its wire form.
+    extras: bool = false,
+};
+
+/// The type and the role of each value inside a value of `T`. A value that the walks treat as one (a text, bytes, a packed
+/// struct, a `Raw`, a `Timestamp`, a format's own item) holds none, and so does a type with a hook that `hooks` names. A
+/// variant without payload holds none. It takes no config.
+pub fn inside(comptime T: type, comptime hooks: Hooks) []const Inner {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        if (hooks != .write and typed.hasHook(T, "zerdeDecode")) return &.{};
+        if (hooks != .read and typed.hasHook(T, "zerdeEncode")) return &.{};
+        switch (@typeInfo(T)) {
+            .optional => |info| return &.{.{ .type = info.child, .role = .target }},
+            .array => |info| return if (info.child == u8) &.{} else &.{.{ .type = info.child, .role = .item }},
+            .pointer => |info| {
+                if (info.size == .slice) return if (info.child == u8) &.{} else &.{.{ .type = info.child, .role = .item }};
+                if (typed.isTextLiteral(info.child)) return &.{};
+                return &.{.{ .type = info.child, .role = .target }};
+            },
+            .@"struct" => |info| {
+                if (meta.isOneValue(T)) return &.{};
+                if (typed.isSortedMap(T)) {
+                    return &.{ .{ .type = []const u8, .role = .key, .name = "key" }, .{ .type = T.Value, .role = .value, .name = "value" } };
+                }
+                var out: [info.field_names.len]Inner = undefined;
+                for (info.field_names, info.field_types, 0..) |name, FieldType, index| {
+                    out[index] = .{ .type = FieldType, .role = .field, .name = name, .extras = meta.isExtrasField(T, name) };
+                }
+                const final = out;
+                return &final;
+            },
+            .@"union" => |info| {
+                var out: []const Inner = &.{};
+                for (info.field_names, info.field_types) |name, PayloadType| {
+                    if (PayloadType != void) out = out ++ &[_]Inner{.{ .type = PayloadType, .role = .payload, .name = name }};
+                }
+                return out;
+            },
+            else => return &.{},
+        }
+    }
+}
+
+pub const Child = struct {
+    type: type,
+    role: Role,
+    name: []const u8,
+    bounds: meta.Bounds,
+};
+
+/// `inside(T, .either)` with the bounds that a value of `T` whose own are `bounds` gives each value, and without the extras
+/// field. The items of a list and the values of a sorted map have the `.elem` bounds, a field and a payload their own (`cfg`
+/// as a read takes it), the target of an optional those of the optional, and a key none.
+pub fn children(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype) []const Child {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        var out: []const Child = &.{};
+        for (inside(T, .either)) |inner| {
+            if (inner.extras) continue;
+            const of: meta.Bounds = switch (inner.role) {
+                .item, .value => meta.elemBounds(bounds),
+                .field, .payload => meta.effectiveBounds(T, inner.name, cfg),
+                .target => if (@typeInfo(T) == .optional) bounds else .{},
+                .key => .{},
+            };
+            out = out ++ &[_]Child{.{ .type = inner.type, .role = inner.role, .name = inner.name, .bounds = of }};
+        }
+        return out;
+    }
+}
+
+/// The levels of nesting a value of `T` opens: 1 for a list, an array, a struct, a sorted map and a tagged union with a
+/// payload, which are containers on the wire, and 0 for any other.
+pub fn levels(comptime T: type) u1 {
+    return comptime switch (kindOf(T)) {
+        .list, .array, .@"struct", .sorted_map => 1,
+        .@"union" => if (meta.unionRepr(T) != .untagged and inside(T, .either).len != 0) 1 else 0,
+        else => 0,
+    };
 }
 
 /// One member of a struct as it is on the wire.
@@ -111,6 +210,7 @@ pub fn fields(comptime T: type, comptime cfg: anytype) []const FieldInfo {
             else => @compileError("fields needs a struct: " ++ @typeName(T)),
         };
         if (meta.isPacked(T)) @compileError("a packed struct is one integer and has no members: " ++ @typeName(T));
+        if (typed.isSortedMap(T)) @compileError("a sorted map is a map of its keys and has no members: " ++ @typeName(T));
         var out: [info.field_names.len]FieldInfo = undefined;
         for (info.field_names, info.field_types, info.field_attrs, 0..) |name, FieldType, attrs, index| {
             out[index] = .{

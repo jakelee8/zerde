@@ -209,6 +209,7 @@ const Suite = struct {
         "packed_tests",
         "property_tests",
         "union_tests",
+        "wire_kinds_tests",
     };
 
     /// For a source that must not compile, which stops before any code is made.
@@ -391,6 +392,7 @@ pub fn build(b: *std.Build) void {
         "untagged_wire_tests",
         "values_tests",
         "wire_encode_tests",
+        "wire_kinds_tests",
         "wire_layout_tests",
         "wire_sizes_tests",
         "wire_tests",
@@ -423,6 +425,13 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/stream_check_array.zig", "and this one's struct holds some: stream_check_array.Checked" },
         .{ "tests/compile_fail/stream_check_union.zig", "and this one's struct holds some: stream_check_union.Checked" },
         .{ "tests/compile_fail/stream_check_map.zig", "and this one's struct holds some: stream_check_map.Checked" },
+        .{ "tests/compile_fail/fields_sorted_map.zig", "a sorted map is a map of its keys and has no members: sorted.SortedMap(u8)" },
+        .{ "tests/compile_fail/stream_check_map_root.zig", "and this one's struct holds some: stream_check_map_root.Inner" },
+        .{ "tests/compile_fail/option_map_entries.zig", "serde.fields of this call names `entries`, which no type it reaches has: option_map_entries.Bad" },
+        .{ "tests/compile_fail/option_map_key.zig", "serde.fields of this call names `key`, which no type it reaches has: option_map_key.Bad" },
+        .{ "tests/compile_fail/option_map_value.zig", "serde.fields of this call names `value`, which no type it reaches has: option_map_value.Bad" },
+        .{ "tests/compile_fail/wire_raw_unbounded.zig", "has no bound a decode can rely on: typed.RawOf(.cbor)" },
+        .{ "tests/compile_fail/option_behind_decode_hook.zig", "`rename_al` is not a serde option: option_behind_decode_hook.Inner" },
         .{ "tests/compile_fail/stream_check_depth.zig", "and this one's struct holds some: stream_check_depth.Inner" },
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },
         .{ "tests/compile_fail/wire_wide_open_enum.zig", "a non-exhaustive enum on the wire needs a tag type of at most 64 bits: wire_wide_open_enum.Wide" },

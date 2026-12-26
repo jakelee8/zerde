@@ -2801,12 +2801,12 @@ pub fn deserializeElement(
     comptime bounds: meta.Bounds,
     rc: anytype,
 ) anyerror!void {
-    if (comptime bounds.elem == null) return deserializeIndexedValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
-    const elem = comptime bounds.elem.?;
+    const elem = comptime meta.elemBounds(bounds);
+    if (comptime elem.isDefault()) return deserializeIndexedValue(s, T, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, index, rc);
     const at = startOf(deserializer, track_diagnostics);
-    deserializeBounded(s, T, elem.*, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {
+    deserializeBounded(s, T, elem, dest, allocator, deserializer, cfg, choice, diagnostics, track_diagnostics, rc) catch |err| {
         if (track_diagnostics) {
-            noteFailure(T, cfg, choice, elem.*, deserializer, diagnostics.?, at, err);
+            noteFailure(T, cfg, choice, elem, deserializer, diagnostics.?, at, err);
             diagnostics.?.unwindIndex(index);
         }
         return err;
