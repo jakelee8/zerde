@@ -26,12 +26,12 @@
 //! Where the bytes are. A plain text or byte string is not copied: its span points into the input
 //! (an aliased read), which must stay in place for as long as the wire value is read. A JSON string
 //! with an escape, a chunked CBOR string, every array and the copy of a declared default are written
-//! into the arena, so a span points into the input or the arena, and both must lie in memory that
-//! `base` reaches. The padding and unused union bytes of the items the spans name are zero.
+//! into the output buffer of the decode, so a span points into the input or the output, and both must
+//! lie in memory that `base` reaches. The padding and unused union bytes of the items the spans name
+//! are zero.
 //!
-//! The arena is a caller-provided fixed buffer (`std.heap.FixedBufferAllocator`): a decode takes
-//! one, restores it on an error, and never frees what it allocated, so it must not be a general
-//! allocator. `maxArenaSize` computes at comptime how large the buffer must be, and is a compile
+//! `decode` takes two caller buffers, one for the output and one for what the reader keeps while it
+//! reads, and no allocator. `sizes` computes at comptime how large they must be, and is a compile
 //! error when a field a decode reaches has no bound. Each list is written once, at the size of its
 //! elements' wire layout, as it is read: there is no typed value or typed array first.
 //!
@@ -60,7 +60,7 @@ pub const Error = error{
     InvalidTag,
     /// The integer of a packed struct in a wire value is outside its backing integer, or its bits name a value the type does not define.
     InvalidValue,
-    /// The input is longer than the config's `max_input_bytes`, which `maxArenaSize` relies on.
+    /// The input is longer than the config's `max_input_bytes`, which `sizes` relies on.
     InputTooLarge,
     /// A time's seconds do not fit `i64`.
     TimestampOutOfRange,
@@ -264,7 +264,7 @@ fn listSpan(base: usize, items: anytype) Error!Span {
 /// The ranges of memory a span may point into, and what its offsets are relative to.
 pub const Memory = struct {
     base: usize,
-    /// Typically the input and the arena. A span outside all of them is refused.
+    /// Typically the input and the output of a decode. A span outside all of them is refused.
     regions: []const []const u8,
 
     /// The `len` items of `size` bytes and `alignment` that `span` names, or `error.OffsetOutOfRange`
@@ -524,42 +524,26 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
     };
 }
 
-/// Reads one `T` from `input` in `Format` (`zerde.cbor` or `zerde.json`) and returns its wire
-/// layout. The read is aliased and applies every rule of `T` and of `format_cfg` (strict mode,
-/// limits, bounds, validators, keys, optional policies) as a typed read does. `arena` is a fixed
-/// buffer of at least `maxArenaSize(Format, T, serde_cfg, format_cfg)` bytes, for the arrays and
-/// strings it writes and for what the reader keeps; on an error it is put back as it was. `base` is the
-/// address spans are relative to. The wire value points into `input` and `arena`, which must stay where
-/// they are. `decodeInto` keeps the reader's scratch apart from the arrays, in a region of its own.
-pub fn decode(
-    comptime Format: type,
-    comptime T: type,
-    arena: *std.heap.FixedBufferAllocator,
-    base: usize,
-    input: []const u8,
-    comptime serde_cfg: anytype,
-    comptime format_cfg: anytype,
-) !Wire(T) {
-    const mark = arena.end_index;
-    errdefer arena.end_index = mark;
-    return run(Format, T, arena, arena, base, input, serde_cfg, format_cfg);
-}
-
-/// The result of `decodeInto`: the wire value and the bytes of `output` that hold what it points at.
+/// The result of `decode`: the wire value and the bytes of `output` that hold what it points at.
 pub fn Decoded(comptime T: type) type {
     return struct { value: Wire(T), used: usize };
 }
 
-/// A decode into the caller's regions, with no allocator in the API: `output` (at least
-/// `regionSizes(...).output` bytes) takes what the wire value points at outside the input (the arrays, the rewritten strings and
-/// the copies of declared defaults), and stays; `scratch` (at least `regionSizes(...).scratch` bytes, a size known at compile time) takes what the
-/// reader keeps while it reads (the key records of a `Raw`: lenient CBOR's, and JSON's for the repeated-key
-/// check and the strings it decodes) and the block that a `Raw` field's validator runs on (`Bounds.validate_bytes`, which a validator
-/// must state here), is free for reuse as soon as the call returns, and is empty for a strict CBOR read and for a JSON
-/// read without a `Raw`, if there is no validator. A region too small is
-/// `error.OutOfMemory`. `base` is the address spans are relative to, and the input and `output` must be
-/// memory it reaches. Everything else is `decode`.
-pub fn decodeInto(
+/// Reads one `T` from `input` in `Format` (`zerde.cbor` or `zerde.json`) into its wire layout, with no allocator. The read is
+/// aliased and applies every rule of `T` and of `format_cfg` (strict mode, limits, bounds, validators, keys, optional policies)
+/// as a typed read does.
+///
+/// `output` takes what the wire value points at outside the input (the arrays, the rewritten strings and the copies of declared
+/// defaults), and stays. `scratch` takes what the reader keeps while it reads (the key records of a `Raw`: lenient CBOR's, and
+/// JSON's for the repeated-key check and the strings it decodes) and the block that a `Raw` field's validator runs on
+/// (`Bounds.validate_bytes`, which a validator must state here). It is free for reuse as soon as the call returns, and may be
+/// empty for a strict CBOR read and for a JSON read without a `Raw`, if there is no validator. `sizes(.{ .whole = Format }, T,
+/// serde_cfg, format_cfg)` gives a size of each that is enough for any input the config allows. A caller with one buffer cuts it
+/// at `output`. A buffer too small is `error.OutOfMemory`.
+///
+/// `base` is the address spans are relative to, and the input and `output` must be memory it reaches. The wire value points into
+/// `input` and `output`, which must stay where they are.
+pub fn decode(
     comptime Format: type,
     comptime T: type,
     output: []u8,
@@ -569,38 +553,23 @@ pub fn decodeInto(
     comptime serde_cfg: anytype,
     comptime format_cfg: anytype,
 ) !Decoded(T) {
-    var out = std.heap.FixedBufferAllocator.init(output);
-    var work = std.heap.FixedBufferAllocator.init(scratch);
-    const value = try run(Format, T, &out, &work, base, input, serde_cfg, format_cfg);
-    return .{ .value = value, .used = out.end_index };
-}
-
-/// The read of `decode` and `decodeInto`: the arrays and strings come from `arena`, what the reader keeps from `work`.
-fn run(
-    comptime Format: type,
-    comptime T: type,
-    arena: *std.heap.FixedBufferAllocator,
-    work: *std.heap.FixedBufferAllocator,
-    base: usize,
-    input: []const u8,
-    comptime serde_cfg: anytype,
-    comptime format_cfg: anytype,
-) !Wire(T) {
     if (comptime meta.namesLimit(@TypeOf(format_cfg), "max_input_bytes")) {
         if (input.len > format_cfg.limits.max_input_bytes) return error.InputTooLarge;
     }
-    const regions = [2][]const u8{ input, arena.buffer };
-    const sink: WireSink = .{ .base = base, .memory = .{ .base = base, .regions = &regions }, .arena = arena };
+    var arena = std.heap.FixedBufferAllocator.init(output);
+    var work = std.heap.FixedBufferAllocator.init(scratch);
+    const regions = [2][]const u8{ input, output };
+    const sink: WireSink = .{ .base = base, .memory = .{ .base = base, .regions = &regions }, .arena = &arena };
     var deserializer = try Format.sliceDeserializer(work.allocator(), input, format_cfg);
     defer deserializer.deinit(work.allocator());
     deserializer.can_borrow_strings = true;
     const value = try typed.deserializeInto(sink, T, arena.allocator(), &deserializer, serde_cfg);
     try deserializer.finish();
-    return value;
+    return .{ .value = value, .used = arena.end_index };
 }
 
 /// Builds the fixed layout as the typed walk reads, for `typed.deserializeInto`: what `typed.TypedSink`
-/// does for the Zig value. Arrays are written into the arena at their exact size, and a span names them.
+/// does for the Zig value. Arrays are written into the arena, over the output buffer, at their exact size, and a span names them.
 pub const WireSink = struct {
     base: usize,
     memory: Memory,
@@ -690,12 +659,12 @@ pub const WireSink = struct {
         dest.tag = variantIndex(T, name);
     }
 
-    /// The default is in static memory, which no region of a wire read holds: what a span would point at is copied into the arena.
+    /// The default is in static memory, which no region of a wire read holds: what a span would point at is copied into the output.
     pub fn fromDefault(self: WireSink, comptime T: type, allocator: Allocator, value: T, dest: *Wire(T)) !void {
         try toWireInto(T, true, allocator, self.base, value, dest);
     }
 
-    /// Code that reads the wire bytes sees every one of them, so no padding keeps what the arena held before.
+    /// Code that reads the wire bytes sees every one of them, so no padding keeps what the output held before.
     pub fn fresh(_: WireSink, items: anytype) void {
         @memset(std.mem.sliceAsBytes(items), 0);
     }
@@ -710,7 +679,7 @@ pub const WireSink = struct {
         try view.check();
     }
 
-    /// Nothing is released: a decode that fails puts the arena back as it was.
+    /// Nothing is released: the output of a decode that fails is the caller's to use again.
     pub fn free(_: WireSink, comptime _: type, _: Allocator, _: anytype, _: bool) void {}
 };
 
@@ -1014,84 +983,80 @@ fn bound(comptime name: []const u8, comptime limit: ?u64, comptime what: []const
     return limit orelse @compileError(what ++ " has no bound a decode can rely on: " ++ name);
 }
 
-/// An upper bound, in bytes, of what the arena of `decode(Format, T, ...)` allocates, computed from
-/// the bounds of `T` (`max_len` and `.elem` of each field) and from `format_cfg`: `max_items` (the
-/// items of the whole input, which bounds every list that has no `max_len`, and all lists together),
-/// `max_string_len`, `max_depth`, and `max_input_bytes`, which `decode` enforces. A struct with a `check` is checked on a typed
-/// copy of itself, rebuilt in the arena from the wire layout (`WireSink.check`) once the read has filled the arena for it, so the
-/// bound adds the largest such rebuild. A field the input does not name takes a copy of its declared default, so the bound adds the
-/// exact size of each default (per item of `max_items` in a list without a `max_len`).
+/// Which read a size is for.
+pub const SizeMode = union(enum) {
+    /// `decode` of a whole input in this format, `zerde.cbor` or `zerde.json`.
+    whole: type,
+    /// `Resumable`.
+    resumable,
+    /// `StreamResumable`.
+    stream,
+};
+
+/// The bytes of the two buffers of a read: `output` holds what the wire value points at outside the input, `scratch` what the
+/// reader keeps while it reads.
+pub const Sizes = struct {
+    output: usize,
+    scratch: usize,
+
+    /// The bytes of the two together.
+    pub fn total(self: Sizes) usize {
+        return self.output + self.scratch;
+    }
+};
+
+/// An upper bound of the bytes a read of `T` takes, so that buffers of exactly these sizes are enough for any input the config
+/// allows. It is computed at comptime from the bounds of `T` (`max_len` and `.elem` of each field) and from `format_cfg`:
+/// `max_items` (the items of the whole input, which bounds every list that has no `max_len`, and all lists together),
+/// `max_string_len`, `max_depth` and `max_input_bytes`, which `decode` enforces.
 ///
-/// A string that is borrowed from the input (a definite CBOR string, a JSON string without an escape)
-/// and a `Raw` item cost nothing: their span points into the input. Only what is rewritten costs.
-/// Each such string is measured first and written once, so it costs what it holds and nothing more while
-/// it is built. With `max_input_bytes` the strings together hold at most the input (an escape takes two
-/// bytes of input or more for one, a chunk only adds a head, base64 decodes to three quarters of its
-/// text), and no string is longer than the
-/// input, if that is less than the sum of the fields' own bounds. A list costs the capacities an array
-/// list grows through, per list; lists together are charged at most `max_items` items, which is less
-/// than the sum of their `max_len` when those are generous.
+/// `output` holds the arrays, the rewritten strings, the copies of declared defaults, and the rebuild of a struct's `check`: a
+/// struct with a `check` is checked on a typed copy of itself, rebuilt from the wire layout (`WireSink.check`) once the read has
+/// filled the output for it, so the bound adds the largest such rebuild. A field the input does not name takes a copy of its
+/// declared default, so the bound adds the exact size of each default (per item of `max_items` in a list without a `max_len`).
+/// `scratch` is empty for a strict CBOR read and for JSON without a `Raw`; otherwise it holds the key records of a lenient CBOR
+/// `Raw` (`cbor.itemScratch`), or the recorded names of a JSON `Raw` and the strings it decodes (`json.itemScratch`), and the
+/// largest `validate_bytes` of any `Raw` validator, the block a validator runs on (`typed.runValidate`).
 ///
-/// A key is never allocated: a union's variant and a struct's field are matched where the key is read,
-/// into a buffer as long as the longest name. A strict CBOR read (`mode = .strict`, which is refused for
-/// another format) is charged no rewritten text and exact lists. A pointer has no wire layout.
+/// In a `whole` read a string that is borrowed from the input (a definite CBOR string, a JSON string without an escape) and a
+/// `Raw` item cost nothing: their span points into the input. Only what is rewritten costs. Each such string is measured first
+/// and written once, so it costs what it holds and nothing more while it is built. With `max_input_bytes` the strings together
+/// hold at most the input (an escape takes two bytes of input or more for one, a chunk only adds a head, base64 decodes to three
+/// quarters of its text), and no string is longer than the input, if that is less than the sum of the fields' own bounds. A list
+/// costs the capacities an array list grows through, per list; lists together are charged at most `max_items` items, which is
+/// less than the sum of their `max_len` when those are generous. A strict read (`mode = .strict`, which is refused for another
+/// format) is charged no rewritten text and exact lists.
 ///
-/// It is a compile error when something a decode reaches has no bound, when a struct that the read takes a map for accepts
-/// unknown members (they would cost without limit: set `deny_unknown_fields`), or when it collects extras. A strict read takes
-/// no map for a struct by position.
-pub fn maxArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype) usize {
-    const sizes = comptime computeSizes(Format, T, serde_cfg, format_cfg, false, false);
-    return sizes.output + sizes.scratch;
-}
-
-/// The two regions of `decodeInto`, in bytes: `output` holds the arrays, rewritten strings and copies of declared
-/// defaults the wire value points at, and the rebuild of a struct's `check` (the typed form of the struct's lists, made from the wire layout for the
-/// call and given back; the largest rebuild over every struct with a `check`), `scratch` what the reader keeps while it reads (empty for a strict CBOR read and for JSON without a `Raw`; the key records of
-/// a lenient CBOR `Raw` (`cbor.itemScratch`), the recorded names of a JSON `Raw` and the strings it decodes (`json.itemScratch`) otherwise)
-/// and the largest `validate_bytes` of any `Raw` validator, the block a validator runs on (`typed.runValidate`), and
-/// together they are `maxArenaSize`. Each is an upper bound under the same rules, so a region of exactly its
-/// size is enough for any input the config allows.
-pub const Sizes = struct { output: usize, scratch: usize };
-
-pub fn regionSizes(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype) Sizes {
-    return comptime computeSizes(Format, T, serde_cfg, format_cfg, false, false);
-}
-
-/// `regionSizes` for a resumable decode (`Resumable`) of strict CBOR: every string, byte string and `Raw` is copied into `output`
-/// as it arrives, each in an allocation of exactly its length (a `Raw`'s grows in place to at most its bound and is cut to its
-/// length), so they are charged where a whole-input strict read charges nothing; the arrays are charged as it charges them, and
-/// `scratch` is empty, since the reader's state is in the `Resumable`, and `output` includes the rebuild of a `check` as `regionSizes` does
-/// and the largest `validate_bytes` of a `Raw` validator, whose block comes off the end of the output for the length of the call.
-/// Every string must have a bound (`max_len`, or
-/// `max_string_len`), a `Raw` as well, and a `SortedMap`'s keys the config's `max_string_len`. `cbor_cfg` must say `mode = .strict`.
-pub fn resumableRegionSizes(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) Sizes {
-    return comptime computeSizes(cbor, T, serde_cfg, cbor_cfg, true, false);
-}
-
-/// The bytes of `resumableRegionSizes`, together.
-pub fn maxResumableArenaSize(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) usize {
-    const sizes = comptime resumableRegionSizes(T, serde_cfg, cbor_cfg);
-    return sizes.output + sizes.scratch;
-}
-
-/// `resumableRegionSizes` for `StreamResumable`: a text and a byte string are left in the stream, so they cost nothing; the arrays, the
-/// `Raw` items and a sorted map's keys are charged as `resumableRegionSizes` charges them. A type with none of the latter is bounded
-/// by its arrays alone, however long its strings are. A struct with a `check` must hold no text or byte string, since the check
-/// rebuilds the struct from the output and could not see one that is still in the stream (a compile error); a `Raw` and a sorted map's keys
-/// are in the output, and a check reads them.
-pub fn streamRegionSizes(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) Sizes {
-    return comptime computeSizes(cbor, T, serde_cfg, cbor_cfg, true, true);
-}
-
-/// The bytes of `streamRegionSizes`, together.
-pub fn maxStreamArenaSize(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) usize {
-    const sizes = comptime streamRegionSizes(T, serde_cfg, cbor_cfg);
-    return sizes.output + sizes.scratch;
+/// A `resumable` read copies every string, byte string and `Raw` into `output` as it arrives, each in an allocation of exactly
+/// its length (a `Raw`'s grows in place to at most its bound and is cut to its length), so they are charged where a whole strict
+/// read charges nothing; the arrays are charged as it charges them, `scratch` is empty, since the reader's state is in the
+/// `Resumable`, and the block of a validator comes off the end of `output` for the length of the call. Every string must have a
+/// bound (`max_len`, or `max_string_len`), a `Raw` as well, and a `SortedMap`'s keys the config's `max_string_len`. A `json.Raw`
+/// is a compile error, since a resumable read takes CBOR. `format_cfg` must say `mode = .strict`, here and for `stream`.
+///
+/// A `stream` read leaves a text and a byte string in the stream, so they cost nothing; the arrays, the `Raw` items and a sorted
+/// map's keys are charged as a resumable read charges them. A type with none of the latter is bounded by its arrays alone,
+/// however long its strings are. A struct with a `check` must hold no text or byte string, since the check rebuilds the struct
+/// from the output and could not see one that is still in the stream (a compile error); a `Raw` and a sorted map's keys are in
+/// the output, and a check reads them.
+///
+/// A key is never allocated: a union's variant and a struct's field are matched where the key is read, into a buffer as long as
+/// the longest name. A pointer has no wire layout.
+///
+/// It is a compile error when something a read reaches has no bound, when a struct that the read takes a map for accepts unknown
+/// members (they would cost without limit: set `deny_unknown_fields`), or when it collects extras. A strict read takes no map
+/// for a struct by position.
+pub fn sizes(comptime mode: SizeMode, comptime T: type, comptime serde_cfg: anytype, comptime format_cfg: anytype) Sizes {
+    return comptime switch (mode) {
+        .whole => |Format| computeSizes(Format, T, serde_cfg, format_cfg, false, false),
+        .resumable => computeSizes(cbor, T, serde_cfg, format_cfg, true, false),
+        .stream => computeSizes(cbor, T, serde_cfg, format_cfg, true, true),
+    };
 }
 
 /// A resumable decode (see `resumable.Reading`) into `Wire(T)` in a caller region: strict CBOR fed in chunks, the arrays and every
-/// string copied into `output`, which is `resumableRegionSizes(...).output` bytes for any input the config allows. Spans are offsets
-/// from `base` as in `decodeInto`, and point into `output` only, since no chunk is kept. It points into itself, so it is set
+/// string copied into `output`, which is `sizes(.resumable, ...).output` bytes for any input the config allows. Spans are offsets
+/// from `base` as in `decode`, and point into `output` only, since no chunk is kept. It points into itself, so it is set
 /// up in place (`init`) and must not be moved. A decode that fails is not undone: `output` is the caller's to reuse.
 pub fn Resumable(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) type {
     return ResumableIn(T, serde_cfg, cbor_cfg, false);
@@ -1101,7 +1066,7 @@ pub fn Resumable(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cf
 /// and the decode keeps none of it. The span of a text or a byte string is `{ offset = its first byte's position in the stream from
 /// the stream's first byte, len }` (`error.OffsetOutOfRange` past 4 GiB), text checked as UTF-8 a piece at a time as it passes; the span of
 /// an array, a `Raw` (copied, and checked once whole) or a sorted map's key (copied, to compare it with the next) is an offset
-/// from `base` into `output`, which is `streamRegionSizes(...).output` bytes. Which of the two a span is follows from its field's type.
+/// from `base` into `output`, which is `sizes(.stream, ...).output` bytes. Which of the two a span is follows from its field's type.
 pub fn StreamResumable(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype) type {
     return ResumableIn(T, serde_cfg, cbor_cfg, true);
 }
@@ -1416,6 +1381,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             break :blk .{ .text = .{ .fixed = n } };
         },
         .raw => blk: {
+            if (limits.copy and T.zerde_raw_format != .cbor) @compileError("a resumable read reads CBOR, not a " ++ @tagName(T.zerde_raw_format) ++ " Raw item");
             // The validator runs on a block of the bytes it states, which no size function can derive from a function pointer.
             const validate: u64 = if (bounds.validate != null) bounds.validate_bytes orelse 0 else 0;
             // A strict read keeps no record of a key (it compares neighbours, and refuses a composite key that

@@ -167,7 +167,7 @@ test "every value of a non-exhaustive enum has a place on the wire, named or not
         inline for (.{ std.math.minInt(Tag), 1, 257, std.math.maxInt(Tag) }) |number| {
             var arena = std.heap.FixedBufferAllocator.init(&buffer);
             const json = std.fmt.comptimePrint("{{\"code\":{d}}}", .{number});
-            const got = try wire.decode(zerde.json, T, &arena, base, json, .{ .enum_repr = .integer }, .{});
+            const got = try support.decodeArena(zerde.json, T, &arena, base, json, .{ .enum_repr = .integer }, .{});
             try std.testing.expectEqual(@as(Tag, number), got.code);
             const back = try wire.fromWire(T, null, arena.allocator(), memory, got);
             try std.testing.expectEqual(@as(Tag, number), @backingInt(back.code));
@@ -186,7 +186,7 @@ test "a check under a wire read sees the sentinel of an array" {
     var buffer: [64]u8 align(16) = undefined;
     @memset(&buffer, 0);
     var arena = std.heap.FixedBufferAllocator.init(&buffer);
-    const got = try wire.decode(zerde.json, Named, &arena, @intFromPtr(&buffer), "{\"name\":[1,1,1,1]}", .{}, .{});
+    const got = try support.decodeArena(zerde.json, Named, &arena, @intFromPtr(&buffer), "{\"name\":[1,1,1,1]}", .{}, .{});
     try std.testing.expectEqual([4]u16{ 1, 1, 1, 1 }, got.name);
 }
 

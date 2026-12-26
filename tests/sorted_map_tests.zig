@@ -166,9 +166,9 @@ test "a sorted map read refuses a repeated key in every read, and an unsorted on
     var region: Region = .{};
     @memcpy(region.bytes[0..text.len], text);
     const cfg = .{ .limits = .{ .max_items = 64, .max_string_len = 16, .max_input_bytes = 4096 } };
-    const bound = comptime wire.maxArenaSize(zerde.json, LabelsOnly, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.json }, LabelsOnly, .{}, cfg).total();
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[text.len..][0..bound]);
-    const w = try wire.decode(zerde.json, LabelsOnly, &arena, region.base(), region.bytes[0..text.len], .{}, cfg);
+    const w = try support.decodeArena(zerde.json, LabelsOnly, &arena, region.base(), region.bytes[0..text.len], .{}, cfg);
     const mem = region.memory();
     const entries = try mem.listOf(wire.Wire(Labels.Entry), w.labels.entries);
     try std.testing.expectEqual(@as(usize, 3), entries.len);
@@ -226,9 +226,9 @@ test "a sorted map of more entries than max_len is refused at the first one over
     var region: Region = .{};
     @memcpy(region.bytes[0..text.items.len], text.items);
     const cfg = .{ .limits = .{ .max_items = 512, .max_string_len = 16, .max_input_bytes = 4096 } };
-    const sizes = comptime wire.regionSizes(zerde.json, Maps, .{}, cfg);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.json }, Maps, .{}, cfg);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    try std.testing.expectError(error.LengthOutOfBounds, wire.decodeInto(zerde.json, Maps, region.bytes[8192..][0..sizes.output], &scratch, region.base(), region.bytes[0..text.items.len], .{}, cfg));
+    try std.testing.expectError(error.LengthOutOfBounds, wire.decode(zerde.json, Maps, region.bytes[8192..][0..sizes.output], &scratch, region.base(), region.bytes[0..text.items.len], .{}, cfg));
 }
 
 const LabelsOnly = struct {
@@ -238,7 +238,7 @@ const LabelsOnly = struct {
 
 test "a lenient CBOR sorted map decodes within exactly regionSizes: its keys are not recorded for a repeat check" {
     const cfg = .{ .mode = zerde.cbor.Mode.lenient, .limits = .{ .max_input_bytes = 256, .max_items = 64, .max_string_len = 16 } };
-    const sizes = comptime wire.regionSizes(zerde.cbor, LabelsOnly, .{}, cfg);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, LabelsOnly, .{}, cfg);
     // Indefinite maps with definite keys, and with chunked keys; the bound must hold for both.
     const plain = [_]u8{ 0xbf, 0x66, 'l', 'a', 'b', 'e', 'l', 's', 0xbf, 0x61, 'a', 0x61, 'x', 0x61, 'b', 0x61, 'x', 0x61, 'c', 0x61, 'x', 0x61, 'd', 0x61, 'x', 0xff, 0xff };
     const chunked = [_]u8{ 0xbf, 0x66, 'l', 'a', 'b', 'e', 'l', 's', 0xbf, 0x7f, 0x61, 'a', 0xff, 0x61, 'x', 0x7f, 0x61, 'b', 0xff, 0x61, 'x', 0x7f, 0x61, 'c', 0xff, 0x61, 'x', 0x7f, 0x61, 'd', 0xff, 0x61, 'x', 0xff, 0xff };
@@ -246,7 +246,7 @@ test "a lenient CBOR sorted map decodes within exactly regionSizes: its keys are
         var region: [2048]u8 align(16) = undefined;
         @memcpy(region[0..input.len], input);
         var scratch: [sizes.scratch]u8 align(16) = undefined;
-        const decoded = try wire.decodeInto(zerde.cbor, LabelsOnly, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.len], .{}, cfg);
+        const decoded = try wire.decode(zerde.cbor, LabelsOnly, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.len], .{}, cfg);
         try std.testing.expectEqual(@as(u32, 4), decoded.value.labels.entries.len);
     }
     // A repeat and a disorder are still refused, by the order of the keys.
@@ -255,7 +255,7 @@ test "a lenient CBOR sorted map decodes within exactly regionSizes: its keys are
     var region: [2048]u8 align(16) = undefined;
     @memcpy(region[0..repeat.len], &repeat);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    try std.testing.expectError(error.DuplicateField, wire.decodeInto(zerde.cbor, LabelsOnly, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..repeat.len], .{}, cfg));
+    try std.testing.expectError(error.DuplicateField, wire.decode(zerde.cbor, LabelsOnly, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..repeat.len], .{}, cfg));
 }
 
 test "a sorted map decodes into the wire layout with its keys in the input, and its arena bound holds" {
@@ -265,9 +265,9 @@ test "a sorted map decodes into the wire layout with its keys in the input, and 
     const len = out.written().len;
     @memcpy(region.bytes[0..len], out.written());
     const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64, .max_input_bytes = 4096 } };
-    const bound = comptime wire.maxArenaSize(zerde.cbor, Maps, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Maps, .{}, cfg).total();
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..][0..bound]);
-    const w = try wire.decode(zerde.cbor, Maps, &arena, region.base(), region.bytes[0..len], .{}, cfg);
+    const w = try support.decodeArena(zerde.cbor, Maps, &arena, region.base(), region.bytes[0..len], .{}, cfg);
     const mem = region.memory();
     const entries = try mem.listOf(wire.Wire(Labels.Entry), w.labels.entries);
     try std.testing.expectEqual(@as(usize, 3), entries.len);
@@ -372,7 +372,7 @@ test "the rules of the schema apply to a wire decode, and an offset that does no
     defer big_out.deinit();
     try zerde.serializeWith(zerde.cbor, &big_out.writer, big, .{}, .{ .deterministic = true });
     @memcpy(region.bytes[0..big_out.written().len], big_out.written());
-    try std.testing.expectError(error.LengthOutOfBounds, wire.decode(zerde.cbor, WireMsg, &arena, region.base(), region.bytes[0..big_out.written().len], .{}, cfg));
+    try std.testing.expectError(error.LengthOutOfBounds, support.decodeArena(zerde.cbor, WireMsg, &arena, region.base(), region.bytes[0..big_out.written().len], .{}, cfg));
 
     // Strict mode refuses a non-deterministic input.
     var lenient = std.ArrayList(u8).empty;
@@ -382,19 +382,19 @@ test "the rules of the schema apply to a wire decode, and an offset that does no
     try lenient.append(allocator, 0xff);
     @memcpy(region.bytes[0..lenient.items.len], lenient.items);
     arena.reset();
-    try std.testing.expectError(error.NonDeterministicEncoding, wire.decode(zerde.cbor, WireMsg, &arena, region.base(), region.bytes[0..lenient.items.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } }));
+    try std.testing.expectError(error.NonDeterministicEncoding, support.decodeArena(zerde.cbor, WireMsg, &arena, region.base(), region.bytes[0..lenient.items.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } }));
 
     // The base: before the input is an error, and so is an offset beyond 32 bits (a native base of 0).
     @memcpy(region.bytes[0..len], out.written());
     arena.reset();
-    try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, region.base() + region.bytes.len, region.bytes[0..len], .{}, cfg));
+    try std.testing.expectError(error.OffsetOutOfRange, support.decodeArena(zerde.cbor, WireMsg, &arena, region.base() + region.bytes.len, region.bytes[0..len], .{}, cfg));
     try std.testing.expectEqual(@as(usize, 0), arena.end_index);
-    if (@sizeOf(usize) > 4) try std.testing.expectError(error.OffsetOutOfRange, wire.decode(zerde.cbor, WireMsg, &arena, 0, region.bytes[0..len], .{}, cfg));
+    if (@sizeOf(usize) > 4) try std.testing.expectError(error.OffsetOutOfRange, support.decodeArena(zerde.cbor, WireMsg, &arena, 0, region.bytes[0..len], .{}, cfg));
     // Bytes after the message are not part of it.
     var trailing: [1024]u8 = undefined;
     @memcpy(trailing[0..len], out.written());
     trailing[len] = 0;
-    try std.testing.expectError(error.TrailingCharacters, wire.decode(zerde.cbor, WireMsg, &arena, region.base(), trailing[0 .. len + 1], .{}, cfg));
+    try std.testing.expectError(error.TrailingCharacters, support.decodeArena(zerde.cbor, WireMsg, &arena, region.base(), trailing[0 .. len + 1], .{}, cfg));
 }
 
 test "a wire type read through the typed layer: Hooked, user_data and readTyped" {
@@ -483,7 +483,7 @@ test "integer keys, a Raw and bounds in a wire type, and their keys in the descr
     @memcpy(region.bytes[0..len], out.written());
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..]);
     const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 32 } };
-    const w = try wire.decode(zerde.cbor, Frame, &arena, region.base(), region.bytes[0..len], .{}, cfg);
+    const w = try support.decodeArena(zerde.cbor, Frame, &arena, region.base(), region.bytes[0..len], .{}, cfg);
     try std.testing.expectEqual(@as(u16, 7), w.id);
     const meta_bytes = try region.memory().bytesOf(w.meta);
     try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'k', 0x01 }, meta_bytes);
@@ -495,8 +495,8 @@ test "integer keys, a Raw and bounds in a wire type, and their keys in the descr
     var bad: Region = .{};
     @memcpy(bad.bytes[0..refused.len], &refused);
     var bad_arena = std.heap.FixedBufferAllocator.init(bad.bytes[refused.len..]);
-    try std.testing.expectError(error.LengthOutOfBounds, wire.decode(zerde.cbor, Frame, &bad_arena, bad.base(), bad.bytes[0..refused.len], .{}, cfg));
-    try std.testing.expect(wire.maxArenaSize(zerde.cbor, Frame, .{}, cfg) > 0);
+    try std.testing.expectError(error.LengthOutOfBounds, support.decodeArena(zerde.cbor, Frame, &bad_arena, bad.base(), bad.bytes[0..refused.len], .{}, cfg));
+    try std.testing.expect(wire.sizes(.{ .whole = zerde.cbor }, Frame, .{}, cfg).total() > 0);
 }
 
 // ---- a sorted map in the resumable write -----------------------------------------------------------------------

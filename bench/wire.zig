@@ -2,7 +2,7 @@
 //! repository's own source files and benchmark log, in strict CBOR (definite lengths, spans of the input) and in
 //! JSON (escapes and base64 that are rewritten).
 //!
-//! For each read it prints the arena it took when done and at its peak, the bound the schema gives, and ns per
+//! For each read it prints the output it took when done and at its peak, the bound the schema gives, and ns per
 //! decode. The input is never generated load: the corpus is `corpus_code`, `corpus_more_code` and `corpus_prose`.
 
 const std = @import("std");
@@ -147,20 +147,21 @@ fn measureStreams(io: std.Io, out: *std.Io.Writer, allocator: std.mem.Allocator,
     try zerde.serializeWith(zerde.cbor, &encoded.writer, commit, .{}, .{ .deterministic = true });
     const stored = encoded.written();
 
-    const whole_bound = comptime wire.maxArenaSize(zerde.cbor, Commit, .{}, read_cbor);
-    const block = try allocator.alignedAlloc(u8, .@"16", stored.len + whole_bound);
+    const whole_sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, Commit, .{}, read_cbor);
+    const block = try allocator.alignedAlloc(u8, .@"16", stored.len + whole_sizes.total());
     defer allocator.free(block);
     @memcpy(block[0..stored.len], stored);
-    var arena = std.heap.FixedBufferAllocator.init(block[stored.len..]);
+    const output = block[stored.len..][0..whole_sizes.output];
+    const scratch = block[stored.len + whole_sizes.output ..];
+    var whole_used: usize = 0;
     var start = std.Io.Clock.Timestamp.now(io, .awake);
     for (0..iterations) |_| {
-        arena.reset();
-        _ = try wire.decode(zerde.cbor, Commit, &arena, @intFromPtr(block.ptr), block[0..stored.len], .{}, read_cbor);
+        whole_used = (try wire.decode(zerde.cbor, Commit, output, scratch, @intFromPtr(block.ptr), block[0..stored.len], .{}, read_cbor)).used;
     }
     const decode_whole: u64 = @intCast(start.untilNow(io).raw.nanoseconds);
-    try out.print("  cbor  decode whole   input {d:>8} B in memory, arena {d:>8} B                           {d:>9.0} ns\n", .{ stored.len, arena.end_index, @as(f64, @floatFromInt(decode_whole)) / iterations });
+    try out.print("  cbor  decode whole   input {d:>8} B in memory, output {d:>8} B                          {d:>9.0} ns\n", .{ stored.len, whole_used, @as(f64, @floatFromInt(decode_whole)) / iterations });
 
-    const sizes = comptime wire.resumableRegionSizes(Commit, .{}, read_cbor);
+    const sizes = comptime wire.sizes(.resumable, Commit, .{}, read_cbor);
     const region = try allocator.alignedAlloc(u8, .@"16", sizes.output);
     defer allocator.free(region);
     inline for (.{ 4096, 16384, 65536 }) |chunk_len| {
@@ -192,7 +193,7 @@ fn measureStreams(io: std.Io, out: *std.Io.Writer, allocator: std.mem.Allocator,
         });
     }
 
-    const stream_sizes = comptime wire.streamRegionSizes(Commit, .{}, read_cbor);
+    const stream_sizes = comptime wire.sizes(.stream, Commit, .{}, read_cbor);
     const stream_region = try allocator.alignedAlloc(u8, .@"16", stream_sizes.output);
     defer allocator.free(stream_region);
     inline for (.{ 4096, 65536 }) |chunk_len| {
@@ -290,43 +291,42 @@ fn measure(
         encoded.deinit();
         encoded = escaped;
     }
-    const bound = comptime wire.maxArenaSize(Format, Commit, .{}, read_cfg);
+    const sizes = comptime wire.sizes(.{ .whole = Format }, Commit, .{}, read_cfg);
 
-    // One block holds the input and the arena, so a span is an offset from its start.
-    const block = try allocator.alignedAlloc(u8, .@"16", encoded.written().len + bound);
+    // One block holds the input, the output and the scratch, so a span is an offset from its start.
+    const block = try allocator.alignedAlloc(u8, .@"16", encoded.written().len + sizes.total());
     defer allocator.free(block);
     const input = block[0..encoded.written().len];
     @memcpy(input, encoded.written());
-    var arena = std.heap.FixedBufferAllocator.init(block[input.len..]);
+    const output = block[input.len..][0..sizes.output];
+    const scratch = block[input.len + sizes.output ..];
     const base = @intFromPtr(block.ptr);
 
     var used: usize = 0;
     var peak: usize = 0;
     {
-        // The peak is the furthest byte a decode wrote: the arena starts as 0xaa.
-        @memset(arena.buffer, 0xaa);
-        _ = try wire.decode(Format, Commit, &arena, base, input, .{}, read_cfg);
-        used = arena.end_index;
-        peak = arena.buffer.len;
-        while (peak > 0 and arena.buffer[peak - 1] == 0xaa) peak -= 1;
+        // The peak is the furthest byte a decode wrote: the output starts as 0xaa.
+        @memset(output, 0xaa);
+        used = (try wire.decode(Format, Commit, output, scratch, base, input, .{}, read_cfg)).used;
+        peak = output.len;
+        while (peak > 0 and output[peak - 1] == 0xaa) peak -= 1;
     }
 
     var keep: u32 = 0;
     const start = std.Io.Clock.Timestamp.now(io, .awake);
     for (0..iterations) |_| {
-        arena.reset();
-        const decoded = try wire.decode(Format, Commit, &arena, base, input, .{}, read_cfg);
-        keep +%= decoded.effects.len;
+        const decoded = try wire.decode(Format, Commit, output, scratch, base, input, .{}, read_cfg);
+        keep +%= decoded.value.effects.len;
     }
     const elapsed: u64 = @intCast(start.untilNow(io).raw.nanoseconds);
     std.mem.doNotOptimizeAway(keep);
-    try out.print("  {s:<12} input {d:>8} B, {d:>4} effects   arena used {d:>8} B  peak {d:>8} B  bound {d:>9} B   {d:>9.0} ns a decode ({d:.0} MiB/s)\n", .{
+    try out.print("  {s:<12} input {d:>8} B, {d:>4} effects   output used {d:>8} B  peak {d:>8} B  bound {d:>9} B   {d:>9.0} ns a decode ({d:.0} MiB/s)\n", .{
         name,
         input.len,
         commit.effects.len,
         used,
         peak,
-        bound,
+        sizes.output,
         @as(f64, @floatFromInt(elapsed)) / iterations,
         (@as(f64, @floatFromInt(input.len)) / (1024 * 1024)) / (@as(f64, @floatFromInt(elapsed)) / iterations / 1e9),
     });

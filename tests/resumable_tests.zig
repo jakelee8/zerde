@@ -261,7 +261,7 @@ test "a resumable read and write size their buffers by a union's names on the wi
         _ = try decoder.feed(input[0..cut]);
         _ = try decoder.feed(input[cut..]);
         try std.testing.expectEqualDeep(value, try decoder.finish());
-        inline for (.{ wire.Resumable, wire.StreamResumable }, .{ comptime wire.resumableRegionSizes(T, .{}, read).output, comptime wire.streamRegionSizes(T, .{}, read).output }) |Reading, output| {
+        inline for (.{ wire.Resumable, wire.StreamResumable }, .{ comptime wire.sizes(.resumable, T, .{}, read).output, comptime wire.sizes(.stream, T, .{}, read).output }) |Reading, output| {
             var region: Region = .{};
             var wired: Reading(T, .{}, read) = undefined;
             wired.init(region.bytes[0..output], region.base());

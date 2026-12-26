@@ -135,7 +135,7 @@ test "a JSON integer field takes a whole number inside a struct, with the typed 
     const input = "{\"count\":1e1,\"steps\":[2.0],\"ratio\":1}";
     @memcpy(region.bytes[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const w = try wire.decode(zerde.json, Fields, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .limits = .{ .max_items = 16, .max_string_len = 16 } });
+    const w = try support.decodeArena(zerde.json, Fields, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .limits = .{ .max_items = 16, .max_string_len = 16 } });
     try std.testing.expectEqual(@as(u16, 10), w.count);
 }
 
@@ -535,7 +535,7 @@ fn decodeInExactly(comptime Format: type, comptime T: type, size: usize, input: 
     defer allocator.free(region);
     @memcpy(region[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region[input.len..]);
-    _ = try wire.decode(Format, T, &arena, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, .{});
+    _ = try support.decodeArena(Format, T, &arena, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, .{});
     return arena.end_index;
 }
 
@@ -561,7 +561,7 @@ test "a JSON string with escapes and a chunked CBOR string are allocated once, a
     // A CBOR string in three chunks: three bytes, one allocation.
     try std.testing.expectEqual(@as(usize, 3), try decodeInExactly(zerde.cbor, TextBox, 3, &.{ 0xa1, 0x61, 's', 0x7f, 0x61, 'a', 0x60, 0x62, 'b', 'c', 0xff }, .{}));
     // The bound is the length of the string.
-    try std.testing.expectEqual(@as(usize, 100 + 256), wire.maxArenaSize(zerde.json, TextBox, .{}, .{}));
+    try std.testing.expectEqual(@as(usize, 100 + 256), wire.sizes(.{ .whole = zerde.json }, TextBox, .{}, .{}).total());
     // The errors are the ones the reader gave: a bad escape, a control character, a lone surrogate, bad UTF-8, a long string.
     try std.testing.expectError(error.InvalidStringEscape, decodeInExactly(zerde.json, TextBox, 64, "{\"s\":\"ab\\q\"}", .{}));
     try std.testing.expectError(error.InvalidStringCharacter, decodeInExactly(zerde.json, TextBox, 64, "{\"s\":\"a\\nb\x01\"}", .{}));
@@ -607,9 +607,9 @@ test "base64 bytes in JSON are decoded from the input, or from their unescaped t
     @memcpy(region.bytes[8192..][0..plain.items.len], plain.items);
     // 294 groups of nine bytes and six of six: 2,682 bytes, in an arena of exactly that.
     var arena_escaped = std.heap.FixedBufferAllocator.init(region.bytes[16384..][0..2682]);
-    const from_escaped = try wire.decode(zerde.json, BigBytes, &arena_escaped, region.base(), region.bytes[0..escaped.items.len], std_cfg, .{});
+    const from_escaped = try support.decodeArena(zerde.json, BigBytes, &arena_escaped, region.base(), region.bytes[0..escaped.items.len], std_cfg, .{});
     var arena_plain = std.heap.FixedBufferAllocator.init(region.bytes[24576..][0..2682]);
-    const from_plain = try wire.decode(zerde.json, BigBytes, &arena_plain, region.base(), region.bytes[8192..][0..plain.items.len], std_cfg, .{});
+    const from_plain = try support.decodeArena(zerde.json, BigBytes, &arena_plain, region.base(), region.bytes[8192..][0..plain.items.len], std_cfg, .{});
     try std.testing.expectEqual(@as(u32, 2682), from_escaped.b.len);
     try std.testing.expectEqualSlices(u8, try region.memory().bytesOf(from_plain.b), try region.memory().bytesOf(from_escaped.b));
     // The slashes decoded to something: the groups are not all zero.
@@ -630,7 +630,7 @@ test "base64 bytes in JSON are decoded from the input, or from their unescaped t
     const too_long = "{\"b\":\"" ++ comptime longName(1345, 'A') ++ "\"}";
     try std.testing.expectError(error.LengthOutOfBounds, decodeInExactly(zerde.json, BytesBox, 100, too_long, std_cfg));
     // The bound is the bytes only.
-    try std.testing.expectEqual(@as(usize, 1000 + 256), wire.maxArenaSize(zerde.json, BytesBox, std_cfg, .{}));
+    try std.testing.expectEqual(@as(usize, 1000 + 256), wire.sizes(.{ .whole = zerde.json }, BytesBox, std_cfg, .{}).total());
 }
 
 test "a long string that is rewritten fits an arena of exactly the bound, while its buffer grows and after" {
@@ -639,9 +639,9 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .s = .{ .max_len = 2700 } } };
     };
     const cfg = .{ .limits = .{ .max_string_len = 4096 } };
-    const bound = comptime wire.maxArenaSize(zerde.json, Long, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.json }, Long, .{}, cfg);
     // A rewritten string is written once, at its length, so it costs nothing more while it is built.
-    try std.testing.expectEqual(@as(usize, 2700 + 256), bound);
+    try std.testing.expectEqual(@as(usize, 2700 + 256), bound.total());
     var plain: std.ArrayList(u8) = .empty;
     defer plain.deinit(allocator);
     try plain.appendSlice(allocator, "{\"s\":\"");
@@ -689,13 +689,13 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
     try optional_input.appendSlice(allocator, small.items);
     try optional_input.appendSlice(allocator, "\\n\"}");
     const small_cfg = .{ .limits = .{ .max_string_len = 1000 } };
-    _ = try decodeWithin(zerde.json, Optional, comptime wire.maxArenaSize(zerde.json, Optional, .{}, small_cfg), optional_input.items, small_cfg);
+    _ = try decodeWithin(zerde.json, Optional, comptime wire.sizes(.{ .whole = zerde.json }, Optional, .{}, small_cfg), optional_input.items, small_cfg);
     var variant_input: std.ArrayList(u8) = .empty;
     defer variant_input.deinit(allocator);
     try variant_input.appendSlice(allocator, "{\"v\":{\"a\":\"");
     try variant_input.appendSlice(allocator, small.items);
     try variant_input.appendSlice(allocator, "\\n\"}}");
-    _ = try decodeWithin(zerde.json, Holder2, comptime wire.maxArenaSize(zerde.json, Holder2, .{}, small_cfg), variant_input.items, small_cfg);
+    _ = try decodeWithin(zerde.json, Holder2, comptime wire.sizes(.{ .whole = zerde.json }, Holder2, .{}, small_cfg), variant_input.items, small_cfg);
     // Base64 whose token is built and then decoded: 2700 bytes of bytes are a token of 3600.
     const Bytes = struct {
         b: zerde.ByteString,
@@ -707,7 +707,7 @@ test "a long string that is rewritten fits an arena of exactly the bound, while 
     try token.appendSlice(allocator, "{\"b\":\"");
     for (0..3596) |_| try token.append(allocator, 'A');
     try token.appendSlice(allocator, "\\/AAA\"}");
-    _ = try decodeWithinAs(zerde.json, Bytes, comptime wire.maxArenaSize(zerde.json, Bytes, .{}, bytes_cfg), token.items, .{ .bytes = .base64 }, bytes_cfg);
+    _ = try decodeWithinAs(zerde.json, Bytes, comptime wire.sizes(.{ .whole = zerde.json }, Bytes, .{}, bytes_cfg), token.items, .{ .bytes = .base64 }, bytes_cfg);
 }
 
 // ---- JSON float text: the shortest digits, laid out as ECMAScript's Number::toString (RFC 8785) -----------------------

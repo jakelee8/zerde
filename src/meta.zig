@@ -136,7 +136,7 @@ pub const Bounds = struct {
     validate: ?*const fn (std.mem.Allocator, []const u8) anyerror!void = null,
     /// For a `Raw` field with a `validate`: the most bytes the validator allocates for one item. A read runs the validator on a block of
     /// this size (so one that needs more fails with `error.OutOfMemory`) and gives the block back after the call. A wire read
-    /// (`wire.decodeInto`, `wire.decode`, `wire.Resumable`) must state it, for any validator: `0` for one that allocates nothing.
+    /// (`wire.decode`, `wire.Resumable`) must state it, for any validator: `0` for one that allocates nothing.
     validate_bytes: ?usize = null,
 
     pub fn isDefault(comptime self: Bounds) bool {

@@ -2,5 +2,5 @@
 const zerde = @import("zerde");
 
 test "refused" {
-    _ = zerde.wire.maxArenaSize(zerde.json, u8, .{}, .{ .limits = .{ .max_depth = 129 } });
+    _ = zerde.wire.sizes(.{ .whole = zerde.json }, u8, .{}, .{ .limits = .{ .max_depth = 129 } });
 }

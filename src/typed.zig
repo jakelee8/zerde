@@ -2318,7 +2318,7 @@ pub fn runValidate(comptime Sink: type, comptime bounds: meta.Bounds, allocator:
     const validate = bounds.validate orelse return;
     const size = bounds.validate_bytes orelse {
         if (comptime @hasDecl(Sink, "fixed_regions")) {
-            @compileError("a validator under a wire read takes its memory from the region that `regionSizes` reserves, so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)");
+            @compileError("a validator under a wire read takes its memory from the region that `wire.sizes` reserves, so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)");
         }
         return validate(allocator, bytes);
     };

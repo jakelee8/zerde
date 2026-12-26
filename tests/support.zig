@@ -540,19 +540,29 @@ pub const Region = struct {
     }
 };
 
-/// Decodes `input` into an arena of exactly `bound` bytes, placed after the input, and says how much it took.
-pub fn decodeWithin(comptime Format: type, comptime T: type, comptime bound: usize, input: []const u8, comptime format_cfg: anytype) !usize {
+/// `wire.decode` into what is left of `arena`, which advances past what the value takes, with the reader's scratch apart: for a
+/// test that reads several values into one buffer, or whose sizes have no bound.
+pub fn decodeArena(comptime Format: type, comptime T: type, arena: *std.heap.FixedBufferAllocator, base: usize, input: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !wire.Wire(T) {
+    var scratch: [64 * 1024]u8 align(16) = undefined;
+    const decoded = try wire.decode(Format, T, arena.buffer[arena.end_index..], &scratch, base, input, serde_cfg, format_cfg);
+    arena.end_index += decoded.used;
+    return decoded.value;
+}
+
+/// Decodes `input` into buffers of exactly the sizes of `bound`, placed after the input, and says how much of the output it took.
+pub fn decodeWithin(comptime Format: type, comptime T: type, comptime bound: wire.Sizes, input: []const u8, comptime format_cfg: anytype) !usize {
     return decodeWithinAs(Format, T, bound, input, .{}, format_cfg);
 }
 
 /// `decodeWithin` with a serde config for the read, such as the choice of `bytes`.
-pub fn decodeWithinAs(comptime Format: type, comptime T: type, comptime bound: usize, input: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !usize {
-    const region = try allocator.alignedAlloc(u8, .@"16", input.len + bound);
+pub fn decodeWithinAs(comptime Format: type, comptime T: type, comptime bound: wire.Sizes, input: []const u8, comptime serde_cfg: anytype, comptime format_cfg: anytype) !usize {
+    const region = try allocator.alignedAlloc(u8, .@"16", input.len + bound.total());
     defer allocator.free(region);
     @memcpy(region[0..input.len], input);
-    var arena = std.heap.FixedBufferAllocator.init(region[input.len..]);
-    _ = try wire.decode(Format, T, &arena, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, format_cfg);
-    return arena.end_index;
+    const output = region[input.len..][0..bound.output];
+    const scratch = region[input.len + bound.output ..];
+    const decoded = try wire.decode(Format, T, output, scratch, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, format_cfg);
+    return decoded.used;
 }
 
 pub const RecTree = union(enum) {
@@ -607,10 +617,10 @@ pub fn expectChunked(comptime T: type, comptime serde_cfg: anytype, comptime rea
     }
 }
 
-/// A resumable decode into the wire layout, in a region of exactly `resumableRegionSizes`, gives `expected` when the input is cut
+/// A resumable decode into the wire layout, in a region of exactly the resumable size, gives `expected` when the input is cut
 /// at every offset; returns the bytes of the region it used.
 pub fn expectWireChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, expected: T) !usize {
-    const sizes = comptime wire.resumableRegionSizes(T, serde_cfg, read_cfg);
+    const sizes = comptime wire.sizes(.resumable, T, serde_cfg, read_cfg);
     try std.testing.expectEqual(@as(usize, 0), sizes.scratch);
     const input = try deterministicBytes(T, serde_cfg, expected);
     defer allocator.free(input);

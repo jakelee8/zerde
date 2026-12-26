@@ -447,6 +447,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/option_map_key.zig", "serde.fields of this call names `key`, which no type it reaches has: option_map_key.Bad" },
         .{ "tests/compile_fail/option_map_value.zig", "serde.fields of this call names `value`, which no type it reaches has: option_map_value.Bad" },
         .{ "tests/compile_fail/wire_raw_unbounded.zig", "has no bound a decode can rely on: typed.RawOf(.cbor)" },
+        .{ "tests/compile_fail/wire_raw_resumable_json.zig", "a resumable read reads CBOR, not a json Raw item" },
         .{ "tests/compile_fail/option_behind_decode_hook.zig", "`rename_al` is not a serde option: option_behind_decode_hook.Inner" },
         .{ "tests/compile_fail/stream_check_depth.zig", "and this one's struct holds some: stream_check_depth.Inner" },
         .{ "tests/compile_fail/stream_check_depth_in.zig", "and this one's struct holds some: stream_check_depth_in.Checked" },

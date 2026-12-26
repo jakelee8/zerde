@@ -250,7 +250,7 @@ test "a layout refuses a null for a list under deny_null_lists" {
     var region: [256]u8 align(16) = undefined;
     @memcpy(region[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region[input.len..]);
-    try std.testing.expectError(error.UnexpectedType, zerde.wire.decode(zerde.json, T, &arena, @intFromPtr(&region), region[0..input.len], .{ .deny_null_lists = true }, .{}));
+    try std.testing.expectError(error.UnexpectedType, support.decodeArena(zerde.json, T, &arena, @intFromPtr(&region), region[0..input.len], .{ .deny_null_lists = true }, .{}));
 }
 
 test "a layout takes a null for a list and for a map as empty" {
@@ -259,7 +259,7 @@ test "a layout takes a null for a list and for a map as empty" {
     var region: [256]u8 align(16) = undefined;
     @memcpy(region[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region[input.len..]);
-    const wire_value = try zerde.wire.decode(zerde.json, T, &arena, @intFromPtr(&region), region[0..input.len], .{}, .{});
+    const wire_value = try support.decodeArena(zerde.json, T, &arena, @intFromPtr(&region), region[0..input.len], .{}, .{});
     try std.testing.expectEqual(@as(u32, 0), wire_value.list.len);
     try std.testing.expectEqual(@as(u32, 0), wire_value.map.entries.len);
 }
@@ -459,9 +459,9 @@ test "a wire read of the largest list of bytes fits the size of a byte string, w
     // A size needs a bound of the field or of the config (`max_len` or `max_string_len`); in the last case that bound is far
     // above what the input can hold, so `max_input_bytes` is what the size is computed from.
     inline for (.{ .{ Bounded, .{} }, .{ Free, .{ .limits = .{ .max_string_len = 1000 } } }, .{ Free, .{ .limits = .{ .max_string_len = 1 << 30, .max_input_bytes = json.len } } } }) |case| {
-        const bound = comptime zerde.wire.maxArenaSize(zerde.json, case[0], .{}, case[1]);
+        const bound = comptime zerde.wire.sizes(.{ .whole = zerde.json }, case[0], .{}, case[1]);
         const used = try support.decodeWithin(zerde.json, case[0], bound, json, case[1]);
-        try std.testing.expect(used >= 1000 and used <= bound);
+        try std.testing.expect(used >= 1000 and used <= bound.output);
     }
 }
 

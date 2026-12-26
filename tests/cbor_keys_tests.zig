@@ -767,11 +767,11 @@ test "a merge walk releases what it read when a later field fails, in a list and
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], &input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    try std.testing.expectError(error.MissingField, wire.decode(zerde.cbor, Many, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } }));
+    try std.testing.expectError(error.MissingField, support.decodeArena(zerde.cbor, Many, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } }));
     try std.testing.expectEqual(@as(usize, 0), arena.end_index);
     const ok = [_]u8{ 0xa1, 0x65, 'i', 't', 'e', 'm', 's', 0x81, 0xa3, 0x00, 0x01, 0x01, 0x60, 0x04, 0x02 };
     @memcpy(region.bytes[0..ok.len], &ok);
-    const decoded = try wire.decode(zerde.cbor, Many, &arena, region.base(), region.bytes[0..ok.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } });
+    const decoded = try support.decodeArena(zerde.cbor, Many, &arena, region.base(), region.bytes[0..ok.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } });
     try std.testing.expectEqual(@as(u32, 1), decoded.items.len);
 }
 

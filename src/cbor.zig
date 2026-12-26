@@ -1011,7 +1011,7 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         /// The next text key of a map, not recorded for the repeated-key check. The reader of a `SortedMap`
         /// uses it: that reader refuses a repeat by comparing neighbours, so a record would be scratch that
-        /// `regionSizes` does not count.
+        /// `wire.sizes` does not count.
         pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
             if (try self.beginObjectEntry()) return null;
 

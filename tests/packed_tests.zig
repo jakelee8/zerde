@@ -176,7 +176,7 @@ test "a packed struct with a check is checked on every read, and one with hooks 
     // Wire: the decode, and the check of a value that came from outside.
     var region: Region = .{};
     var arena = std.heap.FixedBufferAllocator.init(&region.bytes);
-    try std.testing.expectError(error.LowAboveHigh, wire.decode(zerde.json, Doc, &arena, region.base(), "{\"range\":18}", .{}, .{}));
+    try std.testing.expectError(error.LowAboveHigh, support.decodeArena(zerde.json, Doc, &arena, region.base(), "{\"range\":18}", .{}, .{}));
     const sink: wire.WireSink = .{ .base = 0, .memory = region.memory(), .arena = &arena };
     try std.testing.expectError(error.LowAboveHigh, sink.check(PackedChecked, arena.allocator(), &@as(u8, 0x12)));
     try sink.check(PackedChecked, arena.allocator(), &@as(u8, 0x21));
@@ -237,7 +237,7 @@ test "a packed struct decodes into the wire layout in every wire format and in a
         @memcpy(region.bytes[0..len], out.written());
         var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..]);
         const cfg = if (Format == zerde.cbor) read else .{ .limits = .{ .max_string_len = 16, .max_items = 16 } };
-        const decoded = try wire.decode(Format, Doc, &arena, region.base(), region.bytes[0..len], .{}, cfg);
+        const decoded = try support.decodeArena(Format, Doc, &arena, region.base(), region.bytes[0..len], .{}, cfg);
         try std.testing.expectEqual(@as(u8, @backingInt(value.flags)), decoded.flags);
         try std.testing.expectEqual(@as(i32, @backingInt(value.signed)), decoded.signed);
         var back_arena = std.heap.ArenaAllocator.init(allocator);
@@ -278,8 +278,8 @@ test "a packed struct has its own reflection kind and no members, and a region t
     };
     const read = .{ .limits = .{ .max_string_len = 8, .max_items = 32 } };
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
-        const packed_sizes = comptime wire.regionSizes(Format, WithPacked, .{}, read);
-        const int_sizes = comptime wire.regionSizes(Format, WithInt, .{}, read);
+        const packed_sizes = comptime wire.sizes(.{ .whole = Format }, WithPacked, .{}, read);
+        const int_sizes = comptime wire.sizes(.{ .whole = Format }, WithInt, .{}, read);
         try std.testing.expectEqual(int_sizes, packed_sizes);
     }
     try std.testing.expectEqual(@sizeOf(wire.Wire(WithInt)), @sizeOf(wire.Wire(WithPacked)));

@@ -76,7 +76,7 @@ test "a resumable decode into the wire layout is the value of the whole decode, 
     const grid = [_][]const u16{ &row, &row, &row };
     const biggest: WireMsg = .{ .id = .{ 255, 255, 255, 255 }, .effects = &effects, .grid = &grid, .pair = .{ 1, 2 }, .first = long_put };
     const biggest_used = try expectWireChunks(WireMsg, .{}, chunk_read, biggest);
-    try std.testing.expect(biggest_used <= wire.resumableRegionSizes(WireMsg, .{}, chunk_read).output);
+    try std.testing.expect(biggest_used <= wire.sizes(.resumable, WireMsg, .{}, chunk_read).output);
     // A region one byte short of what this input takes is refused, and nothing is written past it.
     const input = try deterministicBytes(WireMsg, .{}, biggest);
     defer allocator.free(input);
@@ -85,7 +85,7 @@ test "a resumable decode into the wire layout is the value of the whole decode, 
     decoder.init(region.bytes[0 .. biggest_used - 1], region.base());
     try std.testing.expectError(error.OutOfMemory, decoder.feed(input));
     // The input of a whole-input decode is in the region; the resumable decode keeps none of it.
-    try std.testing.expect(wire.resumableRegionSizes(WireMsg, .{}, chunk_read).output < wire.regionSizes(zerde.cbor, WireMsg, .{}, chunk_read).output + 4096);
+    try std.testing.expect(wire.sizes(.resumable, WireMsg, .{}, chunk_read).output < wire.sizes(.{ .whole = zerde.cbor }, WireMsg, .{}, chunk_read).output + 4096);
 }
 
 /// `ChunkMeta` without the pointer, which has no wire layout.
@@ -118,10 +118,10 @@ test "a resumable decode into the wire layout holds a Raw, a sorted map and its 
     const used = try expectWireChunks(ChunkWire, .{}, read, value);
     try std.testing.expect(used > value.raw.bytes.len);
     // The Raw and the keys are charged: without a bound for the Raw's string the type has none, and the bound follows the config.
-    const sizes = comptime wire.resumableRegionSizes(ChunkWire, .{}, read);
+    const sizes = comptime wire.sizes(.resumable, ChunkWire, .{}, read);
     const lenient = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 200, .max_input_bytes = 1024 } };
-    try std.testing.expect(wire.resumableRegionSizes(ChunkWire, .{}, lenient).output <= sizes.output);
-    try std.testing.expect(sizes.output > wire.regionSizes(zerde.cbor, ChunkWire, .{}, read).output);
+    try std.testing.expect(wire.sizes(.resumable, ChunkWire, .{}, lenient).output <= sizes.output);
+    try std.testing.expect(sizes.output > wire.sizes(.{ .whole = zerde.cbor }, ChunkWire, .{}, read).output);
 }
 
 const ChunkStrict = struct {
@@ -610,10 +610,10 @@ test "a resumable decode charges the strings and the Raw it copies, and its regi
     };
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 1000 } };
     // The whole-input strict read keeps nothing in the output for either; the resumable one copies them.
-    try std.testing.expect(wire.regionSizes(zerde.cbor, CopiedRaw, .{}, read).output < 1000);
-    try std.testing.expect(wire.resumableRegionSizes(CopiedRaw, .{}, read).output >= 1000);
-    try std.testing.expect(wire.resumableRegionSizes(CopiedText, .{}, read).output >= 500);
-    try std.testing.expectEqual(wire.resumableRegionSizes(CopiedText, .{}, read).output, wire.maxResumableArenaSize(CopiedText, .{}, read));
+    try std.testing.expect(wire.sizes(.{ .whole = zerde.cbor }, CopiedRaw, .{}, read).output < 1000);
+    try std.testing.expect(wire.sizes(.resumable, CopiedRaw, .{}, read).output >= 1000);
+    try std.testing.expect(wire.sizes(.resumable, CopiedText, .{}, read).output >= 500);
+    try std.testing.expectEqual(wire.sizes(.resumable, CopiedText, .{}, read).output, wire.sizes(.resumable, CopiedText, .{}, read).total());
 
     // A Raw of exactly its bound (an array of 997 zeros, 1000 bytes), in a region of exactly the bound, cut in sevens.
     var raw_item: std.ArrayList(u8) = .empty;
@@ -624,7 +624,7 @@ test "a resumable decode charges the strings and the Raw it copies, and its regi
     defer input.deinit(allocator);
     try input.appendSlice(allocator, &.{ 0xa1, 0x63, 'r', 'a', 'w' });
     try input.appendSlice(allocator, raw_item.items);
-    const sizes = comptime wire.resumableRegionSizes(CopiedRaw, .{}, read);
+    const sizes = comptime wire.sizes(.resumable, CopiedRaw, .{}, read);
     var region: Region = .{};
     var decoder: wire.Resumable(CopiedRaw, .{}, read) = undefined;
     decoder.init(region.bytes[0..sizes.output], region.base());
@@ -641,7 +641,7 @@ test "a resumable decode charges the strings and the Raw it copies, and its regi
     decoder.init(region.bytes[0..sizes.output], region.base());
     try std.testing.expectError(error.LengthOutOfBounds, decoder.feed(input.items));
     // The same for a text, which has no room beyond its bound.
-    const text_sizes = comptime wire.resumableRegionSizes(CopiedText, .{}, read);
+    const text_sizes = comptime wire.sizes(.resumable, CopiedText, .{}, read);
     var text_decoder: wire.Resumable(CopiedText, .{}, read) = undefined;
     text_decoder.init(region.bytes[0..text_sizes.output], region.base());
     var text: std.ArrayList(u8) = .empty;

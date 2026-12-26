@@ -173,7 +173,7 @@ test "a resumable wire read allocates a long list once, so a region of the docum
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .items = .{ .max_len = 10_000 } } };
     };
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 40_000, .max_string_len = 8, .max_input_bytes = 200_000 } };
-    const sizes = comptime wire.resumableRegionSizes(T, .{}, read);
+    const sizes = comptime wire.sizes(.resumable, T, .{}, read);
     // 10,000 spans take 80 KB, more than the first allocation of a list that grows.
     const items: [10_000]Item = @splat(.{ .s = "x" });
     var out: std.Io.Writer.Allocating = .init(allocator);

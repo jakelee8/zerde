@@ -10,5 +10,5 @@ const Checked = struct {
 };
 
 test "stream region sizes" {
-    _ = zerde.wire.streamRegionSizes(Checked, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } });
+    _ = zerde.wire.sizes(.stream, Checked, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } });
 }
