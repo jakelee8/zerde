@@ -814,15 +814,15 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
     switch (kind) {
         .list => {
             const element = comptime describe(@typeInfo(T).pointer.child, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element };
         },
         .array => {
             const element = comptime describe(@typeInfo(T).array.child, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element, .len = @typeInfo(T).array.len };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element, .len = @typeInfo(T).array.len };
         },
         .optional => {
             const element = comptime describe(@typeInfo(T).optional.child, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element, .value_offset = @offsetOf(W, "value") };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element, .value_offset = @offsetOf(W, "value") };
         },
         .@"struct" => {
             const info = reflect.fields(T, cfg);
@@ -831,7 +831,7 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
                 members[index] = .{ .name = field.name, .wire = field.wire, .offset = @offsetOf(W, field.name), .node = describe(field.type, cfg) };
             }
             const final = members;
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .members = &final };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .members = &final };
         },
         .@"union" => {
             const info = reflect.variants(T, cfg);
@@ -845,14 +845,14 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
                 };
             }
             const final = members;
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .members = &final, .value_offset = @offsetOf(W, "payload") };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .members = &final, .value_offset = @offsetOf(W, "payload") };
         },
         // The span of the pairs is at offset 0, and counts them.
         .sorted_map => {
             const element = comptime describe(T.Entry, cfg);
-            return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W), .element = &element };
+            return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element };
         },
-        .bool, .int, .float, .text, .byte_string, .byte_array, .raw, .native, .timestamp, .pointer, .@"enum", .@"packed", .hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = memberAlign(W) },
+        .bool, .int, .float, .text, .byte_string, .byte_array, .raw, .native, .timestamp, .pointer, .@"enum", .@"packed", .hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W) },
     }
 }
 

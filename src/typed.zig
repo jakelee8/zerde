@@ -170,7 +170,7 @@ pub fn free(allocator: Allocator, value: anytype) void {
 
 /// Entry point used by `root.zig` once a format module has been selected.
 pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
-    comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg, .write);
     var serializer = Format.serializer(writer, format_cfg);
     defer if (@hasDecl(@TypeOf(serializer), "deinit")) serializer.deinit();
     try serializeValue(&serializer, value, serde_cfg, rootChoice(@TypeOf(serializer), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
@@ -178,7 +178,7 @@ pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, 
 
 /// `serialize` with a serializer the caller made and keeps, for a format that has state to set up first (a gather write).
 pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
-    comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg, .write);
     try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
@@ -227,7 +227,7 @@ pub fn serializeResumable(
     comptime format_cfg: anytype,
     state: *ResumeState,
 ) !void {
-    comptime meta.checkConfig(@TypeOf(value), serde_cfg, "zerdeEncode");
+    comptime meta.checkConfig(@TypeOf(value), serde_cfg, .write);
     try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), state);
 }
 
@@ -307,7 +307,7 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
 
 /// Entry point used by `root.zig` once a format-specific deserializer has been created.
 pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
-    comptime meta.checkConfig(T, cfg, "zerdeDecode");
+    comptime meta.checkConfig(T, cfg, .read);
     var result: T = undefined;
     try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
@@ -343,7 +343,7 @@ pub fn deserializeWithDiagnostics(
     comptime cfg: anytype,
     diagnostics: ?*diagnostic_mod.Diagnostic,
 ) anyerror!T {
-    comptime meta.checkConfig(T, cfg, "zerdeDecode");
+    comptime meta.checkConfig(T, cfg, .read);
     const choice = comptime rootChoice(@TypeOf(deserializer.*), T, cfg);
     var result: T = undefined;
     const at = startOf(deserializer, true);
@@ -1269,7 +1269,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
-    comptime meta.checkConfig(T, cfg, "zerdeDecode");
+    comptime meta.checkConfig(T, cfg, .read);
     var result: @TypeOf(sink).Of(T) = undefined;
     sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
@@ -1290,7 +1290,7 @@ pub fn deserializeResumable(
     comptime cfg: anytype,
     rc: anytype,
 ) anyerror!void {
-    comptime meta.checkConfig(T, cfg, "zerdeDecode");
+    comptime meta.checkConfig(T, cfg, .read);
     try deserializeValue(sink, T, dest, allocator, deserializer, cfg, rootChoice(@TypeOf(deserializer.*), T, cfg), null, false, rc);
 }
 

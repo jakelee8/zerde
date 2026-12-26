@@ -580,3 +580,17 @@ test "a type with an encode hook takes bytes, whatever its kind, for its encoder
     try zerde.serialize(zerde.json, &writer, Key.a);
     try std.testing.expectEqualStrings("\"aw==\"", writer.buffered());
 }
+
+test "a packed struct that its hook writes is no integer on the wire, so the rules of one do not hold for it" {
+    const Hooked = packed struct(u64) {
+        n: usize,
+        pub const serde = .{ .bytes = .base64 };
+        pub fn zerdeEncode(_: @This(), encoder: anytype) !void {
+            try encoder.writeBytes("k");
+        }
+    };
+    var buffer: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try zerde.serialize(zerde.json, &writer, Hooked{ .n = 1 });
+    try std.testing.expectEqualStrings("\"aw==\"", writer.buffered());
+}

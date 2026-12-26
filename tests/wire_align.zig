@@ -39,6 +39,7 @@ comptime {
     for (node.members, offsets) |member, offset| assert(member.offset == offset);
     assert(node.size == 168 and node.alignment == 8);
     assert(node.members[5].node.value_offset == 8 and node.members[9].node.value_offset == 8);
-    for (.{ u64, i64, f64, [2]u64, Wide, Flags }) |T| assert(wire.describe(T, .{}).alignment == 8);
+    // An item of a list is not a member: it has the alignment that the target gives its type, at which it is resolved.
+    for (.{ u64, i64, f64, [2]u64, Wide, Flags }) |T| assert(wire.describe([]const T, .{}).element.?.alignment == @alignOf(wire.Wire(T)));
     assert(@sizeOf(wire.Wire(zerde.Timestamp)) == 16 and @sizeOf(wire.Opt(u64)) == 16);
 }

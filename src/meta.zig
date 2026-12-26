@@ -220,19 +220,10 @@ pub fn PackedInt(comptime T: type) type {
     return @typeInfo(T).@"struct".backing_integer.?;
 }
 
-/// The serde options that mean something for a struct's members only, which a packed struct does not have.
-const struct_only_options = [_][]const u8{ "rename_all", "fields", "extras", "omit_null_fields", "deny_unknown_fields", "field_order", "declared_in_order", "struct_repr" };
-
-/// The compile errors of a packed struct, over each field of it and of each packed struct nested in it.
+/// The compile errors of a packed struct that is written as its integer, over each field of it and of each packed struct
+/// nested in it. Its serde options are `checkConfig`'s.
 pub fn checkPacked(comptime T: type) void {
     const info = @typeInfo(T).@"struct";
-    if (comptime @hasDecl(T, "serde")) {
-        inline for (struct_only_options) |option| {
-            if (comptime serdeHasField(T, option)) {
-                @compileError("`" ++ option ++ "` applies to the members of a struct, and a packed struct is one integer: " ++ @typeName(T));
-            }
-        }
-    }
     inline for (info.field_names, info.field_types) |name, FieldType| {
         switch (@typeInfo(FieldType)) {
             .@"union" => @compileError("a packed union has no checked form, since its members are views of the same bits and the bits may name no value of one of them: " ++ @typeName(T) ++ "." ++ name),
@@ -427,7 +418,7 @@ fn hasOption(comptime T: type, comptime option: []const u8) bool {
 
 fn kindName(comptime T: type) []const u8 {
     return switch (@typeInfo(T)) {
-        .@"struct" => "this struct",
+        .@"struct" => if (isPacked(T)) "a packed struct" else "this struct",
         .@"union" => "a union",
         .@"enum" => "an enum",
         else => "this type",
@@ -439,15 +430,13 @@ const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_optio
 
 /// Refuses, when it is compiled, an option that no code would look at: a misspelled name, or a field that the type does not
 /// have. It covers the `serde` of every type that `T` reaches and the config of the call, so a limit is never dropped in silence.
-/// `hook` is the one that replaces the walk: `zerdeDecode` for a read, `zerdeEncode` for a write.
-pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime hook: []const u8) void {
+/// `direction` is `.read` or `.write`, whose hook replaces the walk.
+pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: reflect.Hooks) void {
     comptime {
         @setEvalBranchQuota(10_000_000);
-        const types = reachable(T, if (std.mem.eql(u8, hook, "zerdeDecode")) .read else .write);
+        const types = reachable(T, direction);
         for (types) |Reached| {
             if (!hasSerde(Reached)) continue;
-            // A packed struct has a message of its own for the options of members.
-            if (isPacked(Reached)) checkPacked(Reached);
             for (fieldNames(@TypeOf(Reached.serde))) |option| {
                 if (!contains(&serde_options, option)) @compileError("`" ++ option ++ "` is not a serde option: " ++ @typeName(Reached));
                 if (!hasOption(Reached, option)) @compileError("`" ++ option ++ "` is no option of " ++ kindName(Reached) ++ ": " ++ @typeName(Reached));
