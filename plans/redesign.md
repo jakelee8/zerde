@@ -259,7 +259,7 @@ Each `ReadConfig` has `limits: Limits = .{}` in place of its own copies. Each li
 
 The default and the upper bound of a limit are read from `Limits` in one place, for the readers and for the sizes. A `max_depth` above 128 is a compile error in both.
 
-A call that does not name a limit pays nothing: the reader looks for the name at compile time, as CBOR does now. TOML and YAML are the exception. Their parsers count the items, and compare the limit on string length, once for each entry and item of every read. One check where a string enters the document counts its decoded bytes and reports the first string that is too long; a parser compiled for each config would be a second copy in a program with several configs.
+A limit that a call does not name has its default. What a read of a whole input does without a name depends on the limit: the depth is checked in every read; items are counted only when the call names `max_items`, except in TOML and YAML, which count them in every read; JSON, CBOR, TOML and YAML compare `max_string_len` in every read, and MessagePack, BSON, the binary format and ZON only when the call names it; a read from a reader applies `max_input_bytes`, named or not. In TOML and YAML one check where a string enters the document counts its decoded bytes and reports the first string that is too long; a parser compiled for each config would be a second copy in a program with several configs.
 
 A ZON read from a reader takes the common default. A ZON slice has a fixed bound of 128 MiB inside `zon_read.zig` and no other, because Zig's parser uses 32-bit indexes.
 

@@ -538,12 +538,11 @@ pub fn checkOptions(comptime Config: type, comptime cfg: anytype, comptime extra
 pub const max_nesting = (Limits{}).max_depth;
 
 /// What a read takes at most. Each `ReadConfig` has them as `limits`, and each holds in every format:
-/// `.{ .limits = .{ .max_depth = 8 } }`. A read of a whole input whose config does not name a limit counts nothing for it,
-/// except in TOML and YAML: these count their items and compare `max_string_len` once for each entry and item of every read.
+/// `.{ .limits = .{ .max_depth = 8 } }`. A limit that a config does not name has its default.
 pub const Limits = struct {
-    /// Most bytes of input that a read from a reader, or of a stream in chunks, takes. `wire.decode` and
-    /// `json.canonicalizeWith` apply it to the input they are given; a slice given to a `parseSlice` call is in memory
-    /// already and is not measured.
+    /// Most bytes of input that a read from a reader, or of a stream in chunks, takes. `json.canonicalizeWith` applies it
+    /// to the input it is given, and `wire.decode` does when its config names it; a slice given to a `parseSlice` call is
+    /// in memory already and is not measured.
     max_input_bytes: usize = 16 * 1024 * 1024,
     /// Most containers open at once, at most the default, which the container stacks have room for.
     max_depth: usize = 128,
