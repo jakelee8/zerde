@@ -754,3 +754,51 @@ test "a random dynamic value is refused by a write or reads back equal, in every
     // The check means something only where a write succeeds.
     for (written) |count| try std.testing.expect(count > 300);
 }
+
+test "a deterministic CBOR write of a Value is that of the typed write" {
+    const Doc = struct { bb: []const u32, a: f64, at: zerde.Timestamp };
+    const doc: Doc = .{ .bb = &.{ 1, 2 }, .a = 1.5, .at = .{ .nanoseconds = 0 } };
+    var typed: std.Io.Writer.Allocating = .init(allocator);
+    defer typed.deinit();
+    try zerde.serializeWith(zerde.cbor, &typed.writer, doc, .{}, .{ .deterministic = true });
+
+    var entries = [_]zerde.Value{ .{ .integer = 1 }, .{ .integer = 2 } };
+    var object = [_]zerde.value.Entry{
+        .{ .key = .{ .bytes = "bb", .allocated = false }, .value = .{ .array = &entries } },
+        .{ .key = .{ .bytes = "at", .allocated = false }, .value = .{ .timestamp = doc.at } },
+        .{ .key = .{ .bytes = "a", .allocated = false }, .value = .{ .float = 1.5 } },
+    };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.value.serializeWith(allocator, zerde.cbor, &out.writer, .{ .object = &object }, .{ .deterministic = true });
+    try std.testing.expectEqualSlices(u8, typed.written(), out.written());
+    try zerde.cbor.verifyStrict(out.written(), true);
+
+    object[1].key.bytes = "bb";
+    try std.testing.expectError(error.DuplicateField, zerde.value.serializeWith(allocator, zerde.cbor, &out.writer, .{ .object = &object }, .{ .deterministic = true }));
+}
+
+test "a deterministic CBOR write of a Value refuses a tagged item, after the check of any write" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const write = zerde.value.serializeWith;
+    const tagged: zerde.Value = .{ .native = .{ .cbor = .{ .bytes = "\xd8\x64\x00", .allocated = false } } };
+    try std.testing.expectError(error.UnexpectedTag, write(allocator, zerde.cbor, &out.writer, tagged, .{ .deterministic = true }));
+    const untagged: zerde.Value = .{ .native = .{ .cbor = .{ .bytes = "\x00", .allocated = false } } };
+    try std.testing.expectError(error.InvalidNative, write(allocator, zerde.cbor, &out.writer, untagged, .{ .deterministic = true }));
+    const foreign: zerde.Value = .{ .native = .{ .toml = .{ .bytes = "07:32:00", .allocated = false } } };
+    try std.testing.expectError(error.NativeValue, write(allocator, zerde.cbor, &out.writer, foreign, .{ .deterministic = true }));
+    try write(allocator, zerde.cbor, &out.writer, tagged, .{ .deterministic = false });
+}
+
+test "a YAML write of a Value indents by the width the call states" {
+    var parsed = try zerde.value.parseSlice(zerde.json, allocator, "{\"a\":{\"b\":[1,{\"c\":2}]}}");
+    defer parsed.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.value.serializeWith(allocator, zerde.yaml, &out.writer, parsed, .{ .indent_width = 4 });
+    try std.testing.expectEqualStrings("\"a\":\n    \"b\":\n        - 1\n        -\n            \"c\": 2", out.written());
+    var back = try zerde.value.parseSlice(zerde.yaml, allocator, out.written());
+    defer back.deinit(allocator);
+    try std.testing.expect(back.eql(parsed));
+}

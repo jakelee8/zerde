@@ -1976,6 +1976,14 @@ MUTANTS = [
     ('document.zig', 'if (self.stack_len >= self.storage.max_depth) return Dialect.nesting_error;', 'if (self.stack_len >= self.stack.len) return Dialect.nesting_error;'),
     ('toml_read.zig', 'if (depth >= self.storage.max_depth) return error.TomlNestingTooDeep;', 'if (depth >= document.max_nesting) return error.TomlNestingTooDeep;'),
     ('yaml_read.zig', 'if (self.depth >= self.storage.max_depth) return error.YamlNestingTooDeep;', 'if (self.depth >= document.max_nesting) return error.YamlNestingTooDeep;'),
+    # A dynamic write with options.
+    ('value.zig', 'if (comptime !(meta.hasField(@TypeOf(format_cfg), "deterministic") and format_cfg.deterministic)) return writeCbor(writer, value, 0);', 'if (comptime true) return writeCbor(writer, value, 0);'),
+    ('value.zig', 'comptime meta.checkOptions(CborOptions, format_cfg, &.{});', ''),
+    ('value.zig', 'return error.UnexpectedTag;\n            };', '};'),
+    ('value.zig', 'try cbor_format.writeNativeItem(&discard.writer, native.cbor.bytes, out.depth);', '_ = &discard;'),
+    ('value.zig', 'comptime meta.checkOptions(yaml_format.WriteConfig, format_cfg, &.{});', ''),
+    ('value.zig', 'try writeIndent(writer, width * depth);\n                try writer.writeByte', 'try writeIndent(writer, 2 * depth);\n                try writer.writeByte'),
+    ('value.zig', 'try writeIndent(writer, width * depth);\n                try yaml_format', 'try writeIndent(writer, 2 * depth);\n                try yaml_format'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

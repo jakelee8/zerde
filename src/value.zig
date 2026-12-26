@@ -245,12 +245,32 @@ const JsonOptions = struct {
     canonical: bool = false,
 };
 
+/// The options of a dynamic write to CBOR.
+const CborOptions = struct {
+    /// Write the core deterministic encoding (`cbor.WriteConfig.deterministic`): map keys sorted, a time as text without a
+    /// tag, and a tagged item of CBOR's own refused (`error.UnexpectedTag`). It allocates, to sort each map.
+    deterministic: bool = false,
+};
+
 /// The options of a dynamic write to a format that takes none.
 const NoOptions = struct {};
 
-/// `serialize` with the options of the format: for JSON `bytes`, which it needs, and `canonical` (`JsonOptions`); no other format
-/// takes one. Only a canonical write allocates.
+/// `serialize` with the options of the format: for JSON `bytes`, which it needs, and `canonical` (`JsonOptions`); for CBOR
+/// `deterministic` (`CborOptions`); for YAML `indent_width` (`yaml.WriteConfig`); no other format takes one. Only a
+/// canonical JSON write and a deterministic CBOR write allocate.
 pub fn serializeWith(allocator: Allocator, comptime Format: type, writer: *std.Io.Writer, value: Value, comptime format_cfg: anytype) !void {
+    if (Format == cbor_format) {
+        comptime meta.checkOptions(CborOptions, format_cfg, &.{});
+        if (comptime !(meta.hasField(@TypeOf(format_cfg), "deterministic") and format_cfg.deterministic)) return writeCbor(writer, value, 0);
+        var out = cbor_format.valueWriter(allocator, writer, .{ .deterministic = true });
+        defer out.deinit();
+        try writeSorted(&out, value);
+        return out.finish();
+    }
+    if (Format == yaml_format) {
+        comptime meta.checkOptions(yaml_format.WriteConfig, format_cfg, &.{});
+        return writeYamlValue(writer, value, 0, comptime yaml_format.effectiveIndentWidth(format_cfg));
+    }
     if (Format != json_format) {
         comptime meta.checkOptions(NoOptions, format_cfg, &.{});
         return serialize(Format, writer, value);
@@ -261,7 +281,7 @@ pub fn serializeWith(allocator: Allocator, comptime Format: type, writer: *std.I
     if (comptime !(meta.hasField(@TypeOf(format_cfg), "canonical") and format_cfg.canonical)) return writeJson(writer, value, 0, bytes);
     var out = json_format.valueWriter(allocator, writer, .{ .canonical = true, .bytes = bytes });
     defer out.deinit();
-    try writeJsonCanonical(&out, value);
+    try writeSorted(&out, value);
     try out.finish();
 }
 
@@ -394,7 +414,8 @@ fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize, comptime encodi
     }
 }
 
-fn writeJsonCanonical(out: anytype, value: Value) anyerror!void {
+/// Writes `value` into a `ValueWriter` that sorts each map: canonical JSON or deterministic CBOR.
+fn writeSorted(out: anytype, value: Value) anyerror!void {
     switch (value) {
         .null => try out.writeNull(),
         .bool => |b| try out.writeBool(b),
@@ -406,17 +427,25 @@ fn writeJsonCanonical(out: anytype, value: Value) anyerror!void {
             var buffer: [Timestamp.max_text]u8 = undefined;
             try out.writeText(try time.format(&buffer));
         },
-        .native => return error.NativeValue,
+        .native => |native| {
+            // A tagged item of CBOR's own is checked as in any write, and a deterministic encoding has no tag.
+            if (comptime @TypeOf(out) == *cbor_format.ValueWriter) if (native == .cbor) {
+                var discard: std.Io.Writer.Discarding = .init(&.{});
+                try cbor_format.writeNativeItem(&discard.writer, native.cbor.bytes, out.depth);
+                return error.UnexpectedTag;
+            };
+            return error.NativeValue;
+        },
         .array => |items| {
             try out.beginArray();
-            for (items) |item| try writeJsonCanonical(out, item);
+            for (items) |item| try writeSorted(out, item);
             try out.endArray();
         },
         .object => |entries| {
             try out.beginMap();
             for (entries) |entry| {
                 try out.writeText(entry.key.bytes);
-                try writeJsonCanonical(out, entry.value);
+                try writeSorted(out, entry.value);
             }
             try out.endMap();
         },
@@ -424,11 +453,11 @@ fn writeJsonCanonical(out: anytype, value: Value) anyerror!void {
 }
 
 fn writeYaml(writer: *std.Io.Writer, value: Value) !void {
-    try writeYamlValue(writer, value, 0);
+    try writeYamlValue(writer, value, 0, yaml_format.effectiveIndentWidth(yaml_format.WriteConfig{}));
 }
 
-/// `depth` containers are open around the value. Each indents by two columns.
-fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
+/// `depth` containers are open around the value. Each indents by `width` columns.
+fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize, comptime width: usize) anyerror!void {
     switch (value) {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
@@ -453,10 +482,10 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!v
 
             for (items, 0..) |item, index| {
                 if (index != 0) try writer.writeByte('\n');
-                try writeIndent(writer, 2 * depth);
+                try writeIndent(writer, width * depth);
                 try writer.writeByte('-');
                 try writer.writeByte(if (isYamlInline(item)) ' ' else '\n');
-                try writeYamlValue(writer, item, inner);
+                try writeYamlValue(writer, item, inner, width);
             }
         },
         .object => |entries| {
@@ -468,11 +497,11 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!v
 
             for (entries, 0..) |entry, index| {
                 if (index != 0) try writer.writeByte('\n');
-                try writeIndent(writer, 2 * depth);
+                try writeIndent(writer, width * depth);
                 try yaml_format.writeQuotedString(writer, entry.key.bytes);
                 try writer.writeByte(':');
                 try writer.writeByte(if (isYamlInline(entry.value)) ' ' else '\n');
-                try writeYamlValue(writer, entry.value, inner);
+                try writeYamlValue(writer, entry.value, inner, width);
             }
         },
     }

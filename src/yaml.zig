@@ -346,7 +346,7 @@ fn writeScalarString(writer: *std.Io.Writer, value: []const u8) !void {
 const spaces = "                                ";
 
 /// The columns of one level. A mapping that starts on the line of a sequence item needs two for `- `.
-fn effectiveIndentWidth(comptime cfg: anytype) usize {
+pub fn effectiveIndentWidth(comptime cfg: anytype) usize {
     return @max(2, if (@hasField(@TypeOf(cfg), "indent_width")) @field(cfg, "indent_width") else 2);
 }
 
