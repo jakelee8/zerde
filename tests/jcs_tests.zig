@@ -546,10 +546,10 @@ test "an encoder that writes a raw item takes only canonical text" {
 
 // ---- the value writer and Value -----------------------------------------------------------------------------
 
-test "a canonical value writer sorts by UTF-16 order, ignores sort_keys and keeps numbers exact" {
+test "a canonical value writer sorts by UTF-16 order, ignores key_order and keeps numbers exact" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    var writer = json.valueWriter(allocator, &out.writer, .{ .canonical = true, .sort_keys = false });
+    var writer = json.valueWriter(allocator, &out.writer, .{ .canonical = true, .key_order = .cbor });
     defer writer.deinit();
     try writer.beginMap();
     try writer.writeText("\u{fb33}");

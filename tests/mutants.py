@@ -231,7 +231,7 @@ MUTANTS = [
     ("json.zig", "        std.sort.pdq(Entry, entries, Order{ .keys = keys, .canonical = self.canonical }, Order.less);\n", "        _ = Order.less;\n"),
     ("json.zig", "if (x.len != y.len) return x.len < y.len;\n", ""),
     ('json.zig', 'if (ctx.canonical) return meta.utf16Order(x, y) == .lt;', 'if (ctx.canonical) return std.mem.lessThan(u8, x, y);'),
-    ("json.zig", "if (!self.sort_keys and !self.canonical) std.sort.pdq", "if (!self.sort_keys) std.sort.pdq"),
+    ("json.zig", "if (self.key_order == .written and !self.canonical) std.sort.pdq", "if (self.key_order == .written) std.sort.pdq"),
     ("json.zig", "keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;", "keys[entry.key_start..][0..entry.key_len]) and false) return error.DuplicateField;"),
     ('json.zig', "                if (index != 0) try out.writeByte(',');\n                try out.writeAll(body[entry.start..entry.end]);", '                try out.writeAll(body[entry.start..entry.end]);', "            try out.writeByte('{');\n            for (entries, 0..) |entry, index| {", "            try out.writeByte('{');\n            for (entries, 0..) |entry, index| {\n                _ = index;"),
     ("json.zig", "if (!frame.first) try self.put(\",\");", "_ = 0;"),
@@ -1231,8 +1231,8 @@ MUTANTS = [
     ("json.zig", "const depth = self.outer + self.depth;", "const depth = self.depth;"),
     ("json.zig", "try verifyText(text, self.outer + self.depth);", "try verifyText(text, self.outer);"),
     ("json.zig", "canonicalizeItem(self.allocator, text, self.outer + self.depth);", "canonicalizeItem(self.allocator, text, self.outer);"),
-    ('json.zig', 'return error.DuplicateField;\n            }\n            // An unsorted writer', 'if (self.sort_keys) return error.DuplicateField;\n            }\n            // An unsorted writer'),
-    ("json.zig", "if (!self.sort_keys and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);", ""),
+    ('json.zig', 'return error.DuplicateField;\n            }\n            // A writer of the written order', 'if (self.key_order == .cbor) return error.DuplicateField;\n            }\n            // A writer of the written order'),
+    ("json.zig", "if (self.key_order == .written and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);", ""),
     ("json.zig", "canonicalizeValue(reader, &writer, allocator) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;", "try canonicalizeValue(reader, &writer, allocator);"),
     ("json.zig", "self.writeExtras(&out.writer, entries) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;", "try self.writeExtras(&out.writer, entries);"),
     ('cbor.zig', 'if (self.depth >= max_nesting) return error.CborNestingTooDeep;\n            if (deterministic or', 'if (deterministic or'),
@@ -1920,6 +1920,8 @@ MUTANTS = [
     ('typed.zig', '.deny_null_lists = meta.effectiveDenyNullLists(T, cfg)', '.deny_null_lists = meta.callDenyNullLists(cfg)'),
     ('typed.zig', '.deny_null_lists = meta.effectiveDenyNullLists(T, cfg)', '.deny_null_lists = false'),
     ('meta.zig', 'return callSiteFirst(bool, T, cfg, "deny_null_lists", false);', 'return callSiteFirst(bool, T, .{}, "deny_null_lists", callDenyNullLists(cfg));'),
+    # key_order.
+    ('json.zig', 'if (comptime meta.hasField(@TypeOf(cfg), "key_order")) result.key_order = cfg.key_order;', ''),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name

@@ -215,10 +215,10 @@ test "a value writer's writeRaw counts the containers the writer has open" {
     }
 }
 
-test "an unsorted JSON value writer refuses a repeated key and keeps the order it was given" {
+test "a JSON value writer refuses a repeated key and keeps the order it was given" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    var writer = zerde.json.valueWriter(allocator, &out.writer, .{ .sort_keys = false });
+    var writer = zerde.json.valueWriter(allocator, &out.writer, .{});
     defer writer.deinit();
     try writer.beginMap();
     for ([_][]const u8{ "bb", "c", "a" }) |key| {

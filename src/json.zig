@@ -48,16 +48,24 @@ pub const WriteConfig = struct {
     /// Do not check that text is UTF-8 on the way out (`error.InvalidUtf8`): for text known to be
     /// valid already, such as a string just read from a source that was checked.
     trusted_text: bool = false,
-    /// For `valueWriter`: sort each map's keys as deterministic CBOR does (shorter first, then bytewise).
-    sort_keys: bool = true,
+    /// For `valueWriter`: the order of each map's keys (`KeyOrder`).
+    key_order: KeyOrder = .written,
     /// Write RFC 8785 (JSON Canonicalization Scheme) text: keys in UTF-16 order, numbers as ECMAScript writes them and only when
     /// that text carries the exact value (`error.InexactNumber`). A typed write streams, so it takes no allocator and refuses
     /// what needs memory (a `SortedMap`) or is not canonical already (a `Raw` or extras item, `error.NonCanonicalJson`);
-    /// `serializeCanonical` has an allocator and does both. A `valueWriter` with it sorts by UTF-16 order whatever `sort_keys` says
+    /// `serializeCanonical` has an allocator and does both. A `valueWriter` with it sorts by UTF-16 order whatever `key_order` says
     /// and canonicalizes a `writeRaw` text.
     canonical: bool = false,
 };
 pub const ParseError = anyerror;
+
+/// The order of the keys of a map that a `valueWriter` writes. A repeated key is `error.DuplicateField` in both.
+pub const KeyOrder = enum {
+    /// The order the keys are given in.
+    written,
+    /// The order of deterministic CBOR: shorter keys first, equal lengths bytewise. It is not lexicographic.
+    cbor,
+};
 
 const ContainerKind = enum {
     object,
@@ -332,7 +340,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             var result: Encoder(choice) = .{ .writer = self.writer, .trusted_text = readLimitFlag(self.cfg, "trusted_text", false), .canonical = canonical, .outer = self.stack_len };
             if (comptime buffered) {
                 if (self.values_open) self.values.deinit();
-                self.values = ValueWriter(null).init(self.allocator, self.writer, true);
+                self.values = ValueWriter(null).init(self.allocator, self.writer);
                 self.values.trusted_text = result.trusted_text;
                 self.values.canonical = true;
                 self.values.outer = self.stack_len;
@@ -1400,21 +1408,21 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
 }
 
 /// A writer for a value whose shape is only known while writing; see `cbor.ValueWriter`. A map's
-/// keys are text, and the map is buffered until it closes so its members can be sorted: with
-/// `sort_keys` (the default) shorter keys come first and equal lengths bytewise, which is the order of
-/// deterministic CBOR keys, and a repeated key is `error.DuplicateField`. Arrays are written as they
-/// come. A NaN or infinity is refused.
-/// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `sort_keys` says, a
+/// keys are text, and the map is buffered until it closes, so that its members can be put in the order of
+/// `cfg.key_order` (`KeyOrder`, `written` by default) and a repeated key is `error.DuplicateField`. Arrays
+/// are written as they come. A NaN or infinity is refused.
+/// With `cfg.canonical` the writer puts out RFC 8785 text: every map is sorted by UTF-16 order of its keys whatever `key_order` says, a
 /// number must be carried exactly by its canonical text (`error.InexactNumber`), and `writeRaw` canonicalizes its text (`canonicalize`).
 /// Bytes are written as `cfg.bytes` says, which a writer that writes none leaves out: `writeBytes`, and `writeEvent` with it, do
 /// not compile without it.
-/// `cfg` may set `sort_keys`, `canonical`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
+/// `cfg` may set `key_order`, `canonical`, `bytes`, `trusted_text` and `max_container_bytes`: the most output the buffer of one open map
 /// may hold (default unbounded). A map is held whole to be sorted, with the arrays inside it, so this bounds the one place the
 /// writer buffers: a write that would pass it is `error.ContainerTooLarge`, before anything is allocated for it. Output
 /// outside every map goes straight to `writer` and is not counted.
 pub fn valueWriter(allocator: Allocator, writer: *std.Io.Writer, comptime cfg: anytype) ValueWriter(meta.callBytes(cfg)) {
     comptime meta.checkOptions(WriteConfig, cfg, &.{ "bytes", "max_container_bytes" });
-    var result = ValueWriter(meta.callBytes(cfg)).init(allocator, writer, readLimitFlag(cfg, "sort_keys", true));
+    var result = ValueWriter(meta.callBytes(cfg)).init(allocator, writer);
+    if (comptime meta.hasField(@TypeOf(cfg), "key_order")) result.key_order = cfg.key_order;
     result.trusted_text = readLimitFlag(cfg, "trusted_text", false);
     result.canonical = readLimitFlag(cfg, "canonical", false);
     if (comptime meta.hasField(@TypeOf(cfg), "max_container_bytes")) result.max_container_bytes = @field(cfg, "max_container_bytes");
@@ -1426,7 +1434,7 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
         const Self = @This();
         allocator: Allocator,
         out: *std.Io.Writer,
-        sort_keys: bool,
+        key_order: KeyOrder = .written,
         trusted_text: bool = false,
         /// RFC 8785 text; see `valueWriter`.
         canonical: bool = false,
@@ -1453,8 +1461,8 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
         /// A map entry: its key text in `keys`, and its `"key":value` text in the buffer.
         const Entry = struct { key_start: usize, key_len: usize, start: usize, end: usize };
 
-        fn init(allocator: Allocator, writer: *std.Io.Writer, sort_keys: bool) Self {
-            return .{ .allocator = allocator, .out = writer, .sort_keys = sort_keys };
+        fn init(allocator: Allocator, writer: *std.Io.Writer) Self {
+            return .{ .allocator = allocator, .out = writer };
         }
 
         /// Releases the buffers of containers still open.
@@ -1646,8 +1654,8 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
                 const before = entries[previous];
                 if (std.mem.eql(u8, keys[before.key_start..][0..before.key_len], keys[entry.key_start..][0..entry.key_len])) return error.DuplicateField;
             }
-            // An unsorted writer sorts only to find a repeated key, and writes the entries in the order they came.
-            if (!self.sort_keys and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);
+            // A writer of the written order sorts only to find a repeated key, and writes the entries as they came.
+            if (self.key_order == .written and !self.canonical) std.sort.pdq(Entry, entries, {}, Order.written);
             // The map's text goes to the map around it: its entries, the commas between them and the braces.
             try self.roomAt(self.depth - 1, body.len + entries.len + 2);
             const out = self.sinkAt(self.depth - 1);

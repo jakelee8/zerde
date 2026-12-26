@@ -335,7 +335,7 @@ fn itemRead(left: []u64, map: []const bool, key: []bool) void {
 
 /// Stored CBOR rendered as JSON in windows, by a cursor the caller owns: the same bytes as reading the item with `cbor.pullReader`
 /// (strict) into `json.valueWriter` with `json_cfg`, which is what a whole-buffer render is. A map's keys are written in the order
-/// they are stored, which for a deterministic item is the order the value writer sorts them into, so nothing is buffered, sorted or
+/// they are stored, which for a deterministic item is the order of either `key_order` of the value writer, so nothing is buffered, sorted or
 /// written twice: a window ends at a token or inside a long string or byte string, which goes on from its byte. The item must be
 /// well-formed and deterministic with keys that are text and floats that are finite; the first window decides that, for the whole
 /// item, so that no window of an item that cannot be rendered is written (`cbor.verifyStrict` and the rules of JSON). Its errors are

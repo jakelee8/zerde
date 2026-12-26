@@ -390,11 +390,11 @@ test "a value writer refuses a repeated key, an unbalanced container and a missi
     try std.testing.expectError(error.UnbalancedContainers, valueBytes(zerde.cbor, .{}, Stray.run));
 }
 
-test "a JSON value writer sorts keys like deterministic CBOR, and writes arrays as they come" {
-    const sorted = try valueBytes(zerde.json, .{}, buildMixed(zerde.json));
+test "a JSON value writer keeps the given order, or sorts keys like deterministic CBOR" {
+    const sorted = try valueBytes(zerde.json, .{ .key_order = .cbor }, buildMixed(zerde.json));
     defer allocator.free(sorted);
     try std.testing.expectEqualStrings("{\"a\":null,\"b\":[1,2.5,\"x\"],\"cc\":{\"y\":false,\"z\":true}}", sorted);
-    const kept = try valueBytes(zerde.json, .{ .sort_keys = false }, buildMixed(zerde.json));
+    const kept = try valueBytes(zerde.json, .{}, buildMixed(zerde.json));
     defer allocator.free(kept);
     try std.testing.expectEqualStrings("{\"b\":[1,2.5,\"x\"],\"a\":null,\"cc\":{\"z\":true,\"y\":false}}", kept);
     // Keys escape, an array of maps nests, bytes follow the config.
@@ -516,7 +516,7 @@ test "a JSON value writer puts shorter keys first, as deterministic CBOR does" {
             try w.endMap();
         }
     };
-    const bytes = try valueBytes(zerde.json, .{}, Build.run);
+    const bytes = try valueBytes(zerde.json, .{ .key_order = .cbor }, Build.run);
     defer allocator.free(bytes);
     try std.testing.expectEqualStrings("{\"b\":2,\"aa\":1}", bytes);
 }
