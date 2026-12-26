@@ -541,9 +541,10 @@ test "the arena bounds count the arrays that a rebuild makes for literals" {
 }
 
 test "a list of literals without a bound draws on the items for its spans and its arrays" {
-    const Unbounded = struct { list: []const *const [40:0]u8 };
-    // Each item: a pointer of 8 bytes with the alignment slack of its list, and an array of 41.
-    try std.testing.expectEqual(@as(usize, 4 * (8 + 8) + 4 * 41), wire.encodeArenaSize(zerde.cbor, Unbounded, .{}, .{ .max_items = 4 }));
+    const Long = *const [40:0]u8;
+    const Unbounded = struct { list: []const Long };
+    // Each item: a slice of its list, which is a pointer, with the alignment slack of the list, and an array of 41.
+    try std.testing.expectEqual(@as(usize, 4 * (@sizeOf(Long) + @alignOf(Long)) + 4 * 41), wire.encodeArenaSize(zerde.cbor, Unbounded, .{}, .{ .max_items = 4 }));
 }
 
 test "the sizes of literals, worked out by hand" {
