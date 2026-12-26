@@ -424,6 +424,7 @@ fn kindName(comptime T: type) []const u8 {
         else => "this type",
     };
 }
+
 /// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
 const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
 const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_options;

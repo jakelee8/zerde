@@ -66,7 +66,6 @@ What is still copied into `output` is what must be compared or checked whole: th
   - `max_items`: items in the whole input. It bounds every list without a `max_len` and all lists together, so nesting such lists does not multiply the bound.
   - `max_string_len` and `max_depth`.
   - `max_input_bytes`, which `decode` enforces (`error.InputTooLarge`).
-
   - `mode`: a strict CBOR read has only definite strings and lengths, so it rewrites no string and allocates each list once, at its exact size. `mode` is a CBOR setting and a compile error for another `Format`.
 
   A `Raw` item is bounded by its `max_len` and by the limit that holds for the item as a whole: `max_input_bytes` in a whole read, which applies `max_string_len` to each string inside the item and not to the item, and `max_string_len` in a resumable read. A lenient CBOR read, a JSON read and a resumable read of one need one of its two bounds. A strict whole read keeps nothing of the item and needs none.
