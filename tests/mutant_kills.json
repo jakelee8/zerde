@@ -893,7 +893,7 @@
   "78018cf477f51466": ["test-text_tests", "a ZON integer field decides a hex float literal from its text, in base 2"],
   "780fde57fd5a914d": ["test-cbor_deterministic_tests", "canonicalize gives the deterministic form, and refuses what has none"],
   "781473d7d1c2f2ff": ["test-native_tests", "an element of a type is written when its data is one payload of it"],
-  "78713b210afab294": ["test-by_position_tests", null],
+  "78713b210afab294": ["test-by_position_tests", "a strict CBOR read takes the array of a struct by position alone"],
   "78800a5155d03907": ["test-cbor_profile_chunks_tests", "allowed_simple_values refuses null and a bool in a typed field and in the pull reader and the resumable read"],
   "788ef8f82c1d35a3": ["test-documents_tests", "random ZON and Zig tokens end in a value or an error"],
   "78a35aa3484c0410": ["test-cbor_profile_chunks_tests", "a struct key that a profile option refuses is an unknown field to the resumable read, where the whole read reports the option's error"],
