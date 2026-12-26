@@ -204,7 +204,8 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
             if (Payload == typed.ByteString) break :blk KindSet.initOne(bytesKind(Union, variant, Payload, cfg, form));
             if (typed.isRaw(Payload)) refuse(Union, variant, "a Raw item may be of any kind");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
-            break :blk KindSet.initOne(.object);
+            // A struct by position is an array to every rule here: it takes no object, though a read of the struct alone does.
+            break :blk KindSet.initOne(if (meta.structRepr(Payload) == .array) .array else .object);
         },
         .@"union" => |u| blk: {
             if (u.tag_type == null) refuse(Union, variant, "a union without a tag type has no wire form");

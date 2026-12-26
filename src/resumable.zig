@@ -95,7 +95,8 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime path: []const ty
             .@"struct" => |info| {
                 if (typed.isRaw(T) or T == typed.ByteString or meta.isPacked(T)) break :blk 0;
                 for (info.field_types) |FieldType| longest = @max(longest, longestKey(FieldType, cfg, inner));
-                longest = @max(longest, typed.longestFieldName(T, cfg));
+                // A struct by position puts out no name, and a resumable read takes none.
+                if (meta.structRepr(T) != .array) longest = @max(longest, typed.longestFieldName(T, cfg));
             },
             .@"union" => |info| {
                 for (info.field_types) |PayloadType| {

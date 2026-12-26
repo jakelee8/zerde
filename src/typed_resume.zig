@@ -463,6 +463,39 @@ pub fn structValue(
     level.* = .{};
 }
 
+/// A struct by position, which a strict read takes as its array only. `phase` is 1 once the head is read and `index` counts the
+/// fields done.
+pub fn byPosition(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Struct,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*@import("diagnostic.zig").Diagnostic,
+    comptime track_diagnostics: bool,
+    rc: anytype,
+) anyerror!void {
+    const level = rc.enter();
+    defer rc.leave();
+    if (level.phase == 0) {
+        // The map with its names is another spelling, as to a strict read of the whole input.
+        if (try deserializer.peekKind() == .object) return error.NonDeterministicEncoding;
+        if (try deserializer.beginArrayLen() != info.field_names.len) return error.LengthMismatch;
+        level.phase = 1;
+    }
+    inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
+        if (level.index == i) {
+            try typed.deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+            level.index += 1;
+        }
+    }
+    try s.check(T, allocator, dest);
+    deserializer.endContainer();
+    level.* = .{};
+}
+
 /// A slice of items: its head gives the length, which is bounded before anything is allocated, and the items are read in place,
 /// one after another, from the first the chunk had not finished.
 pub fn list(

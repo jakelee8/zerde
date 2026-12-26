@@ -117,9 +117,8 @@ pub fn YamlSerializer(comptime Config: type) type {
             if (comptime isInlineSequenceType(T)) {
                 try typed.serializeWithin(&inner, value, cfg, Format, .{});
             } else {
-                const Child = std.meta.Elem(T);
-                try inner.beginArray(Child, 0);
-                try inner.endArray(Child, 0);
+                try inner.beginArray(void, 0);
+                try inner.endArray(void, 0);
             }
             return true;
         }
@@ -355,6 +354,8 @@ fn isEmptySequence(comptime T: type, value: T) bool {
     return switch (@typeInfo(T)) {
         .array => |info| info.child != u8 and value.len == 0,
         .pointer => |info| info.size == .slice and info.child != u8 and value.len == 0,
+        // A struct by position without fields; the walk asks this of no other struct.
+        .@"struct" => |info| info.field_names.len == 0,
         else => false,
     };
 }

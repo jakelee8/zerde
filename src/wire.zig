@@ -1302,7 +1302,7 @@ fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: 
             }
             for (reflect.fields(T, cfg)) |field| {
                 if (field.extras) continue;
-                if (defaultOf(T, field.name)) |value| {
+                if (if (takesMap(T, limits)) defaultOf(T, field.name) else null) |value| {
                     if (holdsDefaultText(field.type, value)) @compileError("a default text has no place in the stream (`StreamResumable`): " ++ @typeName(T));
                 }
                 assertStreamChecks(field.type, cfg, limits, depth + 1);
@@ -1341,6 +1341,12 @@ fn holdsStreamText(comptime T: type, comptime cfg: anytype, comptime limits: Lim
         },
         else => false,
     };
+}
+
+/// Whether a read under `limits` takes a map for struct `T`, which may name a member that no field declares and leave one to its
+/// default. A strict read takes a struct by position as its array only.
+fn takesMap(comptime T: type, comptime limits: Limits) bool {
+    return meta.structRepr(T) != .array or !limits.strict;
 }
 
 /// The list bound of a field, if it has one of its own: a field's `max_len` is a number of items the
@@ -1415,7 +1421,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
         .@"struct" => blk: {
             // A sorted map is a list of its entries, bounded by its field's `max_len`.
             if (comptime typed.isSortedMap(T)) break :blk typedOwned([]const T.Entry, bounds, cfg, limits, depth);
-            if (!meta.effectiveDenyUnknownFields(T, cfg)) @compileError("a struct that accepts unknown members has no arena bound; set deny_unknown_fields: " ++ @typeName(T));
+            if (takesMap(T, limits) and !meta.effectiveDenyUnknownFields(T, cfg)) @compileError("a struct that accepts unknown members has no arena bound; set deny_unknown_fields: " ++ @typeName(T));
             var total: Cost = .{};
             for (reflect.fields(T, cfg)) |field| {
                 if (field.extras) @compileError("a struct with extras has no arena bound: " ++ @typeName(T));

@@ -702,6 +702,12 @@ fn serializeValue(
                 return;
             }
             if (info.is_tuple) @compileError("tuple structs are not supported: " ++ @typeName(T));
+            // A format without names writes every struct by position already, as its walk below does.
+            if (comptime meta.structRepr(T) == .array and !@hasDecl(SerializerType, "has_no_names")) {
+                if (try writeWhole(serializer, T, value, cfg)) return;
+                try serializeByPosition(serializer, value, cfg, Format, order_policy, rc);
+                return;
+            }
             if (comptime meta.effectiveDeclaredInOrder(T, cfg) and @hasDecl(Format, "encodeKey")) assertDeclaredOrder(T, cfg, Format.encodeKey);
 
             // The extras field is not a member: its entries are members of this struct's map.
@@ -915,6 +921,50 @@ fn serializeItems(
     }
     try reserveRoom(rc, atomic_room);
     try serializer.endArray(Child, items.len);
+    level.* = .{};
+}
+
+/// A struct by position: an array of its fields in declaration order, going on from the field a resumable write stopped in.
+fn serializeByPosition(
+    serializer: anytype,
+    value: anytype,
+    comptime cfg: anytype,
+    comptime Format: type,
+    comptime order_policy: meta.FieldOrderPolicy,
+    rc: anytype,
+) anyerror!void {
+    const T = @TypeOf(value);
+    const info = @typeInfo(T).@"struct";
+    const resumable = comptime @TypeOf(rc) != NoResume;
+    var local: Level = .{};
+    const level = try enterLevel(rc, &local);
+    defer leaveLevel(rc);
+    // The items have a type each, so the array as a whole states none.
+    if (!level.entered) {
+        try reserveRoom(rc, atomic_room);
+        try serializer.beginArray(void, info.field_names.len);
+        level.entered = true;
+    }
+    inline for (info.field_names, info.field_types, 0..) |name, FieldType, index| {
+        if (!resumable or index >= level.index) {
+            if (level.phase == 0) {
+                try reserveRoom(rc, atomic_room);
+                try serializer.beginArrayItem(FieldType, index);
+                level.phase = 1;
+            }
+            if (level.phase == 1) {
+                const choice = comptime memberChoice(@TypeOf(serializer.*), T, name, FieldType, cfg);
+                try serializeValue(serializer, @field(value, name), cfg, choice, Format, order_policy, rc);
+                level.phase = 2;
+            }
+            try reserveRoom(rc, atomic_room);
+            try serializer.endArrayItem(FieldType, index);
+            level.phase = 0;
+            level.index = @intCast(index + 1);
+        }
+    }
+    try reserveRoom(rc, atomic_room);
+    try serializer.endArray(void, info.field_names.len);
     level.* = .{};
 }
 
@@ -2218,7 +2268,11 @@ fn deserializeStruct(
 
     const DeserializerType = @TypeOf(deserializer.*);
     const borrowed_strings = borrowsStrings(deserializer);
-    if (comptime @TypeOf(rc) != NoRead) return resume_read.structValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    const repr = comptime meta.structRepr(T);
+    if (comptime @TypeOf(rc) != NoRead) {
+        if (comptime repr == .array) return resume_read.byPosition(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+        return resume_read.structValue(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+    }
     if (@hasDecl(DeserializerType, "beginStructOrdered")) {
         try deserializer.beginStructOrdered(T);
 
@@ -2247,6 +2301,12 @@ fn deserializeStruct(
         if (@hasDecl(DeserializerType, "endStructOrdered")) try deserializer.endStructOrdered(T);
         try s.check(T, allocator, dest);
         return;
+    }
+
+    // A struct by position is read from its array, or from a map with its names, which a strict read does not write.
+    if (comptime repr == .array) {
+        if (try deserializer.peekKind() != .object) return readByPosition(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+        if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
     }
 
     assertIntegerKeys(T, DeserializerType, comptime structHasIntegerKeys(T, info, cfg));
@@ -2309,6 +2369,42 @@ fn deserializeStruct(
 
     if (comptime extras_name != null) try storeExtras(s, T, info, allocator, deserializer, extras_mark, dest, &seen);
     try fillMissingFields(s, T, info, cfg, allocator, dest, &seen, diagnostics, track_diagnostics);
+    try s.check(T, allocator, dest);
+}
+
+/// A struct by position: an array of exactly its fields, in declaration order.
+fn readByPosition(
+    s: anytype,
+    comptime T: type,
+    comptime info: std.builtin.Type.Struct,
+    dest: *@TypeOf(s).Of(T),
+    allocator: Allocator,
+    deserializer: anytype,
+    comptime cfg: anytype,
+    diagnostics: ?*diagnostic_mod.Diagnostic,
+    comptime track_diagnostics: bool,
+    rc: anytype,
+) anyerror!void {
+    const DeserializerType = @TypeOf(deserializer.*);
+    const fields = info.field_names.len;
+    const known_len = try beginArrayWithKnownLen(deserializer);
+    if (known_len) |len| {
+        if (len != fields) return error.LengthMismatch;
+    }
+    // Whether the array is counted off by its stated length, and not asked for each item.
+    const counted = @hasDecl(DeserializerType, "finishKnownLenArray") and known_len != null;
+
+    var seen: [fields]bool = @splat(false);
+    errdefer freePartialStruct(s, T, allocator, dest, &seen, borrowsStrings(deserializer));
+
+    inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
+        if (!counted and !try deserializer.nextArrayItem()) return error.LengthMismatch;
+        try deserializeStructField(s, T, field_name, field_type, &@field(dest.*, field_name), allocator, deserializer, cfg, diagnostics, track_diagnostics, rc);
+        seen[i] = true;
+    }
+    if (counted) {
+        if (@hasDecl(DeserializerType, "finishKnownLenArray")) try deserializer.finishKnownLenArray();
+    } else if (try deserializer.nextArrayItem()) return error.LengthMismatch;
     try s.check(T, allocator, dest);
 }
 
@@ -2846,6 +2942,8 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comp
             bytesKinds(D, choice)
         else if (isRaw(T) or info.is_tuple)
             .full
+        else if (meta.structRepr(T) == .array)
+            Set.initMany(&.{ .array, .object })
         else
             Set.initOne(.object),
         else => .full,

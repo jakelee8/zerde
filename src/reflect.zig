@@ -153,6 +153,15 @@ pub fn writeOrder(comptime T: type, comptime Format: type, comptime cfg: anytype
     }
 }
 
+/// How struct `T` is written: `.map`, a map of its members, or `.array`, an array of its fields in declaration order
+/// (`serde.struct_repr`), which the binary format writes of every struct. For a struct by position `fields(T, cfg).wire` is the
+/// name a read takes in a map.
+pub fn structRepr(comptime T: type) meta.StructRepr {
+    if (@typeInfo(T) != .@"struct") @compileError("structRepr needs a struct: " ++ @typeName(T));
+    if (comptime meta.isPacked(T)) @compileError("a packed struct is one integer and has no members: " ++ @typeName(T));
+    return comptime meta.structRepr(T);
+}
+
 /// How union `T` is written: `.external` (a variant's name, or a map of name and payload) or `.untagged` (the payload alone, the
 /// variant chosen by the kind of the value; see `variantKinds`). For an untagged union `variants(T, cfg).wire` names nothing on
 /// the wire.

@@ -76,13 +76,15 @@ pub const TomlSerializer = struct {
         try writeBasicString(self.writer, @tagName(value));
     }
 
-    /// A list is written inline, except bytes, which are text, and a list of structs, which is an array of tables. A union is
-    /// written inline too, since whether it is a table depends on its value; at the root it is the document itself, which the
-    /// walk writes as a table of one member.
+    /// A list is written inline, except bytes, which are text, and a list of tables, which is an array of tables. A struct by
+    /// position is a list here. A union is written inline too, since whether it is a table depends on its value; at the root it
+    /// is the document itself, which the walk writes as a table of one member.
     pub fn serializeWhole(self: *Self, comptime T: type, value: T, comptime cfg: anytype) !bool {
-        if (comptime @typeInfo(T) == .@"union") {
-            if (self.current_field == null) return false;
-        } else if (comptime std.meta.Elem(T) == u8 or isArrayOfStructs(T)) return false;
+        switch (@typeInfo(T)) {
+            .@"union" => if (self.current_field == null) return false,
+            .@"struct" => {},
+            else => if (comptime std.meta.Elem(T) == u8 or isArrayOfStructs(T)) return false,
+        }
 
         try self.ensureValueContext();
         var inner: InlineSerializer = .{ .writer = self.writer, .depth = self.depth };
@@ -352,10 +354,10 @@ pub fn serializeWith(
     try typed.serialize(@This(), writer, value, serde_cfg, format_cfg);
 }
 
-/// Whether a value of `T` is written as a table. A `ByteString` is text.
+/// Whether a value of `T` is written as a table. A `ByteString` is text, and a struct by position an array.
 fn isStructType(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => |info| T != typed.ByteString and !info.is_tuple and info.layout != .@"packed",
+        .@"struct" => |info| T != typed.ByteString and !info.is_tuple and info.layout != .@"packed" and meta.structRepr(T) != .array,
         .pointer => |info| info.size == .one and isStructType(info.child),
         .optional => |info| isStructType(info.child),
         else => false,
