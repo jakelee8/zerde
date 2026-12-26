@@ -447,7 +447,7 @@ pub fn Limited(comptime Format: type, comptime serde_cfg: anytype, comptime read
 const max_open_containers = meta.max_nesting;
 
 /// What a rebuild has counted so far.
-const Counts = struct { depth: u64 = 0, items: u64 = 0 };
+const Counts = struct { depth: usize = 0, items: u64 = 0 };
 
 /// Opens a container of the wire form: one level more than the limit is refused.
 fn enter(comptime limited: ?type, counts: *Counts) !void {
