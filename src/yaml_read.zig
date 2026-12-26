@@ -137,7 +137,7 @@ const Start = union(enum) {
 
 /// A block collection that is being read. The parser keeps them in a stack of its own, so that the depth of a document, which
 /// its writer chooses, takes none of the thread's stack. Recursion, also with the leaf steps out of the recursive frame,
-/// parses block collections faster but takes 216 KiB of stack or more for 128 block mappings.
+/// takes 216 KiB of stack or more for 128 block mappings.
 const Block = union(enum) {
     mapping: Mapping,
     sequence: Sequence,

@@ -5,7 +5,7 @@ Time is ns for one decode, over 200 decodes, in two runs back to back under `flo
 
 ## 2026-12-25 - 935e175
 
-The "render whole" row allocates from `std.heap.smp_allocator`. It allocated from the page allocator for each commit, so most of its time was system calls. On the current corpus (319,176 B of strict CBOR, 379,417 B of JSON), three runs of the wire benchmark alone took 1.0 to 1.3 ms for the whole render (9.6 to 10.4 ms with the page allocator) and 0.2 ms for the windowed one in most runs, on a host at a load average above 14.
+The "render whole" row allocates from `std.heap.smp_allocator`. It allocated from the page allocator for each commit, so most of its time was system calls, and its ratio to the windowed render said nothing about the two renders. The host was too busy to record times.
 
 ## 2026-11-24 - 3bd3e6a
 
@@ -16,7 +16,7 @@ New rows: the decode in chunks and the render in windows, against the whole-inpu
 |`wire.decode`, whole input, spans into it|arena 5,462 B (input held whole)|39.4, 63.8, 38.4 µs|
 |`wire.Resumable`, chunks of 4, 16, 64 KiB|region 301,548 B (every string copied), state 9,624 B|about 2.0x of the whole (1.2x in the noisy run)|
 |`wire.StreamResumable`, chunks of 4 and 64 KiB (strings left in the stream)|region 5,460 B (the arrays only; bound 114,947 B)|1.7 to 1.9x of the whole, two runs|
-|pull reader into `json.valueWriter`, whole|358,403 B output buffer, plus a buffer per open map|8.9 to 9.9 ms, most of it system calls of the page allocator (see `935e175`)|
+|pull reader into `json.valueWriter`, whole|358,403 B output buffer, plus a buffer per open map|8.9 to 9.9 ms, most of it system calls of the page allocator (see `935e175`), so it compares with no other row|
 |`resumable.Render`, windows of 4, 16, 64 KiB|the window, state 3,408 B|0.30 to 0.46 ms|
 
 - The chunked decode copies the strings, so its region is about the size of the input. `wire.StreamResumable` leaves them in the stream.

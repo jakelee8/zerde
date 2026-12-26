@@ -39,16 +39,14 @@ Runs before `8ba2955` used the older write-only harness, so the new parse number
 
 ## 2026-12-25 - 45cfaca
 
-Changes since previous run: a float is converted one time, from its text to the type that the read asks for. A parse of the two smaller documents takes 3% to 4% less than by `48f165a` in cycles, and writes are level.
+Changes since previous run: a float is converted one time, from its text to the type that the read asks for. A parse of the two smaller documents counts 3% to 4% fewer instructions than by `48f165a`, and writes count the same.
 
-Base is `48f165a`; tip is `45cfaca`. `309d39d`, the parser before the reader's last extension, is the reference. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared and at a load average above 14), Zig `0.17.1`. The host was too busy for the timings of `bench-toml`: the control rows moved by up to 20%. The figures are user-mode instructions and cycles of one parse into the benchmark's types, counted by the processor, the lowest of 20 runs.
+Base is `48f165a`; tip is `45cfaca`. `309d39d`, the parser before the reader's last extension, is the reference. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. The host was at a load average above 14, so no time or cycle figure is recorded. The figures are user-mode instructions of one parse into the benchmark's types, counted by the processor, the lowest of 20 runs.
 
-| Document | Count | `309d39d` | Base | Tip | Tip / base |
-| --- | --- | ---: | ---: | ---: | ---: |
-| small, 3 KB | instructions | 177,981 | 189,040 | 181,396 | 0.96 |
-| small, 3 KB | cycles | 39,174 | 42,977 | 41,348 | 0.96 |
-| medium, 0.7 MB | instructions | 41,781,395 | 44,200,606 | 42,913,629 | 0.97 |
-| medium, 0.7 MB | cycles | 8,226,468 | 9,023,180 | 8,763,284 | 0.97 |
+| Document | `309d39d` | Base | Tip | Tip / base |
+| --- | ---: | ---: | ---: | ---: |
+| small, 3 KB | 177,981 | 189,040 | 181,396 | 0.96 |
+| medium, 0.7 MB | 41,781,395 | 44,200,606 | 42,913,629 | 0.97 |
 
 ## 2026-12-25 - 75ae4ff
 
