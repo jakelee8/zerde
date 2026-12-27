@@ -212,6 +212,7 @@ const Suite = struct {
         "union_tests",
         "wire_kinds_lists_tests",
         "wire_kinds_members_tests",
+        "wire_recursive_tests",
     };
 
     /// For a source that must not compile, which stops before any code is made.

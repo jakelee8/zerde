@@ -265,8 +265,8 @@ test "a struct with a check below a recursion is rebuilt within the depth that i
         pub const serde = .{ .deny_unknown_fields = true };
     };
     const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 3 } };
-    // The read: three wire rows of 8 bytes. The check: three typed rows of 16 bytes, whose flags are below `max_depth`.
-    try std.testing.expectEqual(@as(usize, (3 * 8 + 3) + (3 * 16 + 7) + 256), (comptime wire.sizes(.{ .whole = zerde.cbor }, Top, .{}, cfg)).output);
+    // The read: three wire rows of 8 bytes. The check: three typed rows, whose flags are below `max_depth`.
+    try std.testing.expectEqual(@as(usize, (3 * 8 + 3) + (3 * @sizeOf(Row) + @alignOf(Row) - 1) + 256), (comptime wire.sizes(.{ .whole = zerde.cbor }, Top, .{}, cfg)).output);
 }
 
 test "an optional of an untagged union costs what the union's payload costs" {

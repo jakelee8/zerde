@@ -699,7 +699,7 @@ pub const WireSink = struct {
     }
 
     /// The text a `text` result names. The key of a sorted entry was just placed in a region `memory` covers (a sorted
-    /// entry's key is never left in the stream, `typedOwned`), so it resolves.
+    /// entry's key is never left in the stream, `readStep`), so it resolves.
     pub fn textOf(self: WireSink, text_value: Span) []const u8 {
         return self.memory.bytesOf(text_value) catch unreachable;
     }
@@ -816,7 +816,7 @@ pub fn encode(
 }
 
 /// The bytes of the arena that `encode(Format, T, ...)` needs for any wire value it accepts: the rebuild of the whole of `T`
-/// (`rebuildOwned`, with `max_len` and `.elem` of each field and `max_items` and `max_depth` of `read_cfg`). A list without a `max_len`
+/// (`rebuildStep`, with `max_len` and `.elem` of each field and `max_items` and `max_depth` of `read_cfg`). A list without a `max_len`
 /// draws on `max_items`, and with neither it is a compile error.
 pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) usize {
     @setEvalBranchQuota(2_000_000);
