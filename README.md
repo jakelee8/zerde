@@ -255,7 +255,7 @@ This `zerde` is a fork of [leostera/zerde](https://github.com/leostera/zerde) by
 
 The main differences:
 
-- Every format reads what the common encoders of other languages write, where the declared type leaves one meaning for it.
+- Every self-describing format reads what the common encoders of other languages write, where the declared type leaves one meaning for it. Some [inputs stay refused](docs/design.md#inputs-that-stay-refused).
 - Options and limits have one shape in every format.
 - CBOR has a deterministic write and a strict read, and JSON has the canonical form of RFC 8785.
 - Values can be read and written in pieces, and decoded into a fixed layout in memory.

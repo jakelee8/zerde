@@ -1,5 +1,7 @@
 # Changelog
 
+Version 0.1.0 is a release of the original project. The entries under "Unreleased" are the changes of this fork since then ([Origin](README.md#origin)).
+
 ## Unreleased
 
 ### Breaking
@@ -103,7 +105,7 @@
 - A `cbor.valueWriter` without `deterministic` refuses a repeated key (`error.DuplicateField`).
 - A JSON write refuses a `Raw` or extras item that closes an array with `}` or an object with `]` (`error.UnexpectedToken`).
 - A CBOR write refuses extras with a key that is not definite text with the shortest head (`error.UnexpectedType`, `error.NonDeterministicEncoding`), and, where it merges them among the declared members, extras whose keys do not ascend (`error.NonDeterministicEncoding`) or that name a key twice (`error.DuplicateField`).
-- The YAML reader takes a stated subset of YAML 1.2 and refuses the rest, which it read with data dropped or changed: anchors, aliases, tags, block scalars, flow mappings other than `{}`, complex keys, directives and a second document (`error.UnsupportedYamlFeature`), a line that nothing takes or that continues a scalar (`error.InvalidYamlIndentation`), text after a value and a plain scalar that holds `: ` or starts with an indicator (`error.UnexpectedToken`), an empty item of a flow sequence (`error.InvalidYamlFlowSequence`, `[1,]` is `[1]`) and a control character other than a tab (`error.InvalidYamlCharacter`).
+- The YAML reader takes a stated subset of YAML 1.2 and refuses the rest, which it read with data dropped or changed: anchors, aliases, tags other than `!!binary`, a collection as a key, directives and a second document (`error.UnsupportedYamlFeature`), a line that nothing takes (`error.InvalidYamlIndentation`), text after a value and a plain scalar that holds `: ` or starts with an indicator (`error.UnexpectedToken`), an empty item of a flow sequence (`error.InvalidYamlFlowSequence`, `[1,]` is `[1]`) and a C0 control character other than a tab or a line break (`error.InvalidYamlCharacter`).
 - YAML `yes`, `no`, `on`, `off`, `y` and `n` without quotes are text, which a `bool` field also reads. Booleans are `true` and `false`, capitalized or in capitals too; other spellings such as `tRue` are text. `Null` and `NULL` are null. A plain `# ...` after a value is a comment.
 - TOML reads refuse a control character other than a tab in a string or a comment, DEL included (`error.InvalidStringCharacter`), a CR that no LF follows (`error.UnexpectedToken`), and a table defined twice as TOML counts it, through headers and dotted keys (`error.DuplicateField`).
 - TOML and YAML reads refuse input that is not UTF-8 (`error.InvalidUtf8`), more than 128 open containers, in YAML and in TOML arrays and inline tables also in a value that no field takes (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), and a number too large for a double in every read, not only into a float field (`error.FloatOutOfRange`).

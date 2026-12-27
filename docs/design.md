@@ -4,10 +4,10 @@ Why zerde reads, writes and refuses what it does, for a reader who wants to chan
 
 ## Rules for every format
 
-- **A read takes each well-formed spelling of a value when the declared type leaves one meaning for it.** A write puts out one spelling. A spelling with two meanings is never guessed: the type or the call states which one is meant.
+- **A read takes each well-formed spelling of a value when the declared type leaves one meaning for it,** except the [inputs that stay refused](#inputs-that-stay-refused). A write puts out one spelling. A spelling with two meanings is never guessed: the type or the call states which one is meant.
 - **A strict CBOR read keeps one encoding for each value,** so it takes none of the other spellings. The resumable reads are strict CBOR.
 - **The kind of the next token selects the spelling.** There is no second try, so the usual spelling pays nothing for the others.
-- **What a format cannot do is a compile error at the call** where the type shows it, and not a run-time error.
+- **What a format cannot do is a compile error at the call** where the type shows it, and not a run-time error. Two older checks still come at run time: the root of a TOML or BSON document that is not a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`), and a float wider than 64 bits in BSON (`error.UnsupportedType`).
 - **What a value means is a serde option, for every format.** The config of a format holds its syntax and its limits. An option that a type states holds for its reads and its writes alike.
 - **The rule of a type is read in one place.** An option about lists, maps or bytes that a type states reaches up to the next struct or union, which has its own `serde`. No type around it changes it.
 
@@ -42,7 +42,7 @@ Why zerde reads, writes and refuses what it does, for a reader who wants to chan
 
 ## Inputs that stay refused
 
-Common encoders write each of these. The table gives the reason to refuse it, and the way out where there is one.
+Encoders of other languages can write each of these. The table gives the reason to refuse it, and the way out where there is one.
 
 | Input | Written by | Reason |
 |---|---|---|
@@ -53,8 +53,8 @@ Common encoders write each of these. The table gives the reason to refuse it, an
 | `null` for a float field | serde_json and JavaScript, for NaN and infinity | It can stand for three values. `?f64` reads it |
 | A JSON integer beyond `i128` in a `Value` | Python | `Value` has no wider integer. A typed field can be wider |
 | Integer and binary keys in `SortedMap` and `Value` | Go and Python maps | Both types have text keys. A struct reads integer keys in CBOR |
-| CBOR bignums, decimals, UUIDs, sets and typed arrays as typed fields | Go, Rust, cbor2, cbor-x | `cbor.Raw` holds them, and a `Value` keeps them as native items |
-| CBOR `undefined` for null | JavaScript encoders; no encoder is verified to write it by default | It is not null in the data model |
+| CBOR bignums, decimals, UUIDs, sets and typed arrays other than a `Uint8Array` (tag 64) as typed fields | Go, Rust, cbor2, cbor-x | `cbor.Raw` holds them, and a `Value` keeps them as native items |
+| CBOR `undefined` for null | JavaScript encoders. None is verified to write it by default | It is not null in the data model |
 | A float `1.0` for an integer in MessagePack and CBOR | msgpack-python, when the program holds a float | The format has integers, and its encoders use them |
 | The old raw family of MessagePack for bytes | msgpack-python with `use_bin_type=False` | Its bytes are text or not, and only the program knows |
 | A lone surrogate, and text that is not UTF-8 | Python, `std.zon` | It has no UTF-8 form. A `ByteString` takes the ZON one |

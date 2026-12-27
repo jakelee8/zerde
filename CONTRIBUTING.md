@@ -106,6 +106,8 @@ unknown field; for JSON and CBOR a value's failure points at the value's first b
 
 ## Corpus Tests
 
+A test that a format reads what another encoder writes holds the bytes of a real encoder. A comment names the encoder, its version and the call. The repository does not depend on the encoder.
+
 Corpus-based roundtrip tests live in `tests/corpus/bin`, `tests/corpus/bson`, `tests/corpus/cbor`, `tests/corpus/json`, `tests/corpus/msgpack`, `tests/corpus/toml`, `tests/corpus/yaml`, and `tests/corpus/zon`.
 Each fixture is treated as a canonical source file: parse it into a typed value, serialize it back out, and require an exact byte-for-byte match.
 The corpora are feature-first, so fixture names should describe the wire shape being exercised rather than one shared app schema.
@@ -158,6 +160,7 @@ Examples:
 - make sure `zig fmt --check build.zig src bin examples bench/*.zig tests/*.zig tests/compile_fail tests/jcs` passes
 - run the relevant benchmark if you changed benchmarked code
 - update the relevant docs when workflow or capabilities change
+- put a change that breaks a caller under `### Breaking` in `CHANGELOG.md`, and remove the old name in the same change, without an alias
 - keep corpus fixtures and corpus support code aligned when adding new roundtrip suites
 - keep `AGENTS.md` current when repo conventions or contributor workflow change
 
