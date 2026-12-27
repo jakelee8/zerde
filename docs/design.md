@@ -7,7 +7,7 @@ Why zerde reads, writes and refuses what it does, for a reader who wants to chan
 - **A read takes each well-formed spelling of a value when the declared type leaves one meaning for it,** except the [inputs that stay refused](#inputs-that-stay-refused). A write puts out one spelling. A spelling with two meanings is never guessed: the type or the call states which one is meant.
 - **A strict CBOR read keeps one encoding for each value,** so it takes none of the other spellings. The resumable reads are strict CBOR.
 - **The kind of the next token selects the spelling.** There is no second try, so the usual spelling pays nothing for the others.
-- **What a format cannot do is a compile error at the call** where the type shows it, and not a run-time error. Two older checks still come at run time: the root of a TOML or BSON document that is not a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`), and a float wider than 64 bits in BSON (`error.UnsupportedType`).
+- **What a format cannot do is a compile error at the call** where the type shows it, and not a run-time error. Two checks come at run time: the root of a TOML or BSON document that is not a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`), and a float wider than 64 bits in CBOR, MessagePack, BSON and the binary format (`error.UnsupportedType`).
 - **What a value means is a serde option, for every format.** The config of a format holds its syntax and its limits. An option that a type states holds for its reads and its writes alike.
 - **The rule of a type is read in one place.** An option about lists, maps or bytes that a type states reaches up to the next struct or union, which has its own `serde`. No type around it changes it.
 
