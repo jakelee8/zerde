@@ -171,3 +171,5 @@ git push origin main --follow-tags
 ```
 
 The release workflow only publishes tags whose commit is reachable from `main`.
+
+The first release of this fork also changes `version` and `fingerprint` in `build.zig.zon`, and keeps the name `zerde`. Zig asks a fork of a maintained project for a fingerprint of its own. Until that release the fingerprint is that of the original.

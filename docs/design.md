@@ -1,0 +1,61 @@
+# Design decisions
+
+Why zerde reads, writes and refuses what it does, for a reader who wants to change it. What each option and format does is in [schema.md](schema.md), [formats.md](formats.md) and [streaming.md](streaming.md).
+
+## Rules for every format
+
+- **A read takes each well-formed spelling of a value when the declared type leaves one meaning for it.** A write puts out one spelling. A spelling with two meanings is never guessed: the type or the call states which one is meant.
+- **A strict CBOR read keeps one encoding for each value,** so it takes none of the other spellings. The resumable reads are strict CBOR.
+- **The kind of the next token selects the spelling.** There is no second try, so the usual spelling pays nothing for the others.
+- **What a format cannot do is a compile error at the call** where the type shows it, and not a run-time error.
+- **What a value means is a serde option, for every format.** The config of a format holds its syntax and its limits. An option that a type states holds for its reads and its writes alike.
+- **The rule of a type is read in one place.** An option about lists, maps or bytes that a type states reaches up to the next struct or union, which has its own `serde`. No type around it changes it.
+
+## Decisions and their reasons
+
+| Subject | Decision | Reason |
+|---|---|---|
+| `null` for a list or map | Read as empty, unless `deny_null_lists` is stated | Go writes null for each nil slice and map |
+| Bytes in JSON | No default encoding | Encoders disagree (base64, base64url, a list of numbers), and a wrong guess gives wrong data without an error |
+| `bytes` of a call | Fills in for the types that state none | Replacing the choice of a type would make that type's format wrong without an error |
+| Times and native items in `Value` | Two variants, `timestamp` and `native` | A time has a meaning in every format. An ObjectId has none outside BSON |
+| `Timestamp` | One integer of nanoseconds | No value of it is invalid |
+| Deterministic CBOR write of a time | The text, without tag 0 | The strict encoding has no tags, and every strict check rests on that |
+| Tagged union in CBOR | A definite map of one entry, in every write | serde reads a union over ciborium from such a map only |
+| `max_items` | No bound by default | Memory grows in proportion to the input, so a bound on bytes bounds it |
+| Limits in TOML and YAML | Checked at run time in every read | One check where a string enters the document counts its decoded bytes and reports the first string that is too long. A parser compiled for each config would be a second copy in a program with several configs |
+| Declared default in a wire read | A compile error when no write takes it | A read then never blames the input for a default, and the layout has the same facts whether `decode` or `toWire` made it |
+| `SortedMap` | A kind of its own in `reflect.Kind` | A walk that takes it for a list of structs counts a container that no read opens |
+| Wire decoder | Holds no address inside itself | A program can move it between two calls |
+
+## Rejected alternatives
+
+- **An option in each read config that refuses null.** Six formats would hold one rule, and each reader would need it as a compile-time parameter.
+- **A second function that writes the wire layout and copies.** The caller would choose between two, and one of them could give a span outside the region.
+- **A flag for each format that says which unions it can write.** The walk needs no such list, because every self-describing format has the calls.
+- **TOML tables for unions.** The pass that writes a member would depend on its value. The reader takes both forms.
+- **A field's default in place of a null.** The input stated a value, and Go means the empty list.
+- **Base64 as the JSON default.** A program whose peer writes another form would read wrong data without an error.
+- **`Timestamp` with seconds and nanoseconds.** The two fields allow a value with more than a second of nanoseconds, which every use would have to check.
+- **A `native` variant alone in `Value`.** A program could not write a time without choosing a format.
+- **A tag 0 in the deterministic encoding.** Every strict check would have to know one tag, and a strict reader without the field would refuse the item.
+
+## Inputs that stay refused
+
+Common encoders write each of these. The table gives the reason to refuse it, and the way out where there is one.
+
+| Input | Written by | Reason |
+|---|---|---|
+| YAML anchors and aliases | PyYAML and js-yaml, by default, for an object used twice | A short text can stand for a value of exponential size, so a read would need a bound on the expansion |
+| YAML tags other than `!!binary` | serde_yaml, for a variant. PyYAML's `yaml.dump`, for Python types | The tag names a type of one program or language |
+| Several documents in one input | PyYAML `safe_dump_all`, `mongodump` | A caller splits the documents |
+| `NaN` and `Infinity` in JSON | Python `json` | RFC 8259 section 6 has no such numbers |
+| `null` for a float field | serde_json and JavaScript, for NaN and infinity | It can stand for three values. `?f64` reads it |
+| A JSON integer beyond `i128` in a `Value` | Python | `Value` has no wider integer. A typed field can be wider |
+| Integer and binary keys in `SortedMap` and `Value` | Go and Python maps | Both types have text keys. A struct reads integer keys in CBOR |
+| CBOR bignums, decimals, UUIDs, sets and typed arrays as typed fields | Go, Rust, cbor2, cbor-x | `cbor.Raw` holds them, and a `Value` keeps them as native items |
+| CBOR `undefined` for null | JavaScript encoders; no encoder is verified to write it by default | It is not null in the data model |
+| A float `1.0` for an integer in MessagePack and CBOR | msgpack-python, when the program holds a float | The format has integers, and its encoders use them |
+| The old raw family of MessagePack for bytes | msgpack-python with `use_bin_type=False` | Its bytes are text or not, and only the program knows |
+| A lone surrogate, and text that is not UTF-8 | Python, `std.zon` | It has no UTF-8 form. A `ByteString` takes the ZON one |
+| Unsorted keys, long heads, wide floats and undeclared members in a resumable read | CBOR encoders without a deterministic mode | The read is strict CBOR. Its memory is bounded because it keeps no record of keys |
