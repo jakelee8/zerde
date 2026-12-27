@@ -353,6 +353,9 @@ test "a checked struct that holds a text is no fault in a stream read where max_
     // The root, the middle and the checked struct are three levels; a read at two never gets to it.
     const Stream = wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 2 } });
     try std.testing.expect(@sizeOf(Stream) > 0);
+    // At one, the checked struct itself is out of reach.
+    const Shallow = wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 1 } });
+    try std.testing.expect(@sizeOf(Shallow) > 0);
 }
 
 test "the stream check walk stops at max_depth in a type that recurses" {
