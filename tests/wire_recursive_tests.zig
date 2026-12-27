@@ -313,3 +313,13 @@ test "a type that holds another twice at each of many levels has sizes and resum
     const filled = try write.fill(.{ .x = &.{}, .y = &.{} }, &window);
     try std.testing.expectEqualSlices(u8, input, window[0..filled.len]);
 }
+
+test "a recursive type is charged one time for each level of max_depth and no further" {
+    const Capped = struct {
+        kids: []const @This(),
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .kids = .{ .max_len = 2 } } };
+    };
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_depth = 4 } };
+    // The lists at depth 1 (one) and at depth 3 (two) each hold two spans of 8 bytes. A list at depth 5 is past `max_depth`.
+    try std.testing.expectEqual(@as(usize, 3 * (2 * 8 + 3) + 256), (comptime wire.sizes(.{ .whole = zerde.cbor }, Capped, .{}, cfg)).output);
+}
