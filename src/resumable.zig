@@ -61,8 +61,8 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
         const Self = @This();
 
         /// The smallest window `fill` can make progress in: the largest token the schema writes, which is a
-        /// number or a head and the longest field name, escaped.
-        pub const min_window: usize = typed.atomic_room + 6 * longestKey(T, serde_cfg, .write, &.{}) + 7;
+        /// head and the longest field name, escaped, or an integer of the widest type.
+        pub const min_window: usize = @max(typed.atomic_room + 6 * longestKey(T, serde_cfg, .write, &.{}) + 7, widestInteger(T, &.{}));
 
         pub fn init() Self {
             return .{ .serializer = Format.serializer(@as(*std.Io.Writer, undefined), format_cfg) };
@@ -114,6 +114,24 @@ fn longestKey(comptime T: type, comptime cfg: anytype, comptime hooks: reflect.H
         }
         for (reflect.inside(T, hooks)) |value| longest = @max(longest, longestKey(value.type, cfg, hooks, inner));
         break :blk longest;
+    };
+}
+
+/// The most room that an integer a write of a `T` can meet takes (`typed.integerRoom`), looking through every type it reaches:
+/// an integer, the backing integer of a packed struct and the number of an enum. `path` is as in `longestKey`.
+fn widestInteger(comptime T: type, comptime path: []const type) usize {
+    @setEvalBranchQuota(1_000_000);
+    inline for (path) |Seen| if (Seen == T) return 0;
+    const inner = path ++ &[_]type{T};
+    return comptime blk: {
+        if (meta.isPacked(T)) break :blk typed.integerRoom(meta.PackedInt(T));
+        var widest: usize = switch (@typeInfo(T)) {
+            .int, .comptime_int => typed.integerRoom(T),
+            .@"enum" => |info| typed.integerRoom(info.tag_type),
+            else => 0,
+        };
+        for (reflect.inside(T, .write)) |value| widest = @max(widest, widestInteger(value.type, inner));
+        break :blk widest;
     };
 }
 

@@ -399,6 +399,13 @@ pub const resume_max_depth = 128;
 /// `keyRoom` counts.
 pub const atomic_room = 64;
 
+/// The room a window must have for a token of the integer type `T`: its digits, a sign and two quotes, and `atomic_room` at
+/// least. A `comptime_int` has no width, and its value is known when the write is compiled.
+pub fn integerRoom(comptime T: type) usize {
+    if (T == comptime_int) return atomic_room;
+    return @max(atomic_room, meta.decimalDigits(T) + 3);
+}
+
 /// Marks a write that is not resumable: every resume step compiles to nothing.
 pub const NoResume = struct {};
 
@@ -535,7 +542,7 @@ fn serializeValue(
     }
     // A packed struct is its backing integer, as an enum is its number under `enum_repr = .integer`.
     if (comptime meta.isPacked(T)) {
-        try reserveRoom(rc, atomic_room);
+        try reserveRoom(rc, integerRoom(meta.PackedInt(T)));
         try serializer.emitInteger(meta.packedToInt(T, value));
         return;
     }
@@ -545,7 +552,7 @@ fn serializeValue(
             try serializer.emitBool(value);
         },
         .int, .comptime_int => {
-            try reserveRoom(rc, atomic_room);
+            try reserveRoom(rc, integerRoom(T));
             try serializer.emitInteger(value);
         },
         .float, .comptime_float => {
@@ -574,8 +581,9 @@ fn serializeValue(
                 }
             }
         },
-        .@"enum" => {
-            try reserveRoom(rc, atomic_room + 6 * longestEnumName(@typeInfo(T).@"enum"));
+        .@"enum" => |info| {
+            // A name, or the number.
+            try reserveRoom(rc, @max(atomic_room + 6 * longestEnumName(info), integerRoom(info.tag_type)));
             if (comptime meta.effectiveEnumRepr(T, cfg) == .integer) {
                 try serializer.emitInteger(@backingInt(value));
             } else if (isUnnamed(T, value)) {

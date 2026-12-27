@@ -197,6 +197,16 @@ fn checkByPosition(comptime T: type) void {
     }
 }
 
+/// The decimal digits of the largest magnitude of the integer type `T`.
+pub fn decimalDigits(comptime T: type) usize {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        const info = @typeInfo(T).int;
+        const largest = if (info.signedness == .signed) -std.math.minInt(T) else std.math.maxInt(T);
+        return std.fmt.comptimePrint("{d}", .{largest}).len;
+    }
+}
+
 // ---- packed structs -----------------------------------------------------------------------------------------------
 
 /// A `packed struct` is a scalar on the wire of every format: its backing integer (`PackedInt`), as an enum is its number

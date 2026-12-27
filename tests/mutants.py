@@ -750,7 +750,7 @@ MUTANTS = [
     ("meta.zig", ".@\"struct\" => if (isPacked(FieldType)) checkPacked(FieldType),", ".@\"struct\" => {},"),
     ("meta.zig", ".@\"union\" => @compileError(\"a packed union has no checked form", ".@\"union\" => if (false) @compileError(\"a packed union has no checked form"),
     ("meta.zig", ".int => if (isTargetSized(FieldType)) {", ".int => if (false) {"),
-    ("typed.zig", "    if (comptime meta.isPacked(T)) {\n        try reserveRoom(rc, atomic_room);", "    if (false) {\n        try reserveRoom(rc, atomic_room);"),
+    ("typed.zig", "    if (comptime meta.isPacked(T)) {\n        try reserveRoom(rc, integerRoom(meta.PackedInt(T)));", "    if (false) {\n        try reserveRoom(rc, integerRoom(meta.PackedInt(T)));"),
     ("typed.zig", "    if (comptime meta.isPacked(T)) {\n        dest.* = try s.scalar(T, try meta.packedFromInt(", "    if (false) {\n        dest.* = try s.scalar(T, try meta.packedFromInt("),
     ("typed.zig", "meta.PackedInt(T), deserializer)));\n        try s.check(T, allocator, dest);", "meta.PackedInt(T), deserializer)));"),
     ("typed.zig", "if (comptime meta.isPacked(T)) @compileError(\"bounds do not apply to a packed struct", "if (false) @compileError(\"bounds do not apply to a packed struct"),
@@ -2062,6 +2062,16 @@ MUTANTS = [
     ("wire.zig", "(kind == .text or kind == .byte_string) and held.depth", "(kind == .text) and held.depth"),
     ("wire.zig", "(kind == .text or kind == .byte_string) and held.depth", "(kind == .byte_string) and held.depth"),
     ("wire.zig", " and held.depth + reflect.levels(held.type) <= max_depth) return true;", ") return true;"),
+    # The room that an integer takes in a window of a resumable write.
+    ("typed.zig", "return @max(atomic_room, meta.decimalDigits(T) + 3);", "return atomic_room;"),
+    ("typed.zig", "try reserveRoom(rc, integerRoom(meta.PackedInt(T)));", "try reserveRoom(rc, atomic_room);"),
+    ("typed.zig", "try reserveRoom(rc, integerRoom(T));", "try reserveRoom(rc, atomic_room);"),
+    ("typed.zig", "@max(atomic_room + 6 * longestEnumName(info), integerRoom(info.tag_type))", "atomic_room + 6 * longestEnumName(info)"),
+    ("resumable.zig", " + 7, widestInteger(T, &.{}));", " + 7, 0);"),
+    ("resumable.zig", "if (meta.isPacked(T)) break :blk typed.integerRoom(meta.PackedInt(T));", "if (meta.isPacked(T)) break :blk 0;"),
+    ("resumable.zig", ".int, .comptime_int => typed.integerRoom(T),", ".int, .comptime_int => 0,"),
+    ("resumable.zig", ".@\"enum\" => |info| typed.integerRoom(info.tag_type),", ".@\"enum\" => 0,"),
+    ("resumable.zig", "for (reflect.inside(T, .write)) |value| widest = @max(widest, widestInteger(value.type, inner));", "_ = inner;", "var widest: usize = switch", "const widest: usize = switch"),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name
