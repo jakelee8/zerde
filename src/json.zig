@@ -228,12 +228,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             }
         }
 
-        /// Where the writer is in an extras object (see `beginExtras`): `pos` is where the next member starts, or the end of `bytes`
-        /// when there is none.
-        pub const ExtrasCursor = struct {
-            bytes: []const u8,
-            pos: usize,
-        };
+        pub const ExtrasCursor = ExtrasText;
 
         /// Starts walking an extras object: JSON text as a read leaves it, `{"key":value,...}`. A canonical write requires it to be
         /// canonical already (`error.NonCanonicalJson`), so that its members come in order; `serializeCanonical` canonicalizes it.
@@ -252,34 +247,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             } else {
                 try verifyText(bytes, outer);
             }
-            var parser: Parser = .{ .input = text };
-            parser.skipWhitespace();
-            if (parser.consume() != '{') return error.UnexpectedToken;
-            return .{ .bytes = text, .pos = parser.index };
-        }
-
-        /// The member at the cursor, or null when the object has no more.
-        fn peekExtra(cursor: *const ExtrasCursor) !?ExtraMember {
-            if (cursor.pos >= cursor.bytes.len) return null;
-            var parser: Parser = .{ .input = cursor.bytes, .index = cursor.pos };
-            parser.skipWhitespace();
-            if (parser.peek() == '}') return null;
-            const key_start = parser.index;
-            try parser.skipStringTrusted();
-            const key = cursor.bytes[key_start..parser.index];
-            parser.skipWhitespace();
-            if (parser.consume() != ':') return error.UnexpectedToken;
-            parser.skipWhitespace();
-            const value_start = parser.index;
-            try parser.skipValueTrusted(0);
-            const value = cursor.bytes[value_start..parser.index];
-            parser.skipWhitespace();
-            const next: usize = switch (parser.consume() orelse return error.UnexpectedEndOfInput) {
-                ',' => parser.index,
-                '}' => cursor.bytes.len,
-                else => return error.UnexpectedToken,
-            };
-            return .{ .key = key, .value = value, .next = next };
+            return openExtras(text);
         }
 
         /// Writes the member and moves the cursor past it.
@@ -309,12 +277,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         /// repeat a declared member.
         pub fn finishExtras(self: *Self, cursor: *ExtrasCursor, comptime declared: []const meta.FieldKey) !void {
             while (try peekExtra(cursor)) |member| {
-                inline for (declared) |field| {
-                    switch (field) {
-                        .text => |name| if (rawKeyIs(member.key, name)) return error.DuplicateField,
-                        .integer => {},
-                    }
-                }
+                try refuseDeclared(member.key, declared);
                 try self.takeExtra(cursor, member);
             }
         }
@@ -486,8 +449,10 @@ pub fn JsonDeserializer(comptime Config: type) type {
         parser: Parser,
         owns_input: bool,
         can_borrow_strings: bool,
-        /// A word the caller keeps with the deserializer, for decode hooks to read (`PullReader.userData`).
+        /// A word the caller keeps with the deserializer, for its own decode hooks to read (`PullReader.userData`).
         user_data: usize = 0,
+        /// The memory that the spans of a `wire.Hooked` field point into (`PullReader.wireMemory`).
+        wire_memory: ?*const @import("wire.zig").Memory = null,
         /// Where the key of the last member `nextObjectFieldIndex` called unknown starts.
         last_key: usize = 0,
         stack: [meta.max_nesting]ReadContainer = undefined,
@@ -1055,10 +1020,14 @@ pub fn PullReader(comptime Config: type) type {
             return value;
         }
 
-        /// The caller's word set on the deserializer (`user_data`), such as the base address of the
-        /// spans a wire type writes.
+        /// The caller's word set on the deserializer (`user_data`), for its own hooks.
         pub fn userData(self: *const Self) usize {
             return self.d.user_data;
+        }
+
+        /// The memory set on the deserializer (`wire_memory`), which a `wire.Hooked` field places its value in.
+        pub fn wireMemory(self: *const Self) ?*const @import("wire.zig").Memory {
+            return self.d.wire_memory;
         }
 
         /// The next event, or null after the value is complete.
@@ -2417,6 +2386,66 @@ fn quotedName(comptime name: []const u8) []const u8 {
 /// A member of an extras object being written: its key literal and value text, and where the next member starts.
 const ExtraMember = struct { key: []const u8, value: []const u8, next: usize };
 
+/// Where a write is in an extras object: `pos` is where the next member starts, or the end of `bytes` when there is none.
+const ExtrasText = struct {
+    bytes: []const u8,
+    pos: usize,
+};
+
+/// The cursor at the first member of `text`, which a check of JSON has passed: `error.UnexpectedToken` when it is no object.
+fn openExtras(text: []const u8) !ExtrasText {
+    var parser: Parser = .{ .input = text };
+    parser.skipWhitespace();
+    if (parser.consume() != '{') return error.UnexpectedToken;
+    return .{ .bytes = text, .pos = parser.index };
+}
+
+/// The member at the cursor, or null when the object has no more.
+fn peekExtra(cursor: *const ExtrasText) !?ExtraMember {
+    if (cursor.pos >= cursor.bytes.len) return null;
+    var parser: Parser = .{ .input = cursor.bytes, .index = cursor.pos };
+    parser.skipWhitespace();
+    if (parser.peek() == '}') return null;
+    const key_start = parser.index;
+    try parser.skipStringTrusted();
+    const key = cursor.bytes[key_start..parser.index];
+    parser.skipWhitespace();
+    if (parser.consume() != ':') return error.UnexpectedToken;
+    parser.skipWhitespace();
+    const value_start = parser.index;
+    try parser.skipValueTrusted(0);
+    const value = cursor.bytes[value_start..parser.index];
+    parser.skipWhitespace();
+    const next: usize = switch (parser.consume() orelse return error.UnexpectedEndOfInput) {
+        ',' => parser.index,
+        '}' => cursor.bytes.len,
+        else => return error.UnexpectedToken,
+    };
+    return .{ .key = key, .value = value, .next = next };
+}
+
+/// Refuses the literal `key` of an extras member that is a declared member's name.
+fn refuseDeclared(key: []const u8, comptime declared: []const meta.FieldKey) error{DuplicateField}!void {
+    inline for (declared) |field| {
+        switch (field) {
+            .text => |name| if (rawKeyIs(key, name)) return error.DuplicateField,
+            .integer => {},
+        }
+    }
+}
+
+/// Checks the extras of a struct as a write of it does, for what keeps the bytes (`wire.toWire`): the object `text` inside
+/// `depth` open containers, those around the struct's own, and `declared`, the keys of its members. No text is no member.
+pub fn verifyExtras(text: []const u8, depth: usize, comptime declared: []const meta.FieldKey) !void {
+    if (text.len == 0) return;
+    try verifyText(text, depth);
+    var cursor = try openExtras(text);
+    while (try peekExtra(&cursor)) |member| {
+        try refuseDeclared(member.key, declared);
+        cursor.pos = member.next;
+    }
+}
+
 /// One member collected for an extras field: its key in `extra_keys`, its value in the input.
 const ExtraEntry = struct { key_start: usize, key_len: usize, value_start: usize, value_end: usize };
 
@@ -2533,7 +2562,7 @@ fn effectiveBorrowStrings(cfg: anytype) bool {
 /// Checks, without allocating, that `text` is exactly one JSON value (whitespace around it allowed)
 /// that the writer may put out as it is inside `depth` open containers: well-formed, strings valid, nesting within 128
 /// with those around it. A repeated member name is not looked for: that needs an allocation.
-fn verifyText(text: []const u8, depth: usize) !void {
+pub fn verifyText(text: []const u8, depth: usize) !void {
     var parser: Parser = .{ .input = text, .checked = true };
     try parser.skipValueTrusted(depth);
     parser.skipWhitespace();

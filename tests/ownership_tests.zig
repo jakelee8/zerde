@@ -244,13 +244,13 @@ test "a wire read of a writable string field keeps the span, so the regions of t
         pub const serde = .{ .deny_unknown_fields = true };
     };
     const read = .{ .limits = .{ .max_input_bytes = 64, .max_string_len = 32 } };
-    const sizes = comptime wire.regionSizes(zerde.cbor, T, .{}, read);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, T, .{}, read);
     var region: Region = .{};
     const input = "\xa1\x61s\x65hello";
     @memcpy(region.bytes[0..input.len], input);
     const at = 1024;
     var scratch: [sizes.scratch]u8 = undefined;
-    const decoded = try wire.decodeInto(zerde.cbor, T, region.bytes[at..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, read);
+    const decoded = try wire.decode(zerde.cbor, T, region.bytes[at..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, read);
     try std.testing.expectEqualStrings("hello", try region.memory().bytesOf(decoded.value.s));
     // The span names the input's own bytes: a copy would take output that no size counts.
     try std.testing.expectEqual(@as(u32, input.len - 5), decoded.value.s.offset);
@@ -266,7 +266,8 @@ test "a hooked wire type takes a string default in a borrowing read" {
     var d = try zerde.json.sliceDeserializer(fixed.allocator(), region.bytes[0..input.len], .{});
     defer d.deinit(fixed.allocator());
     d.can_borrow_strings = true;
-    d.user_data = region.base();
+    const memory = region.memory();
+    d.wire_memory = &memory;
     const holder = try zerde.typed.deserialize(Holder, fixed.allocator(), &d, .{});
     try std.testing.expectEqualStrings("default", try region.memory().bytesOf(holder.inner.value.name));
 }

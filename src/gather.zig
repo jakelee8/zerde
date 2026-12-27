@@ -17,7 +17,9 @@ const typed = @import("typed.zig");
 const cbor = @import("cbor.zig");
 const wire = @import("wire.zig");
 
-pub const Ref = cbor.GatherRef;
+/// One byte string or `Raw` that a gather write left out of its output: the skeleton has the head, and `len` bytes are to be
+/// inserted at `skeleton_offset`, which are at `offset` from the base address the write was given.
+pub const Ref = extern struct { skeleton_offset: u32, offset: u32, len: u32 };
 
 /// The skeleton and the references of a frame, in output order.
 pub const Gathered = struct {

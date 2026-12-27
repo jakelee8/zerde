@@ -176,8 +176,8 @@ test "a packed struct with a check is checked on every read, and one with hooks 
     // Wire: the decode, and the check of a value that came from outside.
     var region: Region = .{};
     var arena = std.heap.FixedBufferAllocator.init(&region.bytes);
-    try std.testing.expectError(error.LowAboveHigh, wire.decode(zerde.json, Doc, &arena, region.base(), "{\"range\":18}", .{}, .{}));
-    const sink: wire.WireSink = .{ .base = 0, .memory = region.memory(), .arena = &arena };
+    try std.testing.expectError(error.LowAboveHigh, support.decodeArena(zerde.json, Doc, &arena, region.base(), "{\"range\":18}", .{}, .{}));
+    const sink: wire.WireSink = .{ .memory = region.memory(), .arena = &arena };
     try std.testing.expectError(error.LowAboveHigh, sink.check(PackedChecked, arena.allocator(), &@as(u8, 0x12)));
     try sink.check(PackedChecked, arena.allocator(), &@as(u8, 0x21));
     // A hook wins over the integer form.
@@ -198,7 +198,7 @@ test "a packed struct on the wire is its backing integer, widened, and fromWire 
     var region: Region = .{};
     const memory = region.memory();
     const flags: PackedFlags = .{ .read = true, .level = 6 };
-    const as_wire = try wire.toWire(PackedFlags, arena_state.allocator(), region.base(), flags);
+    const as_wire = try support.toWire(PackedFlags, arena_state.allocator(), region.memory(), flags);
     try std.testing.expectEqual(@as(u8, @backingInt(flags)), as_wire);
     try std.testing.expectEqual(flags, try wire.fromWire(PackedFlags, null, arena_state.allocator(), memory, as_wire));
     // A set padding bit, an exhaustive enum's unnamed pattern, the same one nested.
@@ -212,7 +212,7 @@ test "a packed struct on the wire is its backing integer, widened, and fromWire 
     try std.testing.expectEqual(PackedNegative{ .a = -4 }, try wire.fromWire(PackedNegative, null, arena_state.allocator(), memory, -4));
     // A negative backing value through the wire and back.
     const negative: PackedSigned = .{ .low = 1, .high = -2 };
-    const negative_wire = try wire.toWire(PackedSigned, arena_state.allocator(), region.base(), negative);
+    const negative_wire = try support.toWire(PackedSigned, arena_state.allocator(), region.memory(), negative);
     try std.testing.expect(negative_wire < 0);
     try std.testing.expectEqual(negative, try wire.fromWire(PackedSigned, null, arena_state.allocator(), memory, negative_wire));
 }
@@ -237,7 +237,7 @@ test "a packed struct decodes into the wire layout in every wire format and in a
         @memcpy(region.bytes[0..len], out.written());
         var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..]);
         const cfg = if (Format == zerde.cbor) read else .{ .limits = .{ .max_string_len = 16, .max_items = 16 } };
-        const decoded = try wire.decode(Format, Doc, &arena, region.base(), region.bytes[0..len], .{}, cfg);
+        const decoded = try support.decodeArena(Format, Doc, &arena, region.base(), region.bytes[0..len], .{}, cfg);
         try std.testing.expectEqual(@as(u8, @backingInt(value.flags)), decoded.flags);
         try std.testing.expectEqual(@as(i32, @backingInt(value.signed)), decoded.signed);
         var back_arena = std.heap.ArenaAllocator.init(allocator);
@@ -278,8 +278,8 @@ test "a packed struct has its own reflection kind and no members, and a region t
     };
     const read = .{ .limits = .{ .max_string_len = 8, .max_items = 32 } };
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
-        const packed_sizes = comptime wire.regionSizes(Format, WithPacked, .{}, read);
-        const int_sizes = comptime wire.regionSizes(Format, WithInt, .{}, read);
+        const packed_sizes = comptime wire.sizes(.{ .whole = Format }, WithPacked, .{}, read);
+        const int_sizes = comptime wire.sizes(.{ .whole = Format }, WithInt, .{}, read);
         try std.testing.expectEqual(int_sizes, packed_sizes);
     }
     try std.testing.expectEqual(@sizeOf(wire.Wire(WithInt)), @sizeOf(wire.Wire(WithPacked)));
@@ -327,7 +327,7 @@ test "a packed struct with an inferred backing integer round trips and is refuse
     var region: Region = .{};
     const memory = region.memory();
     const good: PackedInferred = .{ .a = 1, .b = 2 };
-    const as_wire = try wire.toWire(PackedInferred, arena_state.allocator(), region.base(), good);
+    const as_wire = try support.toWire(PackedInferred, arena_state.allocator(), region.memory(), good);
     try std.testing.expectEqual(@as(u8, 0x21), as_wire);
     try std.testing.expectEqual(good, try wire.fromWire(PackedInferred, null, arena_state.allocator(), memory, as_wire));
     try std.testing.expectError(error.InvalidValue, wire.fromWire(PackedInferredPadded, null, arena_state.allocator(), memory, 2));
@@ -353,6 +353,9 @@ test "a checked struct that holds a text is no fault in a stream read where max_
     // The root, the middle and the checked struct are three levels; a read at two never gets to it.
     const Stream = wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 2 } });
     try std.testing.expect(@sizeOf(Stream) > 0);
+    // At one, the checked struct itself is out of reach.
+    const Shallow = wire.StreamResumable(Root, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 1 } });
+    try std.testing.expect(@sizeOf(Shallow) > 0);
 }
 
 test "the stream check walk stops at max_depth in a type that recurses" {

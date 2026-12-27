@@ -10,8 +10,8 @@ const Checked = struct {
     pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .item = .{ .max_len = 16, .validate = accept } } };
 };
 
-test "wire decodeInto" {
+test "wire decode" {
     var output: [64]u8 = undefined;
     var scratch: [64]u8 = undefined;
-    _ = try zerde.wire.decodeInto(zerde.cbor, Checked, &output, &scratch, 0, "", .{}, .{ .mode = zerde.cbor.Mode.strict });
+    _ = try zerde.wire.decode(zerde.cbor, Checked, &output, &scratch, 0, "", .{}, .{ .mode = zerde.cbor.Mode.strict });
 }

@@ -14,7 +14,7 @@ always copy.
 **Proposed design.**
 
 - When a gather write is on (the serializer's `gather` state, `src/cbor.zig`), `emitBytesPart` and `emitRawPart`
-  record a `GatherRef` for an item of at least `min_len` bytes and leave its bytes out, as `emitBytes` and `emitRaw` do.
+  record a `gather.Ref` for an item of at least `min_len` bytes and leave its bytes out, as `emitBytes` and `emitRaw` do.
 - A full refs slice is `error.WindowFull`, so the caller drains the refs with the window.
 - `resumable.Writer.fill` returns the window's refs, each with a `skeleton_offset` relative to the window.
 
@@ -70,20 +70,10 @@ now borrows from the input, which is gone by then.
 **Acceptance.** For every cut and pair of cuts of the corpus inputs, the read gives the value or the error of the whole
 read.
 
-## (e) A wire decoder that can move between calls
-
-**Problem.** `resumable.Decoder` can move between two chunks, and `wire.Resumable` cannot: `ResumableIn.init` (`src/wire.zig`) sets it up in place,
-because it stores `&self.regions` and `&self.arena`. A host that keeps many uploads in flight cannot copy its state out and back.
-
-**Design.** Item 15 of `plans/redesign.md`.
-
-**Acceptance.** A test moves the state (a `@memcpy` to another address) between every pair of chunks and gets the value
-of the whole read.
-
 ## (f) `SortedMap` keys in positions mode
 
 **Problem.** In positions mode (`wire.StreamResumable`), a `SortedMap` key is copied so that the next key can be compared
-with it. The bound charges each key `max_string_len` (`src/wire.zig`, `typedOwned`, the `zerde_sorted_entry` case). A
+with it. The bound charges each key `max_string_len` (`src/wire.zig`, `typedOwned`, the `sorted_map` case). A
 frame with many maps then needs a much larger region.
 
 **Proposed design.** Compare the next key with the previous one in the stream, by its position, without a copy.
@@ -91,7 +81,7 @@ frame with many maps then needs a much larger region.
 **Open questions.** The previous key may be in a chunk that is already gone. The comparison needs the reader to keep the
 key or a prefix-and-hash summary of it.
 
-**Acceptance.** `streamRegionSizes` drops the per-key charge. The sorted-map resumable tests pass at every cut.
+**Acceptance.** `wire.sizes(.stream, ...)` drops the per-key charge. The sorted-map resumable tests pass at every cut.
 
 ## (g) A differential property test of the canonical paths
 

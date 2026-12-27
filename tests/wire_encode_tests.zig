@@ -52,26 +52,21 @@ test "the output region holds the rebuild a check needs, and no less than the re
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         try zerde.serializeWith(Format, &out.writer, value, .{}, if (Format == zerde.cbor) .{ .deterministic = true } else .{});
-        const sizes = comptime wire.regionSizes(Format, CheckedRows, .{}, read);
+        const sizes = comptime wire.sizes(.{ .whole = Format }, CheckedRows, .{}, read);
         // The input first, then the output region at an aligned address: every span is an offset into this one buffer.
         var region: Region = .{};
         const input = region.bytes[0..out.written().len];
         @memcpy(input, out.written());
         const output = region.bytes[std.mem.alignForward(usize, input.len, 16)..];
         var scratch: [1024]u8 = undefined;
-        const decoded = try wire.decodeInto(Format, CheckedRows, output[0..sizes.output], scratch[0..sizes.scratch], region.base(), input, .{}, read);
+        const decoded = try wire.decode(Format, CheckedRows, output[0..sizes.output], scratch[0..sizes.scratch], region.base(), input, .{}, read);
         // The rebuild of all 64 rows follows the read, in the same region.
         const peak = checkPeak(decoded.used, 64);
         try std.testing.expect(peak <= sizes.output);
         // Without the rebuild's term the region is smaller than the peak: the read's own bytes and the slack are not enough.
         try std.testing.expect(decoded.used + 256 < peak);
-        _ = try wire.decodeInto(Format, CheckedRows, output[0..peak], scratch[0..sizes.scratch], region.base(), input, .{}, read);
-        try std.testing.expectError(error.OutOfMemory, wire.decodeInto(Format, CheckedRows, output[0 .. peak - 1], scratch[0..sizes.scratch], region.base(), input, .{}, read));
-        // `decode` into one arena: the sum of the two regions is enough.
-        const total = comptime wire.maxArenaSize(Format, CheckedRows, .{}, read);
-        try std.testing.expectEqual(sizes.output + sizes.scratch, total);
-        var arena = std.heap.FixedBufferAllocator.init(output[0..total]);
-        _ = try wire.decode(Format, CheckedRows, &arena, region.base(), input, .{}, read);
+        _ = try wire.decode(Format, CheckedRows, output[0..peak], scratch[0..sizes.scratch], region.base(), input, .{}, read);
+        try std.testing.expectError(error.OutOfMemory, wire.decode(Format, CheckedRows, output[0 .. peak - 1], scratch[0..sizes.scratch], region.base(), input, .{}, read));
         // A check that fails is refused.
         const rejecting = checkedRows(63);
         out.clearRetainingCapacity();
@@ -79,21 +74,20 @@ test "the output region holds the rebuild a check needs, and no less than the re
         const bad_input = region.bytes[0..out.written().len];
         const bad_output = region.bytes[std.mem.alignForward(usize, bad_input.len, 16)..];
         @memcpy(bad_input, out.written());
-        try std.testing.expectError(error.EmptyRow, wire.decodeInto(Format, CheckedRows, bad_output[0..sizes.output], scratch[0..sizes.scratch], region.base(), bad_input, .{}, read));
+        try std.testing.expectError(error.EmptyRow, wire.decode(Format, CheckedRows, bad_output[0..sizes.output], scratch[0..sizes.scratch], region.base(), bad_input, .{}, read));
     }
 }
 
 test "the resumable regions hold the rebuild a check needs, at every cut of the input" {
     const rows = checkedRows(64);
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
-    const sizes = comptime wire.resumableRegionSizes(CheckedRows, .{}, read);
+    const sizes = comptime wire.sizes(.resumable, CheckedRows, .{}, read);
     const input = try deterministicBytes(CheckedRows, .{}, .{ .rows = &rows });
     defer allocator.free(input);
     var region: Region = .{};
     var peak: usize = 0;
     for (0..input.len + 1) |cut| {
-        var decoder: wire.Resumable(CheckedRows, .{}, read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.Resumable(CheckedRows, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input[0..cut]);
         _ = try decoder.feed(input[cut..]);
         const decoded = try decoder.finish();
@@ -102,15 +96,14 @@ test "the resumable regions hold the rebuild a check needs, at every cut of the 
     }
     try std.testing.expect(sizes.output < peak + 256 + 12 * 64);
     // In a region of the peak the decode succeeds, and one byte less is refused, at any cut.
-    var decoder: wire.Resumable(CheckedRows, .{}, read) = undefined;
-    decoder.init(region.bytes[0..peak], region.base());
+    var decoder: wire.Resumable(CheckedRows, .{}, read) = .init(region.bytes[0..peak], region.base());
     _ = try decoder.feed(input);
     _ = try decoder.finish();
-    decoder.init(region.bytes[0 .. peak - 1], region.base());
+    decoder = .init(region.bytes[0 .. peak - 1], region.base());
     try std.testing.expectError(error.OutOfMemory, decoder.feed(input));
     // And the stream form, where the strings stay in the stream: its struct holds text, so it has no check here, but the sizes of a
     // type without one are the lists, as before.
-    const bare = comptime wire.streamRegionSizes(struct {
+    const bare = comptime wire.sizes(.stream, struct {
         rows: []const u32,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .rows = .{ .max_len = 64 } } };
     }, .{}, read);
@@ -135,11 +128,10 @@ test "a check that reads only a Raw and a sorted map's keys works where the stri
     const entries = [_]zerde.SortedMap(u8).Entry{ .{ .key = "a", .value = 1 }, .{ .key = "bb", .value = 2 } };
     const input = try deterministicBytes(CheckedRaw, .{}, .{ .raw = .{ .bytes = &.{ 0x82, 0x01, 0x02 } }, .labels = .{ .entries = &entries }, .count = 3 });
     defer allocator.free(input);
-    const sizes = comptime wire.streamRegionSizes(CheckedRaw, .{}, read);
+    const sizes = comptime wire.sizes(.stream, CheckedRaw, .{}, read);
     var region: Region = .{};
     for (0..input.len + 1) |cut| {
-        var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input[0..cut]);
         _ = try decoder.feed(input[cut..]);
         const decoded = try decoder.finish();
@@ -150,8 +142,7 @@ test "a check that reads only a Raw and a sorted map's keys works where the stri
     defer allocator.free(wrong);
     const at = std.mem.indexOf(u8, wrong, "bb").?;
     wrong[at + 1] = 'c';
-    var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.StreamResumable(CheckedRaw, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
     try std.testing.expectError(error.KeysNotSeen, decoder.feed(wrong));
 }
 
@@ -200,12 +191,12 @@ test "the rebuild of a check is counted wherever the struct that declares it is"
     const checked = comptime CheckedBelow(CheckedRows);
     const plain = comptime CheckedBelow(CheckedPlain);
     inline for (checked, plain) |With, Without| {
-        const with = comptime wire.regionSizes(zerde.cbor, With, .{}, read);
-        const without = comptime wire.regionSizes(zerde.cbor, Without, .{}, read);
+        const with = comptime wire.sizes(.{ .whole = zerde.cbor }, With, .{}, read);
+        const without = comptime wire.sizes(.{ .whole = zerde.cbor }, Without, .{}, read);
         try std.testing.expectEqual(without.output + rebuild, with.output);
         try std.testing.expectEqual(without.scratch, with.scratch);
-        const resumable_with = comptime wire.resumableRegionSizes(With, .{}, read);
-        const resumable_without = comptime wire.resumableRegionSizes(Without, .{}, read);
+        const resumable_with = comptime wire.sizes(.resumable, With, .{}, read);
+        const resumable_without = comptime wire.sizes(.resumable, Without, .{}, read);
         try std.testing.expectEqual(resumable_without.output + rebuild, resumable_with.output);
     }
     // The largest rebuild bounds them all: two checks in one type cost the larger, not the sum.
@@ -220,8 +211,8 @@ test "the rebuild of a check is counted wherever the struct that declares it is"
         pub const serde = .{ .deny_unknown_fields = true };
     };
     try std.testing.expectEqual(
-        comptime wire.regionSizes(zerde.cbor, TwoPlain, .{}, read).output + rebuild,
-        comptime wire.regionSizes(zerde.cbor, Two, .{}, read).output,
+        comptime wire.sizes(.{ .whole = zerde.cbor }, TwoPlain, .{}, read).output + rebuild,
+        comptime wire.sizes(.{ .whole = zerde.cbor }, Two, .{}, read).output,
     );
 }
 
@@ -258,8 +249,8 @@ const RebuildPlain = struct {
 
 test "the rebuild of a check follows the typed layout of everything below the struct: lists in lists, arrays, optionals, unions and maps" {
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
-    const with = comptime wire.regionSizes(zerde.cbor, RebuildChecked, .{}, read);
-    const without = comptime wire.regionSizes(zerde.cbor, RebuildPlain, .{}, read);
+    const with = comptime wire.sizes(.{ .whole = zerde.cbor }, RebuildChecked, .{}, read);
+    const without = comptime wire.sizes(.{ .whole = zerde.cbor }, RebuildPlain, .{}, read);
     // A list of text is a list of 16-byte slices that is rebuilt (3 of them); a list of u32 is not (it aliases).
     const tags = 3 * @sizeOf([]const u8) + @alignOf([]const u8) - 1;
     const groups = 4 * @sizeOf(RebuildTags) + @alignOf(RebuildTags) - 1 + 4 * tags;
@@ -281,7 +272,7 @@ test "the rebuild of a check follows the typed layout of everything below the st
     const small = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 10 } };
     try std.testing.expectEqual(
         10 * (@sizeOf(CheckedLine) + @alignOf(CheckedLine)),
-        comptime wire.regionSizes(zerde.cbor, Unbounded, .{}, small).output - wire.regionSizes(zerde.cbor, UnboundedPlain, .{}, small).output,
+        comptime wire.sizes(.{ .whole = zerde.cbor }, Unbounded, .{}, small).output - wire.sizes(.{ .whole = zerde.cbor }, UnboundedPlain, .{}, small).output,
     );
     // A type that recurses through a list is charged down to `max_depth`, a list at depth 1, 3 and 5 here: the innermost is 2 rows
     // of 16 bytes, and each list above holds two of the rows below it.
@@ -300,7 +291,7 @@ test "the rebuild of a check follows the typed layout of everything below the st
     const level = 2 * @sizeOf(Tree) + @alignOf(Tree) - 1;
     try std.testing.expectEqual(
         level + 2 * (level + 2 * level),
-        comptime wire.regionSizes(zerde.cbor, Tree, .{}, shallow).output - wire.regionSizes(zerde.cbor, TreePlain, .{}, shallow).output,
+        comptime wire.sizes(.{ .whole = zerde.cbor }, Tree, .{}, shallow).output - wire.sizes(.{ .whole = zerde.cbor }, TreePlain, .{}, shallow).output,
     );
 }
 
@@ -320,10 +311,10 @@ const enc_read = .{ .limits = .{ .max_string_len = 8, .max_items = 100 } };
 fn aliasedSet(region: *Region, arena: *std.heap.FixedBufferAllocator, rows: u32, per_row: u32) !wire.Wire(EncSet) {
     const pairs = try arena.allocator().alloc(wire.Wire(EncPair), per_row);
     for (pairs, 0..) |*pair, index| pair.* = .{ .a = @intCast(index), .b = 9 };
-    const inner = try wire.spanOf(region.base(), std.mem.sliceAsBytes(pairs));
+    const inner = try region.memory().spanOf(std.mem.sliceAsBytes(pairs));
     const spans = try arena.allocator().alloc(wire.Span, rows);
     for (spans) |*span| span.* = .{ .offset = inner.offset, .len = per_row };
-    const outer = try wire.spanOf(region.base(), std.mem.sliceAsBytes(spans));
+    const outer = try region.memory().spanOf(std.mem.sliceAsBytes(spans));
     return .{ .rows = .{ .offset = outer.offset, .len = rows } };
 }
 
@@ -333,7 +324,7 @@ test "encode takes no more of its arena than encodeArenaSize, and fails one byte
     // Four rows of four pairs, as the bounds allow, built from typed values.
     const row = [_]EncPair{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 }, .{ .a = 5, .b = 6 }, .{ .a = 7, .b = 8 } };
     const value: EncSet = .{ .rows = &.{ &row, &row, &row, &row } };
-    const w = try wire.toWire(EncSet, build.allocator(), region.base(), value);
+    const w = try support.toWire(EncSet, build.allocator(), region.memory(), value);
     const mem = region.memory();
     var expected: std.Io.Writer.Allocating = .init(allocator);
     defer expected.deinit();
@@ -405,7 +396,7 @@ fn nodeChain(region: *Region, arena: *std.heap.FixedBufferAllocator, count: usiz
     for (1..count) |_| {
         const node = try arena.allocator().alloc(wire.Wire(EncNode), 1);
         node[0] = next;
-        const span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(node));
+        const span = try region.memory().spanOf(std.mem.sliceAsBytes(node));
         next = .{ .kids = .{ .offset = span.offset, .len = 1 } };
     }
     return next;
@@ -434,11 +425,11 @@ test "encode refuses nesting past max_depth with the format's own error, also fo
     const text = json.written();
     @memcpy(region.bytes[8192..][0..text.len], text);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[16384..][0..8192]);
-    _ = try wire.decode(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 8 } });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.decode(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 7 } }));
+    _ = try support.decodeArena(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 8 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, support.decodeArena(zerde.json, EncNode, &arena, region.base(), region.bytes[8192..][0..text.len], .{}, .{ .limits = .{ .max_depth = 7 } }));
     // A node whose kids are the array that holds it: the recursion ends at the limit, at the default and at a small one.
     const self_array = try build.allocator().alloc(wire.Wire(EncNode), 1);
-    const self_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(self_array));
+    const self_span = try region.memory().spanOf(std.mem.sliceAsBytes(self_array));
     self_array[0] = .{ .kids = .{ .offset = self_span.offset, .len = 1 } };
     try std.testing.expectError(error.JsonNestingTooDeep, wire.encode(zerde.json, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{}));
     try std.testing.expectError(error.CborNestingTooDeep, wire.encode(zerde.cbor, EncNode, &spare, mem, self_array[0], &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3 } }));
@@ -450,8 +441,8 @@ test "encode refuses nesting past max_depth with the format's own error, also fo
     const maps = "{\"m\":{\"a\":{\"x\":1}}}";
     @memcpy(region.bytes[8192..][0..maps.len], maps);
     arena.reset();
-    const decoded = try wire.decode(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .limits = .{ .max_depth = 3, .max_items = 20 } });
-    try std.testing.expectError(error.JsonNestingTooDeep, wire.decode(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .limits = .{ .max_depth = 2, .max_items = 20 } }));
+    const decoded = try support.decodeArena(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .limits = .{ .max_depth = 3, .max_items = 20 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, support.decodeArena(zerde.json, Nested, &arena, region.base(), region.bytes[8192..][0..maps.len], .{}, .{ .limits = .{ .max_depth = 2, .max_items = 20 } }));
     out.clearRetainingCapacity();
     try wire.encode(zerde.json, Nested, &spare, mem, decoded, &out.writer, .{}, .{}, .{ .limits = .{ .max_depth = 3, .max_items = 20 } });
     try std.testing.expectEqualStrings(maps, out.written());
@@ -471,7 +462,7 @@ test "a scalar list needs no bound for encode, and is held to its max_len" {
     // Everything a span names is in the region.
     const xs = try build.allocator().dupe(u32, &.{ 1, 2, 3 });
     const names = [_][]const u8{ try build.allocator().dupe(u8, "a"), try build.allocator().dupe(u8, "b") };
-    const w = try wire.toWire(Scalars, build.allocator(), region.base(), .{ .xs = xs, .names = &names });
+    const w = try support.toWire(Scalars, build.allocator(), region.memory(), .{ .xs = xs, .names = &names });
     var spare = std.heap.FixedBufferAllocator.init(region.bytes[4096..][0..1024]);
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
@@ -488,7 +479,7 @@ test "a scalar list needs no bound for encode, and is held to its max_len" {
         xs: []const u32,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .xs = .{ .max_len = 2 } } };
     };
-    const capped = try wire.toWire(Capped, build.allocator(), region.base(), .{ .xs = xs });
+    const capped = try support.toWire(Capped, build.allocator(), region.memory(), .{ .xs = xs });
     try std.testing.expectError(error.LengthOutOfBounds, wire.encode(zerde.json, Capped, &spare, region.memory(), capped, &out.writer, .{}, .{}, .{}));
 }
 
@@ -518,7 +509,7 @@ test "a sorted map is one level for the sizes too: what is below it within max_d
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 3 } };
     try std.testing.expectEqual(
         3 * @sizeOf([]const u8) + @alignOf([]const u8) - 1,
-        comptime wire.regionSizes(zerde.cbor, Checked, .{}, read).output - wire.regionSizes(zerde.cbor, Plain, .{}, read).output,
+        comptime wire.sizes(.{ .whole = zerde.cbor }, Checked, .{}, read).output - wire.sizes(.{ .whole = zerde.cbor }, Plain, .{}, read).output,
     );
     // The arena of encode holds the list of text below two maps, at the fifth level: the root, two maps, the struct and its list.
     const Deep = struct {
@@ -530,7 +521,7 @@ test "a sorted map is one level for the sizes too: what is below it within max_d
     @memcpy(region.bytes[0..text.len], text);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[256..][0..4096]);
     const cfg = .{ .limits = .{ .max_string_len = 8, .max_items = 40, .max_depth = 5 } };
-    const decoded = try wire.decode(zerde.json, Deep, &arena, region.base(), region.bytes[0..text.len], .{}, cfg);
+    const decoded = try support.decodeArena(zerde.json, Deep, &arena, region.base(), region.bytes[0..text.len], .{}, cfg);
     const peak = try rebuildPeak(Deep, zerde.json, cfg, region.memory(), decoded);
     try std.testing.expect(peak >= 3 * @sizeOf([]const u8));
     // One entry in each map, and the bounds of the field reach the entries of the map inside (its `elem`): all of it is counted.
@@ -563,7 +554,7 @@ test "encode counts an array and a union as containers, and holds a union's payl
     // The struct, the union's one-entry map and its payload: three levels.
     const Chosen = struct { choice: EncChoice };
     const pairs = try build.allocator().dupe(wire.Wire(EncPair), &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 }, .{ .a = 5, .b = 6 } });
-    const span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(pairs));
+    const span = try region.memory().spanOf(std.mem.sliceAsBytes(pairs));
     var chosen: wire.Wire(Chosen) = std.mem.zeroes(wire.Wire(Chosen));
     chosen.choice.tag = 0;
     chosen.choice.payload.pairs = .{ .offset = span.offset, .len = 2 };
@@ -581,11 +572,11 @@ test "encode counts an array and a union as containers, and holds a union's payl
     const LargeEntry = zerde.SortedMap(zerde.SortedMap(u8)).Entry;
     const keys = try build.allocator().dupe(u8, "abc");
     const small_entries = try build.allocator().alloc(wire.Wire(SmallEntry), 3);
-    for (small_entries, 0..) |*entry, index| entry.* = .{ .key = try wire.spanOf(region.base(), keys[index..][0..1]), .value = 1 };
-    const small_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(small_entries));
+    for (small_entries, 0..) |*entry, index| entry.* = .{ .key = try region.memory().spanOf(keys[index..][0..1]), .value = 1 };
+    const small_span = try region.memory().spanOf(std.mem.sliceAsBytes(small_entries));
     const large_entries = try build.allocator().alloc(wire.Wire(LargeEntry), 3);
-    for (large_entries, 0..) |*entry, index| entry.* = .{ .key = try wire.spanOf(region.base(), keys[index..][0..1]), .value = .{ .entries = .{ .offset = small_span.offset, .len = 1 } } };
-    const large_span = try wire.spanOf(region.base(), std.mem.sliceAsBytes(large_entries));
+    for (large_entries, 0..) |*entry, index| entry.* = .{ .key = try region.memory().spanOf(keys[index..][0..1]), .value = .{ .entries = .{ .offset = small_span.offset, .len = 1 } } };
+    const large_span = try region.memory().spanOf(std.mem.sliceAsBytes(large_entries));
     const limits = .{ .limits = .{ .max_depth = 8, .max_items = 100 } };
     var maps: wire.Wire(Nested) = .{ .m = .{ .entries = .{ .offset = large_span.offset, .len = 2 } } };
     try wire.encode(zerde.json, Nested, &spare, mem, maps, &out.writer, .{}, .{}, limits);

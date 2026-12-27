@@ -1049,7 +1049,7 @@ pub fn assertDeclaredOrder(comptime T: type, comptime cfg: anytype, comptime enc
 }
 
 /// The bytes of an extras field, which is `Raw` or `?Raw`; none for a null.
-fn extrasBytes(extras: anytype) []const u8 {
+pub fn extrasBytes(extras: anytype) []const u8 {
     return switch (@typeInfo(@TypeOf(extras))) {
         .optional => if (extras) |raw| raw.bytes else &.{},
         else => extras.bytes,
@@ -1057,7 +1057,7 @@ fn extrasBytes(extras: anytype) []const u8 {
 }
 
 /// The wire keys of every declared member, which an extras entry must not repeat.
-fn declaredKeys(comptime T: type, comptime info: std.builtin.Type.Struct, comptime cfg: anytype) []const meta.FieldKey {
+pub fn declaredKeys(comptime T: type, comptime info: std.builtin.Type.Struct, comptime cfg: anytype) []const meta.FieldKey {
     comptime {
         var keys: [info.field_names.len]meta.FieldKey = undefined;
         var count: usize = 0;
@@ -1203,7 +1203,7 @@ pub const TypedSink = struct {
     }
 
     /// Nothing reads a Zig value's padding, so a new destination is left as it is.
-    pub fn fresh(_: TypedSink, _: anytype) void {}
+    pub fn fresh(_: anytype) void {}
 
     /// A type's own `check` runs once the struct is built, for rules across fields. Its error is
     /// returned as it is; the fields already read are released.
@@ -1290,7 +1290,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
     comptime meta.checkConfig(T, cfg, .read);
     var result: @TypeOf(sink).Of(T) = undefined;
-    sink.fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
+    @TypeOf(sink).fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
 }
@@ -1356,7 +1356,7 @@ pub const ReadLeaf = struct {
     len: usize = 0,
     at: usize = 0,
     buf: []u8 = &.{},
-    /// A string left in the stream (positions mode, `typed_resume.textInto`): where its bytes begin in the stream.
+    /// A string left in the stream (`typed_resume.textInto`): where its bytes begin in the stream.
     start: u64 = 0,
     /// A text that is dropped, not kept (a key longer than every name), is still checked as UTF-8, a piece at a time.
     utf8: bulk.Utf8Stream = .{},
@@ -2024,7 +2024,7 @@ fn sizeBehind(comptime T: type) usize {
 fn nextSlot(s: anytype, comptime Item: type, allocator: Allocator, items: *std.ArrayList(Item)) Allocator.Error!*Item {
     if (items.items.len == items.capacity) {
         try items.ensureUnusedCapacity(allocator, 1);
-        s.fresh(items.unusedCapacitySlice());
+        @TypeOf(s).fresh(items.unusedCapacitySlice());
     }
     return &items.unusedCapacitySlice()[0];
 }
@@ -2090,7 +2090,7 @@ fn deserializePointer(
                 }
                 var items = try allocator.alloc(Out(info.child), firstItems(@TypeOf(s), Out(info.child), deserializer, len));
                 errdefer allocator.free(items);
-                s.fresh(items);
+                @TypeOf(s).fresh(items);
 
                 var initialized: usize = 0;
                 errdefer {
@@ -2318,7 +2318,7 @@ pub fn runValidate(comptime Sink: type, comptime bounds: meta.Bounds, allocator:
     const validate = bounds.validate orelse return;
     const size = bounds.validate_bytes orelse {
         if (comptime @hasDecl(Sink, "fixed_regions")) {
-            @compileError("a validator under a wire read takes its memory from the region that `regionSizes` reserves, so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)");
+            @compileError("a validator under a wire read takes its memory from the region that `wire.sizes` reserves, so it states how much: set `validate_bytes`, the most bytes it allocates for one item (0 for none)");
         }
         return validate(allocator, bytes);
     };
@@ -2558,7 +2558,7 @@ fn deserializeSortedMap(
             // Bounds are checked before the allocation they exist to limit.
             try checkLength(bounds, count);
             try items.ensureTotalCapacityPrecise(allocator, firstItems(@TypeOf(s), Out(Entry), deserializer, count));
-            s.fresh(items.unusedCapacitySlice());
+            @TypeOf(s).fresh(items.unusedCapacitySlice());
         }
     }
     var unsorted = false;

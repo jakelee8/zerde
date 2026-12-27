@@ -52,13 +52,13 @@ fn cborItems(items: []const []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// The least `scratch` in which `decodeInto` of `input` (at the start of `region`) succeeds; every smaller one is `OutOfMemory`.
+/// The least `scratch` in which `decode` of `input` (at the start of `region`) succeeds; every smaller one is `OutOfMemory`.
 fn leastScratch(comptime Format: type, comptime T: type, comptime read: anytype, region: *Region, input_len: usize, output: []u8, scratch: []u8) !usize {
     var low: usize = 0;
     var high: usize = scratch.len;
     while (low < high) {
         const middle = (low + high) / 2;
-        if (wire.decodeInto(Format, T, output, scratch[0..middle], region.base(), region.bytes[0..input_len], .{}, read)) |_| {
+        if (wire.decode(Format, T, output, scratch[0..middle], region.base(), region.bytes[0..input_len], .{}, read)) |_| {
             high = middle;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
@@ -68,13 +68,13 @@ fn leastScratch(comptime Format: type, comptime T: type, comptime read: anytype,
     return low;
 }
 
-/// The least `output` in which `decodeInto` of `input` succeeds, which is what the read takes of it at its peak.
+/// The least `output` in which `decode` of `input` succeeds, which is what the read takes of it at its peak.
 fn leastOutput(comptime Format: type, comptime T: type, comptime read: anytype, region: *Region, input_len: usize, output: []u8, scratch: []u8) !usize {
     var low: usize = 0;
     var high: usize = output.len;
     while (low < high) {
         const middle = (low + high) / 2;
-        if (wire.decodeInto(Format, T, output[0..middle], scratch, region.base(), region.bytes[0..input_len], .{}, read)) |_| {
+        if (wire.decode(Format, T, output[0..middle], scratch, region.base(), region.bytes[0..input_len], .{}, read)) |_| {
             high = middle;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
@@ -84,25 +84,25 @@ fn leastOutput(comptime Format: type, comptime T: type, comptime read: anytype, 
     return low;
 }
 
-/// `input` decodes into `T` in the regions of `regionSizes`, uses of `output` what the same type without a validator uses, and takes of
-/// `scratch` no more than `regionSizes` gives and one byte more than a region one byte smaller fails with.
+/// `input` decodes into `T` in the regions of `wire.sizes`, uses of `output` what the same type without a validator uses, and takes of
+/// `scratch` no more than `wire.sizes` gives and one byte more than a region one byte smaller fails with.
 fn expectValidatedScratch(comptime Format: type, comptime T: type, comptime Plain: type, comptime read: anytype, input: []const u8) !void {
-    const sizes = comptime wire.regionSizes(Format, T, .{}, read);
-    const plain_sizes = comptime wire.regionSizes(Format, Plain, .{}, read);
+    const sizes = comptime wire.sizes(.{ .whole = Format }, T, .{}, read);
+    const plain_sizes = comptime wire.sizes(.{ .whole = Format }, Plain, .{}, read);
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
     const output = region.bytes[std.mem.alignForward(usize, input.len, 16)..][0..sizes.output];
     var scratch: [32768]u8 = undefined;
-    const decoded = try wire.decodeInto(Format, T, output, scratch[0..sizes.scratch], region.base(), region.bytes[0..input.len], .{}, read);
+    const decoded = try wire.decode(Format, T, output, scratch[0..sizes.scratch], region.base(), region.bytes[0..input.len], .{}, read);
     // The validator took nothing of the output: what the output holds is what it holds without one.
-    const plain = try wire.decodeInto(Format, Plain, output, scratch[0..plain_sizes.scratch], region.base(), region.bytes[0..input.len], .{}, read);
+    const plain = try wire.decode(Format, Plain, output, scratch[0..plain_sizes.scratch], region.base(), region.bytes[0..input.len], .{}, read);
     try std.testing.expectEqual(plain.used, decoded.used);
     try std.testing.expect(decoded.used <= sizes.output);
     // The scratch is at least what the decode takes of it, and no smaller region will do.
     const peak = try leastScratch(Format, T, read, &region, input.len, output, &scratch);
     try std.testing.expect(peak <= sizes.scratch);
     try std.testing.expect(peak > 0);
-    try std.testing.expectError(error.OutOfMemory, wire.decodeInto(Format, T, output, scratch[0 .. peak - 1], region.base(), region.bytes[0..input.len], .{}, read));
+    try std.testing.expectError(error.OutOfMemory, wire.decode(Format, T, output, scratch[0 .. peak - 1], region.base(), region.bytes[0..input.len], .{}, read));
     // And the output needs none of it, not even for the length of a call: the least output that will do is the plain type's.
     try std.testing.expectEqual(
         try leastOutput(Format, Plain, read, &region, input.len, output, scratch[0..plain_sizes.scratch]),
@@ -110,7 +110,7 @@ fn expectValidatedScratch(comptime Format: type, comptime T: type, comptime Plai
     );
 }
 
-test "a validator under decodeInto runs in the scratch region that regionSizes reserves, and the output is as it is without one" {
+test "a validator under a decode runs in the scratch region that its size reserves, and the output is as it is without one" {
     const read = .{ .limits = .{ .max_string_len = 64, .max_items = 200 } };
     var many: std.ArrayList(u8) = .empty;
     defer many.deinit(allocator);
@@ -142,7 +142,7 @@ test "a validator under decodeInto runs in the scratch region that regionSizes r
     try expectValidatedScratch(zerde.cbor, ValidatedRaws, PlainRaws, read, adversarial);
 }
 
-test "a validator under a JSON decodeInto, and the strings a json.Raw decodes, take the scratch region and nothing of the output" {
+test "a validator under a JSON decode, and the strings a json.Raw decodes, take the scratch region and nothing of the output" {
     const read = .{ .limits = .{ .max_string_len = 64, .max_items = 200 } };
     // Names that need an escape, as many as the 64 bytes hold, in a profile the validator of `docs/schema.md` accepts.
     const names = "{\"\\n\":1,\"\\t\":2,\"\\r\":3,\"\\b\":4,\"\\f\":5,\"\\\"\":6,\"\\\\\":7,\"\\/\":8,\"a\":9}";
@@ -193,18 +193,11 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
         const input = region.bytes[0..case[1].len];
         const output = region.bytes[std.mem.alignForward(usize, input.len, 16)..];
         var scratch: [16384]u8 = undefined;
-        const enough_sizes = comptime wire.regionSizes(Format, enough, .{}, read);
-        const short_sizes = comptime wire.regionSizes(Format, short, .{}, read);
+        const enough_sizes = comptime wire.sizes(.{ .whole = Format }, enough, .{}, read);
+        const short_sizes = comptime wire.sizes(.{ .whole = Format }, short, .{}, read);
         try std.testing.expectEqual(short_sizes.scratch + 1, enough_sizes.scratch);
-        _ = try wire.decodeInto(Format, enough, output[0..enough_sizes.output], scratch[0..enough_sizes.scratch], region.base(), input, .{}, read);
-        try std.testing.expectError(error.OutOfMemory, wire.decodeInto(Format, short, output[0..short_sizes.output], scratch[0..short_sizes.scratch], region.base(), input, .{}, read));
-        // And `decode`, whose one arena is the sum of the two regions.
-        const enough_total = comptime wire.maxArenaSize(Format, enough, .{}, read);
-        const short_total = comptime wire.maxArenaSize(Format, short, .{}, read);
-        var enough_arena = std.heap.FixedBufferAllocator.init(output[0..enough_total]);
-        _ = try wire.decode(Format, enough, &enough_arena, region.base(), input, .{}, read);
-        var short_arena = std.heap.FixedBufferAllocator.init(output[0..short_total]);
-        try std.testing.expectError(error.OutOfMemory, wire.decode(Format, short, &short_arena, region.base(), input, .{}, read));
+        _ = try wire.decode(Format, enough, output[0..enough_sizes.output], scratch[0..enough_sizes.scratch], region.base(), input, .{}, read);
+        try std.testing.expectError(error.OutOfMemory, wire.decode(Format, short, output[0..short_sizes.output], scratch[0..short_sizes.scratch], region.base(), input, .{}, read));
     }
 }
 
@@ -217,8 +210,8 @@ test "a validator under a resumable read takes its block from the end of the out
     defer allocator.free(input);
     inline for (.{ .{ ProfiledRaws, cbor_pull_bytes }, .{ ValidatedRaws, zerde.cbor.validateScratch(64) } }) |case| {
         const T = case[0];
-        const sizes = comptime wire.resumableRegionSizes(T, .{}, strict_read);
-        const plain = comptime wire.resumableRegionSizes(PlainRaws, .{}, strict_read);
+        const sizes = comptime wire.sizes(.resumable, T, .{}, strict_read);
+        const plain = comptime wire.sizes(.resumable, PlainRaws, .{}, strict_read);
         try std.testing.expectEqual(@as(usize, 0), sizes.scratch);
         var region: Region = .{};
         // The least output in which the whole decode succeeds, and one byte less is refused.
@@ -226,8 +219,7 @@ test "a validator under a resumable read takes its block from the end of the out
         var high: usize = sizes.output;
         while (low < high) {
             const middle = (low + high) / 2;
-            var decoder: wire.Resumable(T, .{}, strict_read) = undefined;
-            decoder.init(region.bytes[0..middle], region.base());
+            var decoder: wire.Resumable(T, .{}, strict_read) = .init(region.bytes[0..middle], region.base());
             if (decoder.feed(input)) |_| {
                 high = middle;
             } else |err| {
@@ -236,16 +228,14 @@ test "a validator under a resumable read takes its block from the end of the out
             }
         }
         // What it takes is the Raw copies and the array, and the validator's block on top of them for the length of one call.
-        var decoder: wire.Resumable(T, .{}, strict_read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.Resumable(T, .{}, strict_read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input);
         const used = (try decoder.finish()).used;
         // The block is exactly what the field states, and the size counts exactly that more than a read without a validator.
         try std.testing.expectEqual(used + case[1], low);
         try std.testing.expectEqual(plain.output + case[1], sizes.output);
         // The block is given back: the output holds what a read without a validator holds.
-        var bare: wire.Resumable(PlainRaws, .{}, strict_read) = undefined;
-        bare.init(region.bytes[0..plain.output], region.base());
+        var bare: wire.Resumable(PlainRaws, .{}, strict_read) = .init(region.bytes[0..plain.output], region.base());
         _ = try bare.feed(input);
         try std.testing.expectEqual((try bare.finish()).used, used);
     }
@@ -258,9 +248,8 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
     var region: Region = .{};
     inline for (.{ 99, 100 }) |bytes| {
         const T = RawItems(zerde.cbor.Raw, .{ .max_len = 64, .validate = hungry, .validate_bytes = bytes });
-        const sizes = comptime wire.resumableRegionSizes(T, .{}, strict_read);
-        var decoder: wire.Resumable(T, .{}, strict_read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        const sizes = comptime wire.sizes(.resumable, T, .{}, strict_read);
+        var decoder: wire.Resumable(T, .{}, strict_read) = .init(region.bytes[0..sizes.output], region.base());
         if (bytes == 100) {
             _ = try decoder.feed(input);
         } else {
@@ -270,9 +259,8 @@ test "a validator that allocates more than its validate_bytes fails with OutOfMe
     // The same where a text stays in the stream.
     inline for (.{ 99, 100 }) |bytes| {
         const T = RawItems(zerde.cbor.Raw, .{ .max_len = 64, .validate = hungry, .validate_bytes = bytes });
-        const sizes = comptime wire.streamRegionSizes(T, .{}, strict_read);
-        var decoder: wire.StreamResumable(T, .{}, strict_read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        const sizes = comptime wire.sizes(.stream, T, .{}, strict_read);
+        var decoder: wire.StreamResumable(T, .{}, strict_read) = .init(region.bytes[0..sizes.output], region.base());
         if (bytes == 100) {
             _ = try decoder.feed(input);
         } else {
@@ -337,9 +325,9 @@ test "the scratch a validator needs is the growth rule of the arena bounds, and 
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .large = .{ .max_len = 8, .validate = hungry, .validate_bytes = 100 } } };
     };
     const read = .{ .limits = .{ .max_string_len = 8, .max_items = 20 } };
-    const lone = comptime wire.regionSizes(zerde.cbor, Lone, .{}, read);
+    const lone = comptime wire.sizes(.{ .whole = zerde.cbor }, Lone, .{}, read);
     inline for (.{ A, B, Choice, Flipped }) |T| {
-        try std.testing.expectEqual(lone.scratch, comptime wire.regionSizes(zerde.cbor, T, .{}, read).scratch);
+        try std.testing.expectEqual(lone.scratch, comptime wire.sizes(.{ .whole = zerde.cbor }, T, .{}, read).scratch);
     }
     // A validator that states 0 takes nothing, so a wire read of it needs no more than one without.
     const Nothing = struct {
@@ -350,5 +338,5 @@ test "the scratch a validator needs is the growth rule of the arena bounds, and 
         item: zerde.cbor.Raw,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .item = .{ .max_len = 8 } } };
     };
-    try std.testing.expectEqual(comptime wire.regionSizes(zerde.cbor, Bare, .{}, read), comptime wire.regionSizes(zerde.cbor, Nothing, .{}, read));
+    try std.testing.expectEqual(comptime wire.sizes(.{ .whole = zerde.cbor }, Bare, .{}, read), comptime wire.sizes(.{ .whole = zerde.cbor }, Nothing, .{}, read));
 }

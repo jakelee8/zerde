@@ -238,13 +238,12 @@ const StreamMsg = struct {
 
 const stream_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 6000, .max_items = 100, .max_input_bytes = 20000 } };
 
-/// The decode of `input` that is cut at `cuts` in a region of exactly `streamRegionSizes`: every text and byte string is a span of
+/// The decode of `input` that is cut at `cuts` in a region of exactly the stream size: every text and byte string is a span of
 /// `input` itself (its position in the stream), and the arrays, the `Raw` and the sorted map's keys are spans of the region.
 fn expectStreamSpans(input: []const u8, expected: StreamMsg, cuts: []const usize) !void {
-    const sizes = comptime wire.streamRegionSizes(StreamMsg, .{}, stream_read);
+    const sizes = comptime wire.sizes(.stream, StreamMsg, .{}, stream_read);
     var region: Region = .{};
-    var decoder: wire.StreamResumable(StreamMsg, .{}, stream_read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.StreamResumable(StreamMsg, .{}, stream_read) = .init(region.bytes[0..sizes.output], region.base());
     var from: usize = 0;
     for (cuts) |cut| {
         _ = try decoder.feed(input[from..cut]);
@@ -288,11 +287,11 @@ test "a resumable decode that leaves strings in the stream gives their positions
     defer allocator.free(input);
 
     // The region is a fraction of the input, and holds no string: the arrays, the keys and the Raw only.
-    const sizes = comptime wire.streamRegionSizes(StreamMsg, .{}, stream_read);
+    const sizes = comptime wire.sizes(.stream, StreamMsg, .{}, stream_read);
     try std.testing.expect(sizes.output < 1200);
     try std.testing.expect(sizes.output * 4 < input.len);
-    try std.testing.expect(wire.resumableRegionSizes(StreamMsg, .{}, stream_read).output > blob.len + name.len);
-    try std.testing.expectEqual(sizes.output, wire.maxStreamArenaSize(StreamMsg, .{}, stream_read));
+    try std.testing.expect(wire.sizes(.resumable, StreamMsg, .{}, stream_read).output > blob.len + name.len);
+    try std.testing.expectEqual(sizes.output, wire.sizes(.stream, StreamMsg, .{}, stream_read).total());
 
     try expectStreamSpans(input, expected, &.{});
     for (0..input.len + 1) |cut| try expectStreamSpans(input, expected, &.{cut});
@@ -309,7 +308,7 @@ test "a resumable decode that leaves strings in the stream gives their positions
 test "a resumable decode that leaves strings in the stream refuses what the whole read refuses, and a position past 4 GiB" {
     const input_ok = try deterministicBytes(StreamMsg, .{}, .{ .id = 1, .name = "ok", .blob = .{ .bytes = "b" }, .items = &.{}, .raw = .{ .bytes = &.{0x01} } });
     defer allocator.free(input_ok);
-    const sizes = comptime wire.streamRegionSizes(StreamMsg, .{}, stream_read);
+    const sizes = comptime wire.sizes(.stream, StreamMsg, .{}, stream_read);
     var region: Region = .{};
     // Invalid UTF-8 in the name, cut at every offset: refused once the character is whole.
     const bad = try allocator.dupe(u8, input_ok);
@@ -320,8 +319,7 @@ test "a resumable decode that leaves strings in the stream refuses what the whol
         bad[name_at] = pair[0];
         bad[name_at + 1] = pair[1];
         for (0..bad.len + 1) |cut| {
-            var decoder: wire.StreamResumable(StreamMsg, .{}, stream_read) = undefined;
-            decoder.init(region.bytes[0..sizes.output], region.base());
+            var decoder: wire.StreamResumable(StreamMsg, .{}, stream_read) = .init(region.bytes[0..sizes.output], region.base());
             const first = decoder.feed(bad[0..cut]);
             if (first) |_| {
                 try std.testing.expectError(error.InvalidUtf8, decoder.feed(bad[cut..]));
@@ -332,8 +330,7 @@ test "a resumable decode that leaves strings in the stream refuses what the whol
     var long: std.ArrayList(u8) = .empty;
     defer long.deinit(allocator);
     try long.appendSlice(allocator, &.{ 0xa6, 0x62, 'i', 'd', 0x01, 0x63, 'r', 'a', 'w', 0x01, 0x64, 'b', 'l', 'o', 'b', 0x40, 0x64, 'n', 'a', 'm', 'e', 0x79, 0x0b, 0xb9 });
-    var decoder: wire.StreamResumable(StreamMsg, .{}, stream_read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.StreamResumable(StreamMsg, .{}, stream_read) = .init(region.bytes[0..sizes.output], region.base());
     try std.testing.expectError(error.LengthOutOfBounds, decoder.feed(long.items));
     // The span of a string whose position does not fit 32 bits.
     var sink: wire.WireSink = undefined;
@@ -355,15 +352,14 @@ test "a resumable decode that leaves strings in the stream keeps a sorted map's 
     const expected: StreamKeyed = .{ .name = "named", .labels = .{ .entries = &entries } };
     const input = try deterministicBytes(StreamKeyed, .{}, expected);
     defer allocator.free(input);
-    const sizes = comptime wire.streamRegionSizes(StreamKeyed, .{}, read);
+    const sizes = comptime wire.sizes(.stream, StreamKeyed, .{}, read);
     // Three keys of up to 64 bytes are charged, and the value strings and the name are not.
     try std.testing.expect(sizes.output >= 3 * 64 + 256);
-    try std.testing.expect(wire.resumableRegionSizes(StreamKeyed, .{}, read).output >= sizes.output + 40 + 3 * 40);
+    try std.testing.expect(wire.sizes(.resumable, StreamKeyed, .{}, read).output >= sizes.output + 40 + 3 * 40);
     const stream: wire.Memory = .{ .base = @intFromPtr(input.ptr), .regions = &.{input} };
     var region: Region = .{};
     for (0..input.len + 1) |cut| {
-        var decoder: wire.StreamResumable(StreamKeyed, .{}, read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.StreamResumable(StreamKeyed, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
         _ = try decoder.feed(input[0..cut]);
         _ = try decoder.feed(input[cut..]);
         const decoded = try decoder.finish();
@@ -384,15 +380,14 @@ test "a resumable decode holds a Raw that fills the input in a region of exactly
     };
     // The Raw's own bound and the string bound are far above what the input allows, which is what clamps the charge.
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 20000, .max_input_bytes = 6000 } };
-    const sizes = comptime wire.resumableRegionSizes(BigRaw, .{}, read);
+    const sizes = comptime wire.sizes(.resumable, BigRaw, .{}, read);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
     try input.appendSlice(allocator, &.{ 0xa1, 0x63, 'r', 'a', 'w', 0x59, 0x17, 0x60 });
     try input.appendNTimes(allocator, 0xff, 5984);
     try std.testing.expect(input.items.len <= 6000);
     var region: Region = .{};
-    var decoder: wire.Resumable(BigRaw, .{}, read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.Resumable(BigRaw, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
     for (input.items) |byte| _ = try decoder.feed(&.{byte});
     const decoded = try decoder.finish();
     try std.testing.expectEqualSlices(u8, input.items[5..], try region.memory().bytesOf(decoded.value.raw));
@@ -417,20 +412,18 @@ test "a resumable decode that leaves strings in the stream holds a text to its l
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .name = .{ .min_len = 2, .max_len = 10 } } };
     };
     const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_input_bytes = 100 } };
-    const sizes = comptime wire.streamRegionSizes(Short, .{}, read);
+    const sizes = comptime wire.sizes(.stream, Short, .{}, read);
     var region: Region = .{};
     const too_short = [_]u8{ 0xa1, 0x64, 'n', 'a', 'm', 'e', 0x61, 'x' };
     const enough = [_]u8{ 0xa1, 0x64, 'n', 'a', 'm', 'e', 0x62, 'x', 'y' };
     for (0..too_short.len + 1) |cut| {
-        var decoder: wire.StreamResumable(Short, .{}, read) = undefined;
-        decoder.init(region.bytes[0..sizes.output], region.base());
+        var decoder: wire.StreamResumable(Short, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
         const first = decoder.feed(too_short[0..cut]);
         if (first) |_| {
             try std.testing.expectError(error.LengthOutOfBounds, decoder.feed(too_short[cut..]));
         } else |err| try std.testing.expectEqual(error.LengthOutOfBounds, err);
     }
-    var decoder: wire.StreamResumable(Short, .{}, read) = undefined;
-    decoder.init(region.bytes[0..sizes.output], region.base());
+    var decoder: wire.StreamResumable(Short, .{}, read) = .init(region.bytes[0..sizes.output], region.base());
     _ = try decoder.feed(&enough);
     try std.testing.expectEqual(wire.Span{ .offset = 7, .len = 2 }, (try decoder.finish()).value.name);
 }

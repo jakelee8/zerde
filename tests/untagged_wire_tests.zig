@@ -3,6 +3,7 @@
 const std = @import("std");
 const zerde = @import("zerde");
 const support = @import("untagged_support.zig");
+const common = @import("support.zig");
 const allocator = std.testing.allocator;
 const Num2 = support.Num2;
 const IntOnly = support.IntOnly;
@@ -129,7 +130,7 @@ test "a resumable read keeps text and bytes apart, and sizes its state by the fr
     try expectChunked(TextOrBlob, .{ .blob = .{ .bytes = "some bytes" } });
     // An untagged union is one frame and its payload's: a struct below it is the second, and nothing is held for the steps below.
     const PointDecoder = zerde.resumable.Decoder(PointOrNumber, .{}, chunk_read);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@FieldType(@FieldType(PointDecoder, "state"), "levels")).array.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@FieldType(@FieldType(@FieldType(PointDecoder, "reading"), "state"), "levels")).array.len);
 }
 
 test "a resumable read refuses what the whole strict read refuses, and a value no variant takes" {
@@ -159,7 +160,7 @@ test "a recursive untagged union reads to the depth the config allows, and no fu
     const arena = arena_state.allocator();
     // The state holds a frame for each of the 128 arrays and each union around them, and one for the root union: 2 + 128 * 2.
     const JsonDecoder = zerde.resumable.Decoder(Json, .{}, chunk_read);
-    try std.testing.expectEqual(@as(usize, 258), @typeInfo(@FieldType(@FieldType(JsonDecoder, "state"), "levels")).array.len);
+    try std.testing.expectEqual(@as(usize, 258), @typeInfo(@FieldType(@FieldType(@FieldType(JsonDecoder, "reading"), "state"), "levels")).array.len);
     const deepest = try nest(arena, 128, .none);
     const input = try deterministicBytes(Json, deepest);
     defer allocator.free(input);
@@ -241,8 +242,8 @@ test "an untagged union has no names, so its window and its key buffer are small
 
     const TaggedDecoder = zerde.resumable.Decoder(LongNamesTagged, .{}, chunk_read);
     const UntaggedDecoder = zerde.resumable.Decoder(LongNamesUntagged, .{}, chunk_read);
-    const tagged_key = @typeInfo(@FieldType(@FieldType(TaggedDecoder, "state"), "key")).array.len;
-    const untagged_key = @typeInfo(@FieldType(@FieldType(UntaggedDecoder, "state"), "key")).array.len;
+    const tagged_key = @typeInfo(@FieldType(@FieldType(@FieldType(TaggedDecoder, "reading"), "state"), "key")).array.len;
+    const untagged_key = @typeInfo(@FieldType(@FieldType(@FieldType(UntaggedDecoder, "reading"), "state"), "key")).array.len;
     try std.testing.expect(tagged_key > 0);
     try std.testing.expectEqual(@as(usize, 0), untagged_key);
 }
@@ -340,26 +341,25 @@ const UntaggedWire = union(enum) {
 
 test "an untagged union has the layout of the tagged one, and the same region sizes" {
     try std.testing.expectEqual(@sizeOf(wire.Wire(TaggedWire)), @sizeOf(wire.Wire(UntaggedWire)));
-    try std.testing.expectEqual(wire.regionSizes(zerde.cbor, TaggedWire, .{}, wire_read), wire.regionSizes(zerde.cbor, UntaggedWire, .{}, wire_read));
-    try std.testing.expectEqual(wire.maxArenaSize(zerde.cbor, TaggedWire, .{}, wire_read), wire.maxArenaSize(zerde.cbor, UntaggedWire, .{}, wire_read));
+    try std.testing.expectEqual(wire.sizes(.{ .whole = zerde.cbor }, TaggedWire, .{}, wire_read), wire.sizes(.{ .whole = zerde.cbor }, UntaggedWire, .{}, wire_read));
     const tagged = comptime wire.describe(TaggedWire, .{});
     const untagged = comptime wire.describe(UntaggedWire, .{});
     try std.testing.expectEqual(tagged.size, untagged.size);
     try std.testing.expectEqual(tagged.members.len, untagged.members.len);
 }
 
-test "a wire decode of the deepest value the config allows fits a region of exactly regionSizes, and encodes back" {
+test "a wire decode of the deepest value the config allows fits a region of exactly its sizes, and encodes back" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const value = try nest(arena_state.allocator(), 8, .{ .text = "x" });
     const input = try deterministicBytes(Json, value);
     defer allocator.free(input);
 
-    const sizes = comptime wire.regionSizes(zerde.cbor, Json, .{}, wire_read);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, Json, .{}, wire_read);
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const decoded = try wire.decodeInto(zerde.cbor, Json, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, wire_read);
+    const decoded = try wire.decode(zerde.cbor, Json, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, wire_read);
     try std.testing.expect(decoded.used > 0 and decoded.used <= sizes.output);
 
     // The rebuild holds to the limits the read had, in an arena of exactly the bound.
@@ -375,7 +375,7 @@ test "a wire decode of the deepest value the config allows fits a region of exac
     const deeper_input = try deterministicBytes(Json, deeper);
     defer allocator.free(deeper_input);
     @memcpy(region.bytes[0..deeper_input.len], deeper_input);
-    try std.testing.expectError(error.CborNestingTooDeep, wire.decodeInto(zerde.cbor, Json, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..deeper_input.len], .{}, wire_read));
+    try std.testing.expectError(error.CborNestingTooDeep, wire.decode(zerde.cbor, Json, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..deeper_input.len], .{}, wire_read));
 }
 
 test "the bounds of an untagged union count each level of nesting once, in a decode and in the rebuild of an encode" {
@@ -385,11 +385,11 @@ test "the bounds of an untagged union count each level of nesting once, in a dec
     const input = try deterministicBytes(Ladder, value);
     defer allocator.free(input);
 
-    const sizes = comptime wire.regionSizes(zerde.cbor, Ladder, .{}, ladder_read);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, Ladder, .{}, ladder_read);
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const decoded = try wire.decodeInto(zerde.cbor, Ladder, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, ladder_read);
+    const decoded = try wire.decode(zerde.cbor, Ladder, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, ladder_read);
     try std.testing.expect(decoded.used <= sizes.output);
 
     var encode_arena: [wire.encodeArenaSize(zerde.cbor, Ladder, .{}, ladder_read)]u8 align(16) = undefined;
@@ -400,14 +400,13 @@ test "the bounds of an untagged union count each level of nesting once, in a dec
     try std.testing.expectEqualSlices(u8, input, again.written());
 
     // A resumable decode of it, in a region of exactly its bound.
-    const resumable_sizes = comptime wire.resumableRegionSizes(Ladder, .{}, ladder_read);
-    var decoder: wire.Resumable(Ladder, .{}, ladder_read) = undefined;
-    decoder.init(region.bytes[2048..][0..resumable_sizes.output], region.base());
+    const resumable_sizes = comptime wire.sizes(.resumable, Ladder, .{}, ladder_read);
+    var decoder: wire.Resumable(Ladder, .{}, ladder_read) = .init(region.bytes[2048..][0..resumable_sizes.output], region.base());
     for (input) |byte| _ = try decoder.feed(&.{byte});
     try std.testing.expect((try decoder.finish()).used <= resumable_sizes.output);
 }
 
-test "the rebuild for a check below union nesting is in regionSizes" {
+test "the rebuild for a check below union nesting is in the output size" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -420,18 +419,17 @@ test "the rebuild for a check below union nesting is in regionSizes" {
     const current: Checked = .{ .next = try arena.dupe(Chain1, &.{chain1}) };
     const input = try deterministicBytes(Checked, current);
     defer allocator.free(input);
-    const sizes = comptime wire.regionSizes(zerde.cbor, Checked, .{}, checked_read);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, Checked, .{}, checked_read);
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const decoded = try wire.decodeInto(zerde.cbor, Checked, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read);
+    const decoded = try wire.decode(zerde.cbor, Checked, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read);
     try std.testing.expect(decoded.used <= sizes.output);
     // The check rebuilds the struct and its list outside what the read keeps, in the same region: without room for it the read fails.
-    try std.testing.expectError(error.OutOfMemory, wire.decodeInto(zerde.cbor, Checked, region.bytes[1024..][0..decoded.used], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read));
+    try std.testing.expectError(error.OutOfMemory, wire.decode(zerde.cbor, Checked, region.bytes[1024..][0..decoded.used], &scratch, region.base(), region.bytes[0..input.len], .{}, checked_read));
     // The same read, resumably, into a region of exactly its bound.
-    const resumable_sizes = comptime wire.resumableRegionSizes(Checked, .{}, checked_read);
-    var decoder: wire.Resumable(Checked, .{}, checked_read) = undefined;
-    decoder.init(region.bytes[2048..][0..resumable_sizes.output], region.base());
+    const resumable_sizes = comptime wire.sizes(.resumable, Checked, .{}, checked_read);
+    var decoder: wire.Resumable(Checked, .{}, checked_read) = .init(region.bytes[2048..][0..resumable_sizes.output], region.base());
     for (input) |byte| _ = try decoder.feed(&.{byte});
     const resumed = try decoder.finish();
     try std.testing.expect(resumed.used <= resumable_sizes.output);
@@ -442,10 +440,10 @@ test "an untagged union round-trips through the wire layout" {
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], &input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const decoded = try wire.decode(zerde.cbor, UntaggedWire, &arena, region.base(), region.bytes[0..input.len], .{}, wire_read);
+    const decoded = try common.decodeArena(zerde.cbor, UntaggedWire, &arena, region.base(), region.bytes[0..input.len], .{}, wire_read);
     try std.testing.expectEqual(@as(u8, 0), decoded.tag);
     try std.testing.expectEqualStrings("abc", try region.memory().bytesOf(decoded.payload.text));
-    const number = try wire.decode(zerde.cbor, UntaggedWire, &arena, region.base(), &.{0x07}, .{}, wire_read);
+    const number = try common.decodeArena(zerde.cbor, UntaggedWire, &arena, region.base(), &.{0x07}, .{}, wire_read);
     try std.testing.expectEqual(@as(u8, 1), number.tag);
     try std.testing.expectEqual(@as(i64, 7), number.payload.number);
 }

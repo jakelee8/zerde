@@ -274,14 +274,10 @@ pub fn sliceDeserializer(allocator: Allocator, input: []const u8, comptime cfg: 
     return CborDeserializer(@TypeOf(cfg)).initBorrowed(allocator, input, cfg);
 }
 
-/// One byte string or `Raw` a gather write left out of its output: the skeleton has the head, and `len` bytes are to be
-/// inserted at `skeleton_offset`, which are at `offset` from the base address the write was given.
-pub const GatherRef = extern struct { skeleton_offset: u32, offset: u32, len: u32 };
-
 /// Where a gather write (see `gather.zig`) records the byte strings it leaves out: `refs` is filled in output order,
 /// for those of at least `min_len` bytes. The writer must be a fixed one, whose `end` is how much is written.
 pub const GatherState = struct {
-    refs: []GatherRef,
+    refs: []@import("gather.zig").Ref,
     count: usize = 0,
     base: usize,
     min_len: usize,
@@ -395,27 +391,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         /// the declared members: an entry after a larger one could pass the member that it repeats.
         pub fn extrasCount(self: *Self, bytes: []const u8, comptime merged: bool) !usize {
             // The extras map's entries join the struct's map, which is not open yet, so it is that map and no more.
-            if (bytes.len != 0) try verifyItem(bytes, deterministic, self.normalizesZero(), self.depth);
-            var cursor = try extrasHead(bytes);
-            const count: usize = @intCast(cursor.remaining);
-            // A key is definite text with the shortest head, as a read leaves it: the form in which a declared name is compared
-            // with it byte for byte, and the only kind of key that a read takes back.
-            var previous: []const u8 = &.{};
-            while (cursor.remaining > 0) : (cursor.remaining -= 1) {
-                var at = cursor.pos;
-                const head = try parseHeader(bytes, &at);
-                if (head.major != 3) return error.UnexpectedType;
-                if (head.indefinite or !isShortestHead(head)) return error.NonDeterministicEncoding;
-                const entry = try extrasEntry(bytes, cursor.pos);
-                const key = bytes[cursor.pos..entry.key_end];
-                if (merged) switch (std.mem.order(u8, previous, key)) {
-                    .lt => previous = key,
-                    .eq => return error.DuplicateField,
-                    .gt => return error.NonDeterministicEncoding,
-                };
-                cursor.pos = entry.end;
-            }
-            return count;
+            return checkExtrasMap(bytes, deterministic, self.normalizesZero(), self.depth, merged);
         }
 
         /// Starts walking an extras map: a definite map as a read leaves it, its keys definite text
@@ -446,10 +422,7 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
         pub fn finishExtras(self: *Self, cursor: *ExtrasCursor, comptime declared: []const meta.FieldKey) !void {
             while (cursor.remaining > 0) {
                 const entry = try extrasEntry(cursor.bytes, cursor.pos);
-                const key = cursor.bytes[cursor.pos..entry.key_end];
-                inline for (declared) |member| {
-                    if (std.mem.eql(u8, key, comptime encodeKey(member))) return error.DuplicateField;
-                }
+                try refuseDeclared(cursor.bytes[cursor.pos..entry.key_end], declared);
                 try self.writer.writeAll(cursor.bytes[cursor.pos..entry.end]);
                 cursor.pos = entry.end;
                 cursor.remaining -= 1;
@@ -589,8 +562,10 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The kinds of map key (`MapKeyKind`) and of simple value (`SimpleKind`) the config allows, one bit each.
         key_kinds: u16 = all_kinds,
         simple_kinds: u16 = all_kinds,
-        /// A word the caller keeps with the deserializer, for decode hooks to read (`PullReader.userData`).
+        /// A word the caller keeps with the deserializer, for its own decode hooks to read (`PullReader.userData`).
         user_data: usize = 0,
+        /// The memory that the spans of a `wire.Hooked` field point into (`PullReader.wireMemory`).
+        wire_memory: ?*const @import("wire.zig").Memory = null,
         /// `canonicalItem` writes the deterministic encoding (preferred floats; no tags) instead of
         /// the form that compares keys.
         canon_det: bool = false,
@@ -1011,7 +986,7 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         /// The next text key of a map, not recorded for the repeated-key check. The reader of a `SortedMap`
         /// uses it: that reader refuses a repeat by comparing neighbours, so a record would be scratch that
-        /// `regionSizes` does not count.
+        /// `wire.sizes` does not count.
         pub fn nextSortedKey(self: *Self, allocator: Allocator) !?StringToken {
             if (try self.beginObjectEntry()) return null;
 
@@ -1859,6 +1834,51 @@ fn extrasHead(bytes: []const u8) !ExtrasCursor {
     return .{ .bytes = bytes, .pos = index, .remaining = header.value };
 }
 
+/// What a write takes as the extras map of a struct inside `depth` open containers, and how many entries it holds. No bytes are
+/// no entries.
+fn checkExtrasMap(bytes: []const u8, deterministic: bool, refuse_zero: bool, depth: usize, comptime merged: bool) !usize {
+    if (bytes.len != 0) try verifyItem(bytes, deterministic, refuse_zero, depth);
+    var cursor = try extrasHead(bytes);
+    const count: usize = @intCast(cursor.remaining);
+    // A key is definite text with the shortest head, as a read leaves it: the form in which a declared name is compared
+    // with it byte for byte, and the only kind of key that a read takes back.
+    var previous: []const u8 = &.{};
+    while (cursor.remaining > 0) : (cursor.remaining -= 1) {
+        var at = cursor.pos;
+        const head = try parseHeader(bytes, &at);
+        if (head.major != 3) return error.UnexpectedType;
+        if (head.indefinite or !isShortestHead(head)) return error.NonDeterministicEncoding;
+        const entry = try extrasEntry(bytes, cursor.pos);
+        const key = bytes[cursor.pos..entry.key_end];
+        if (merged) switch (std.mem.order(u8, previous, key)) {
+            .lt => previous = key,
+            .eq => return error.DuplicateField,
+            .gt => return error.NonDeterministicEncoding,
+        };
+        cursor.pos = entry.end;
+    }
+    return count;
+}
+
+/// Refuses the encoded `key` of an extras entry that is a declared member's.
+fn refuseDeclared(key: []const u8, comptime declared: []const meta.FieldKey) error{DuplicateField}!void {
+    inline for (declared) |member| {
+        if (std.mem.eql(u8, key, comptime encodeKey(member))) return error.DuplicateField;
+    }
+}
+
+/// Checks the extras of a struct as a write of it does, for what keeps the bytes (`wire.toWire`): `bytes` inside `depth` open
+/// containers, those around the struct's own map, and `declared`, the keys of its members.
+pub fn verifyExtras(bytes: []const u8, depth: usize, comptime declared: []const meta.FieldKey) !void {
+    var count = try checkExtrasMap(bytes, false, false, depth, false);
+    var pos = (try extrasHead(bytes)).pos;
+    while (count > 0) : (count -= 1) {
+        const entry = try extrasEntry(bytes, pos);
+        try refuseDeclared(bytes[pos..entry.key_end], declared);
+        pos = entry.end;
+    }
+}
+
 /// Where the entry at `pos` of an extras map ends, and where its key does.
 fn extrasEntry(bytes: []const u8, pos: usize) !struct { key_end: usize, end: usize } {
     var index = pos;
@@ -1909,7 +1929,7 @@ fn skipTrusted(input: []const u8, index: *usize, depth: usize) !void {
 /// item a strict read accepts (RFC 8949 §4.2.1 and §4.2.2; no tag), which includes map keys that
 /// ascend strictly, so none repeats. Without it a repeated key is not looked for: that needs an
 /// allocation, which `validate` has.
-fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: usize) !void {
+pub fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, depth: usize) !void {
     try verifyAs(input, depth, deterministic, refuse_zero, .write);
 }
 
@@ -2436,10 +2456,14 @@ pub fn PullReader(comptime Config: type) type {
             return value;
         }
 
-        /// The caller's word set on the deserializer (`user_data`), such as the base address of the
-        /// spans a wire type writes.
+        /// The caller's word set on the deserializer (`user_data`), for its own hooks.
         pub fn userData(self: *const Self) usize {
             return self.d.user_data;
+        }
+
+        /// The memory set on the deserializer (`wire_memory`), which a `wire.Hooked` field places its value in.
+        pub fn wireMemory(self: *const Self) ?*const @import("wire.zig").Memory {
+            return self.d.wire_memory;
         }
 
         /// The next event, or null after the item is complete.

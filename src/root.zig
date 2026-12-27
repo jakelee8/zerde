@@ -17,7 +17,7 @@ const yaml_impl = @import("yaml.zig");
 const zon_impl = @import("zon.zig");
 const diagnostic_impl = @import("diagnostic.zig");
 const meta = @import("meta.zig");
-/// The typed walk, for a caller that builds its own deserializer (to set `user_data`, say).
+/// The typed walk, for a caller that builds its own deserializer (to set `wire_memory`, say).
 pub const typed = @import("typed.zig");
 
 pub const FieldCase = meta.FieldCase;
@@ -48,8 +48,6 @@ pub const reflect = @import("reflect.zig");
 pub const wire = @import("wire.zig");
 /// A typed value written in fixed windows, resumably; see `resumable.zig`.
 pub const resumable = @import("resumable.zig");
-/// A strict CBOR reader fed in chunks, under `resumable.Decoder`; see `chunk.zig`.
-pub const chunk = @import("chunk.zig");
 /// A CBOR frame as a skeleton and references to the byte strings it leaves out; see `gather.zig`.
 pub const gather = @import("gather.zig");
 /// A map with data keys as a sorted slice of entries; see `sorted.zig`.

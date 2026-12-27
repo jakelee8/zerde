@@ -30,17 +30,17 @@ test "a union's key is not allocated: eight nested unions fit the bound of a sch
     };
     inline for (.{ .lenient, .strict }) |mode| {
         const cfg = .{ .mode = if (mode == .strict) zerde.cbor.Mode.strict else zerde.cbor.Mode.lenient };
-        const bound = comptime wire.maxArenaSize(zerde.cbor, Root, .{}, cfg);
+        const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Root, .{}, cfg);
         var input: std.ArrayList(u8) = .empty;
         defer input.deinit(allocator);
         try input.appendSlice(allocator, &.{ 0xa1, 0x61, 'u' });
         try nestedUnionInput(8, &input);
         const used = try decodeWithin(zerde.cbor, Root, bound, input.items, cfg);
-        try std.testing.expect(used <= bound);
+        try std.testing.expect(used <= bound.output);
     }
     // The bound has no term for the keys, in either format.
-    try std.testing.expectEqual(@as(usize, 256), wire.maxArenaSize(zerde.cbor, Root, .{}, .{}));
-    try std.testing.expectEqual(@as(usize, 256), wire.maxArenaSize(zerde.json, Root, .{}, .{}));
+    try std.testing.expectEqual(@as(usize, 256), wire.sizes(.{ .whole = zerde.cbor }, Root, .{}, .{}).total());
+    try std.testing.expectEqual(@as(usize, 256), wire.sizes(.{ .whole = zerde.json }, Root, .{}, .{}).total());
 }
 
 test "figures: a field's own limit against the config's" {
@@ -49,7 +49,7 @@ test "figures: a field's own limit against the config's" {
         s: []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .s = .{ .max_len = 100 } } };
     };
-    try std.testing.expectEqual(@as(usize, 50 + 256), wire.maxArenaSize(zerde.json, Both, .{}, .{ .limits = .{ .max_string_len = 50 } }));
+    try std.testing.expectEqual(@as(usize, 50 + 256), wire.sizes(.{ .whole = zerde.json }, Both, .{}, .{ .limits = .{ .max_string_len = 50 } }).total());
 }
 
 test "a union that recurses through a list is charged down to max_depth and no further" {
@@ -58,14 +58,14 @@ test "a union that recurses through a list is charged down to max_depth and no f
         pub const serde = .{ .deny_unknown_fields = true };
     };
     const cfg = .{ .limits = .{ .max_depth = 11, .max_items = 64 } };
-    const bound = comptime wire.maxArenaSize(zerde.cbor, Holder3, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Holder3, .{}, cfg);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
     try input.appendSlice(allocator, &.{ 0xa1, 0x61, 't' });
     for (0..4) |_| try input.appendSlice(allocator, &.{ 0xa1, 0x64, 'n', 'o', 'd', 'e', 0x81 });
     try input.appendSlice(allocator, &.{ 0xa1, 0x64, 'l', 'e', 'a', 'f', 0x01 });
     const used = try decodeWithin(zerde.cbor, Holder3, bound, input.items, cfg);
-    try std.testing.expect(used <= bound);
+    try std.testing.expect(used <= bound.output);
     // Deeper than max_depth is refused by the reader, not by the arena.
     var deep: std.ArrayList(u8) = .empty;
     defer deep.deinit(allocator);
@@ -90,7 +90,7 @@ const Holder60 = struct {
 
 test "a union key of 60 or 200 characters, escaped or chunked, leaves nothing behind it: 300 elements fit the bound" {
     const cfg = .{ .limits = .{ .max_items = 400, .max_string_len = 256 } };
-    const bound = comptime wire.maxArenaSize(zerde.json, Holder60, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.json }, Holder60, .{}, cfg);
     // JSON: every character of the key an escape (\u0061), then a payload of 300 numbers.
     var json_input: std.ArrayList(u8) = .empty;
     defer json_input.deinit(allocator);
@@ -103,7 +103,7 @@ test "a union key of 60 or 200 characters, escaped or chunked, leaves nothing be
     }
     try json_input.appendSlice(allocator, "]}}");
     const json_used = try decodeWithin(zerde.json, Holder60, bound, json_input.items, cfg);
-    try std.testing.expect(json_used <= bound);
+    try std.testing.expect(json_used <= bound.output);
     // The 200-character name, with a payload of one byte.
     var long_input: std.ArrayList(u8) = .empty;
     defer long_input.deinit(allocator);
@@ -126,9 +126,9 @@ test "a union key of 60 or 200 characters, escaped or chunked, leaves nothing be
     for (0..60) |_| try cbor_input.appendSlice(allocator, &.{ 0x61, 'a' });
     try cbor_input.appendSlice(allocator, &.{ 0xff, 0x99, 0x01, 0x2c });
     for (0..300) |_| try cbor_input.append(allocator, 0x07);
-    const cbor_bound = comptime wire.maxArenaSize(zerde.cbor, Holder60, .{}, cfg);
+    const cbor_bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Holder60, .{}, cfg);
     const cbor_used = try decodeWithin(zerde.cbor, Holder60, cbor_bound, cbor_input.items, cfg);
-    try std.testing.expect(cbor_used <= cbor_bound);
+    try std.testing.expect(cbor_used <= cbor_bound.output);
     var split: std.ArrayList(u8) = .empty;
     defer split.deinit(allocator);
     try split.appendSlice(allocator, &.{ 0xa1, 0x61, 'u', 0xa1, 0x7f, 0x78, 0x78 });
@@ -156,7 +156,7 @@ const WideNames = struct {
 
 test "a struct's field names, escaped or chunked, are matched without being allocated, before a 300-element payload" {
     const cfg = .{ .limits = .{ .max_items = 400, .max_string_len = 256 } };
-    const bound = comptime wire.maxArenaSize(zerde.json, WideNames, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.json }, WideNames, .{}, cfg);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
     try input.appendSlice(allocator, "{\"");
@@ -170,7 +170,7 @@ test "a struct's field names, escaped or chunked, are matched without being allo
     for (0..70) |_| try input.appendSlice(allocator, "\\u0073");
     try input.appendSlice(allocator, "\":\"x\"}");
     const used = try decodeWithin(zerde.json, WideNames, bound, input.items, cfg);
-    try std.testing.expect(used <= bound);
+    try std.testing.expect(used <= bound.output);
     // CBOR chunked names, a field after the long list, and an unknown long name refused.
     var cbor_input: std.ArrayList(u8) = .empty;
     defer cbor_input.deinit(allocator);
@@ -181,9 +181,9 @@ test "a struct's field names, escaped or chunked, are matched without being allo
     try cbor_input.appendSlice(allocator, &.{0x7f});
     for (0..70) |_| try cbor_input.appendSlice(allocator, &.{ 0x61, 's' });
     try cbor_input.appendSlice(allocator, &.{ 0xff, 0x61, 'x' });
-    const cbor_bound = comptime wire.maxArenaSize(zerde.cbor, WideNames, .{}, cfg);
+    const cbor_bound = comptime wire.sizes(.{ .whole = zerde.cbor }, WideNames, .{}, cfg);
     const cbor_used = try decodeWithin(zerde.cbor, WideNames, cbor_bound, cbor_input.items, cfg);
-    try std.testing.expect(cbor_used <= cbor_bound);
+    try std.testing.expect(cbor_used <= cbor_bound.output);
     // The names are the same through the typed read, in any allocator.
     const parsed = try zerde.cbor.parseSlice(WideNames, allocator, cbor_input.items);
     defer zerde.free(allocator, parsed);
@@ -223,8 +223,8 @@ const Tiny200 = struct {
 };
 
 test "a key of 200 characters needs no arena of its own: the bound of a schema with no allocation holds" {
-    const bound = comptime wire.maxArenaSize(zerde.json, Tiny200, .{}, .{});
-    try std.testing.expectEqual(@as(usize, 256), bound);
+    const bound = comptime wire.sizes(.{ .whole = zerde.json }, Tiny200, .{}, .{});
+    try std.testing.expectEqual(@as(usize, 256), bound.total());
     var json_input: std.ArrayList(u8) = .empty;
     defer json_input.deinit(allocator);
     try json_input.appendSlice(allocator, "{\"u\":{\"");
@@ -240,7 +240,7 @@ test "a key of 200 characters needs no arena of its own: the bound of a schema w
     try cbor_input.appendSlice(allocator, &.{ 0xff, 0x07, 0x7f });
     for (0..150) |_| try cbor_input.appendSlice(allocator, &.{ 0x61, 'w' });
     try cbor_input.appendSlice(allocator, &.{ 0xff, 0x01 });
-    _ = try decodeWithin(zerde.cbor, Tiny200, comptime wire.maxArenaSize(zerde.cbor, Tiny200, .{}, .{}), cbor_input.items, .{});
+    _ = try decodeWithin(zerde.cbor, Tiny200, comptime wire.sizes(.{ .whole = zerde.cbor }, Tiny200, .{}, .{}), cbor_input.items, .{});
 }
 
 test "a key read without allocating is as strictly checked as one that is allocated" {
@@ -265,8 +265,8 @@ test "a key read without allocating is as strictly checked as one that is alloca
 }
 
 test "a key no field declares is refused as it is read, and allocates nothing" {
-    const bound = comptime wire.maxArenaSize(zerde.cbor, Tiny200, .{}, .{});
-    try std.testing.expectEqual(@as(usize, 256), bound);
+    const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Tiny200, .{}, .{});
+    try std.testing.expectEqual(@as(usize, 256), bound.total());
     // Chunked, 1000 bytes: no buffer of its own, and not recorded.
     var chunked: std.ArrayList(u8) = .empty;
     defer chunked.deinit(allocator);
@@ -276,8 +276,8 @@ test "a key no field declares is refused as it is read, and allocates nothing" {
     try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, bound, chunked.items, .{}));
     // Definite and integer keys likewise, and a key past max_string_len keeps its own error.
     // (In an arena of 16 bytes, under the 24 a record of the key would take.)
-    try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, 16, &.{ 0xa1, 0x63, 'z', 'z', 'z', 0x01 }, .{}));
-    try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, 16, &.{ 0xa1, 0x05, 0x01 }, .{}));
+    try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, .{ .output = 16, .scratch = 0 }, &.{ 0xa1, 0x63, 'z', 'z', 'z', 0x01 }, .{}));
+    try std.testing.expectError(error.UnknownField, decodeWithin(zerde.cbor, Tiny200, .{ .output = 16, .scratch = 0 }, &.{ 0xa1, 0x05, 0x01 }, .{}));
     try std.testing.expectError(error.StringTooLong, decodeWithin(zerde.cbor, Tiny200, bound, chunked.items, .{ .limits = .{ .max_string_len = 100 } }));
     // Where members are not denied the key is checked and recorded as before: a repeated unknown key is refused.
     const Open = struct {

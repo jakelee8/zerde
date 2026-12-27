@@ -66,16 +66,11 @@ fn expectWireDefaultsIn(comptime Format: type, comptime read_cfg: anytype, input
     var region: [64 * 1024]u8 align(16) = undefined;
     @memcpy(region[0..input.len], input);
     const base = @intFromPtr(&region);
-    const sizes = comptime zerde.wire.regionSizes(Format, WdMsg, wd_serde, read_cfg);
+    const sizes = comptime zerde.wire.sizes(.{ .whole = Format }, WdMsg, wd_serde, read_cfg);
     const output = region[1024..][0..sizes.output];
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const into = try zerde.wire.decodeInto(Format, WdMsg, output, &scratch, base, region[0..input.len], wd_serde, read_cfg);
+    const into = try zerde.wire.decode(Format, WdMsg, output, &scratch, base, region[0..input.len], wd_serde, read_cfg);
     try expectWireDefaults(.{ .base = base, .regions = &.{ region[0..input.len], output } }, into.value);
-
-    const bound = comptime zerde.wire.maxArenaSize(Format, WdMsg, wd_serde, read_cfg);
-    var arena = std.heap.FixedBufferAllocator.init(region[1024..][0..bound]);
-    const value = try zerde.wire.decode(Format, WdMsg, &arena, base, region[0..input.len], wd_serde, read_cfg);
-    try expectWireDefaults(.{ .base = base, .regions = &.{ region[0..input.len], arena.buffer } }, value);
 }
 
 test "a declared default in a wire read is copied into the output, within regions of exactly the stated sizes" {
@@ -83,9 +78,8 @@ test "a declared default in a wire read is copied into the output, within region
     try expectWireDefaultsIn(zerde.json, wd_json_read, wd_json_input);
 
     var region: [64 * 1024]u8 align(16) = undefined;
-    const sizes = comptime zerde.wire.resumableRegionSizes(WdMsg, wd_serde, wd_read);
-    var decoder: zerde.wire.Resumable(WdMsg, wd_serde, wd_read) = undefined;
-    decoder.init(region[0..sizes.output], @intFromPtr(&region));
+    const sizes = comptime zerde.wire.sizes(.resumable, WdMsg, wd_serde, wd_read);
+    var decoder: zerde.wire.Resumable(WdMsg, wd_serde, wd_read) = .init(region[0..sizes.output], @intFromPtr(&region));
     for (wd_cbor_input) |byte| _ = try decoder.feed(&.{byte});
     const decoded = try decoder.finish();
     try expectWireDefaults(.{ .base = @intFromPtr(&region), .regions = &.{region[0..sizes.output]} }, decoded.value);
@@ -113,17 +107,17 @@ test "the rebuild of a check has room for the lists of a default" {
     const cfg = .{ .limits = .{ .max_items = 4, .max_string_len = 16 }, .mode = zerde.cbor.Mode.strict };
     var region: [64 * 1024]u8 align(16) = undefined;
     region[0] = 0xa0;
-    const sizes = comptime zerde.wire.regionSizes(zerde.cbor, WdChecked, wd_serde, cfg);
+    const sizes = comptime zerde.wire.sizes(.{ .whole = zerde.cbor }, WdChecked, wd_serde, cfg);
     const output = region[16..][0..sizes.output];
-    const into = try zerde.wire.decodeInto(zerde.cbor, WdChecked, output, &.{}, @intFromPtr(&region), region[0..1], wd_serde, cfg);
+    const into = try zerde.wire.decode(zerde.cbor, WdChecked, output, &.{}, @intFromPtr(&region), region[0..1], wd_serde, cfg);
     try std.testing.expectEqual(@as(u32, 20), into.value.rows.len);
 
     // The defaults of the elements of a list that draws on `max_items`.
     const input = "\xa1\x64rows\x8f" ++ @as([15]u8, @splat(0xa0));
     @memcpy(region[0..input.len], input);
     const row_cfg = .{ .limits = .{ .max_items = 18, .max_string_len = 16 }, .mode = zerde.cbor.Mode.strict };
-    const row_sizes = comptime zerde.wire.regionSizes(zerde.cbor, WdCheckedRows, wd_serde, row_cfg);
-    const rows = try zerde.wire.decodeInto(zerde.cbor, WdCheckedRows, region[64..][0..row_sizes.output], &.{}, @intFromPtr(&region), region[0..input.len], wd_serde, row_cfg);
+    const row_sizes = comptime zerde.wire.sizes(.{ .whole = zerde.cbor }, WdCheckedRows, wd_serde, row_cfg);
+    const rows = try zerde.wire.decode(zerde.cbor, WdCheckedRows, region[64..][0..row_sizes.output], &.{}, @intFromPtr(&region), region[0..input.len], wd_serde, row_cfg);
     try std.testing.expectEqual(@as(u32, 15), rows.value.rows.len);
 }
 
@@ -184,12 +178,11 @@ test "no padding of a wire read keeps what the region held" {
         @memcpy(region[0..input.len], input);
         var arena = std.heap.FixedBufferAllocator.init(region[1024..]);
         const read = if (Format == zerde.cbor) wd_strict else .{ .limits = .{ .max_items = 64, .max_string_len = 16 } };
-        try expectZeroPadding(memory, try zerde.wire.decode(Format, WdPads, &arena, base, region[0..input.len], wd_serde, read));
+        try expectZeroPadding(memory, try support.decodeArena(Format, WdPads, &arena, base, region[0..input.len], wd_serde, read));
     }
 
     @memset(&region, 0x53);
-    var decoder: zerde.wire.Resumable(WdPads, wd_serde, wd_strict) = undefined;
-    decoder.init(&region, base);
+    var decoder: zerde.wire.Resumable(WdPads, wd_serde, wd_strict) = .init(&region, base);
     _ = try decoder.feed(cbor_out.written());
     try expectZeroPadding(memory, (try decoder.finish()).value);
 }
@@ -200,22 +193,19 @@ test "the root of a wire read keeps no padding" {
     const input = "{\"a\":1,\"b\":2}";
     @memcpy(region[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region[64..]);
-    const decoded = try zerde.wire.decode(zerde.json, WdPad, &arena, @intFromPtr(&region), region[0..input.len], .{}, .{});
+    const decoded = try support.decodeArena(zerde.json, WdPad, &arena, @intFromPtr(&region), region[0..input.len], .{}, .{});
     try std.testing.expectEqualSlices(u8, &zero, std.mem.asBytes(&decoded)[1..4]);
 
     const wd_strict = .{ .mode = zerde.cbor.Mode.strict };
     const serde = .{ .deny_unknown_fields = true };
-    var decoder: zerde.wire.Resumable(WdPad, serde, wd_strict) = undefined;
-    decoder.init(&region, @intFromPtr(&region));
+    var decoder: zerde.wire.Resumable(WdPad, serde, wd_strict) = .init(&region, @intFromPtr(&region));
     _ = try decoder.feed("\xa2\x61a\x01\x61b\x02");
     _ = try decoder.finish();
     // Where the value is read, before it is returned by value: all of it, before the first chunk.
-    var region_arena = std.heap.FixedBufferAllocator.init(&region);
-    const sink: zerde.wire.WireSink = .{ .base = 0, .memory = .{ .base = 0, .regions = &.{} }, .arena = &region_arena };
-    const Reading = zerde.resumable.Reading(zerde.wire.WireSink, WdPad, serde, wd_strict, false);
+    const Reading = zerde.resumable.Reading(zerde.wire.WireSink, WdPad, serde, wd_strict, .copied);
     var reading: Reading = undefined;
     @memset(std.mem.asBytes(&reading), 0x53);
-    reading = Reading.init(sink, region_arena.allocator());
+    reading = Reading.init();
     try std.testing.expectEqualSlices(u8, &@as([@sizeOf(zerde.wire.Wire(WdPad))]u8, @splat(0)), std.mem.asBytes(&reading.dest));
 }
 
@@ -223,7 +213,7 @@ test "the wire sink and toWire zero every byte they do not set" {
     const Wire = zerde.wire.Wire;
     var region: [256]u8 align(16) = undefined;
     var arena = std.heap.FixedBufferAllocator.init(&region);
-    const sink: zerde.wire.WireSink = .{ .base = @intFromPtr(&region), .memory = .{ .base = @intFromPtr(&region), .regions = &.{&region} }, .arena = &arena };
+    const sink: zerde.wire.WireSink = .{ .memory = .{ .base = @intFromPtr(&region), .regions = &.{&region} }, .arena = &arena };
     const zero = @as([64]u8, @splat(0));
     const dirty = struct {
         fn make(comptime T: type) T {
@@ -250,7 +240,7 @@ test "the wire sink and toWire zero every byte they do not set" {
     try std.testing.expectEqualSlices(u8, zero[0..@sizeOf(Wire(WdChoice))], std.mem.asBytes(&bare));
 
     @memset(&region, 0x53);
-    const items = try zerde.wire.toWire([]const WdPad, arena.allocator(), @intFromPtr(&region), &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } });
+    const items = try support.toWire([]const WdPad, arena.allocator(), sink.memory, &.{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } });
     const bytes = try sink.memory.resolve(items, 8, 4);
     try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0 }, bytes);
 }
@@ -304,12 +294,11 @@ test "a resumable wire read allocates a list once, however large, so every item 
     var out = try writeCbor(WdPadList{ .rows = rows }, .{}, .{ .deterministic = true });
     defer out.deinit();
     const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 50_003 } };
-    const sizes = comptime zerde.wire.resumableRegionSizes(WdPadList, wd_serde, cfg);
+    const sizes = comptime zerde.wire.sizes(.resumable, WdPadList, wd_serde, cfg);
     const output = try allocator.alignedAlloc(u8, .@"16", sizes.output);
     defer allocator.free(output);
     @memset(output, 0x53);
-    var decoder: zerde.wire.Resumable(WdPadList, wd_serde, cfg) = undefined;
-    decoder.init(output, @intFromPtr(output.ptr));
+    var decoder: zerde.wire.Resumable(WdPadList, wd_serde, cfg) = .init(output, @intFromPtr(output.ptr));
     _ = try decoder.feed(out.written());
     const value = (try decoder.finish()).value;
     const memory: zerde.wire.Memory = .{ .base = @intFromPtr(output.ptr), .regions = &.{output} };

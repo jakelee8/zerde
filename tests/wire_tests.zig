@@ -58,7 +58,7 @@ test "an enum is an integer of a width an extern struct accepts, whatever its ta
     var arena = std.heap.FixedBufferAllocator.init(&arena_buffer);
     var region: Region = .{};
     const mem = region.memory();
-    const w = try wire.toWire(Holder, arena.allocator(), mem.base, .{ .s = .c, .n = .down, .w = .big, .count = 1 });
+    const w = try support.toWire(Holder, arena.allocator(), mem, .{ .s = .c, .n = .down, .w = .big, .count = 1 });
     try std.testing.expectEqual(@as(u8, 2), w.s);
     try std.testing.expectEqual(@as(i8, -3), w.n);
     const back = try wire.fromWire(Holder, null, arena.allocator(), mem, w);
@@ -123,7 +123,7 @@ test "a message decodes into its wire layout, in CBOR and in JSON, and encodes b
         @memcpy(region.bytes[0..len], out.written());
         var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..]);
         const read_cfg = if (Format == zerde.cbor) .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } } else wire_read_cfg;
-        const w = try wire.decode(Format, WireMsg, &arena, region.base(), region.bytes[0..len], .{}, read_cfg);
+        const w = try support.decodeArena(Format, WireMsg, &arena, region.base(), region.bytes[0..len], .{}, read_cfg);
         const mem = region.memory();
         try expectSampleDecoded(mem, w);
 
@@ -144,7 +144,7 @@ fn repeatText(w: *std.Io.Writer, text: []const u8, count: usize) !void {
 }
 
 test "the arena bound holds for the worst input, escapes and all, and a decode puts the arena back on an error" {
-    const bound = comptime wire.maxArenaSize(zerde.json, WireMsg, .{}, wire_read_cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.json }, WireMsg, .{}, wire_read_cfg).total();
     // Four put effects with the longest strings the bounds allow, escaped in JSON so each is copied.
     var json: std.Io.Writer.Allocating = .init(allocator);
     defer json.deinit();
@@ -169,7 +169,7 @@ test "the arena bound holds for the worst input, escapes and all, and a decode p
     @memcpy(region.bytes[0..len], json.written());
     // Exactly the bound is enough.
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..][0..bound]);
-    const decoded = try wire.decode(zerde.json, WireMsg, &arena, region.base(), region.bytes[0..len], .{}, wire_read_cfg);
+    const decoded = try support.decodeArena(zerde.json, WireMsg, &arena, region.base(), region.bytes[0..len], .{}, wire_read_cfg);
     try std.testing.expectEqual(@as(u32, 4), decoded.effects.len);
     try std.testing.expect(arena.end_index <= bound);
     // The escaped strings are in the arena, not the input, and the whole of it is reachable through the memory.
@@ -182,7 +182,7 @@ test "the arena bound holds for the worst input, escapes and all, and a decode p
     arena.reset();
     _ = try arena.allocator().alloc(u8, 8);
     const before = arena.end_index;
-    try std.testing.expectError(error.LengthOutOfBounds, wire.decode(zerde.json, WireMsg, &arena, region.base(), "{\"id\":\"abcd\",\"effects\":[\"noop\",\"noop\",\"noop\",\"noop\",\"noop\"],\"grid\":[],\"pair\":[1,2]}", .{}, wire_read_cfg));
+    try std.testing.expectError(error.LengthOutOfBounds, support.decodeArena(zerde.json, WireMsg, &arena, region.base(), "{\"id\":\"abcd\",\"effects\":[\"noop\",\"noop\",\"noop\",\"noop\",\"noop\"],\"grid\":[],\"pair\":[1,2]}", .{}, wire_read_cfg));
     try std.testing.expectEqual(before, arena.end_index);
 }
 
@@ -195,7 +195,7 @@ test "a list of scalars is not copied into the wire layout" {
     const input = "{\"xs\":[1,2,3]}";
     @memcpy(region.bytes[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[input.len..]);
-    const w = try wire.decode(zerde.json, Scalars, &arena, region.base(), region.bytes[0..input.len], .{}, .{});
+    const w = try support.decodeArena(zerde.json, Scalars, &arena, region.base(), region.bytes[0..input.len], .{}, .{});
     // The span points at the array the typed read made, and nothing else was allocated for it.
     const xs = try region.memory().listOf(u32, w.xs);
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, xs);
@@ -203,14 +203,14 @@ test "a list of scalars is not copied into the wire layout" {
     const values = [_]u32{ 4, 5, 6 };
     var scratch: [64]u8 align(16) = undefined;
     var none = std.heap.FixedBufferAllocator.init(&scratch);
-    const span = try wire.toWire([]const u32, none.allocator(), @intFromPtr(&values), &values);
+    const span = try support.toWire([]const u32, none.allocator(), .{ .base = @intFromPtr(&values), .regions = &.{std.mem.sliceAsBytes(&values)} }, &values);
     try std.testing.expectEqual(wire.Span{ .offset = 0, .len = 3 }, span);
     const back = try wire.fromWire([]const u32, null, none.allocator(), .{ .base = @intFromPtr(&values), .regions = &.{std.mem.sliceAsBytes(&values)} }, span);
     try std.testing.expectEqual(@intFromPtr(&values), @intFromPtr(back.ptr));
     try std.testing.expectEqual(@as(usize, 0), none.end_index);
     // And the arena bound counts only the typed array: the capacities an array list grows through (33, 83 and 158 items
     // of 4 bytes, each with up to 3 bytes of alignment), the copy to its exact size, and the slack.
-    try std.testing.expectEqual(@as(usize, 1764), wire.maxArenaSize(zerde.json, Scalars, .{}, .{}));
+    try std.testing.expectEqual(@as(usize, 1764), wire.sizes(.{ .whole = zerde.json }, Scalars, .{}, .{}).total());
 }
 
 // ---- the wire decode is the typed walk, with no typed value between ---------------------------------------
@@ -230,7 +230,7 @@ const WireChecked = struct {
 
 fn decodeChecked(arena: *std.heap.FixedBufferAllocator, region: *Region, input: []const u8) !wire.Wire(WireChecked) {
     @memcpy(region.bytes[0..input.len], input);
-    return wire.decode(zerde.json, WireChecked, arena, region.base(), region.bytes[0..input.len], .{}, .{});
+    return support.decodeArena(zerde.json, WireChecked, arena, region.base(), region.bytes[0..input.len], .{}, .{});
 }
 
 test "wire.decode applies the typed layer's rules: defaults, optionals, a struct's check, unknown, repeated and missing fields" {
@@ -275,19 +275,19 @@ test "a strict decode of a list of unions allocates the wire array and nothing e
     @memcpy(region.bytes[0..input.len], &input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
     const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 16, .max_string_len = 64 } };
-    const w = try wire.decode(zerde.cbor, WireList, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
+    const w = try support.decodeArena(zerde.cbor, WireList, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
     try std.testing.expectEqual(@as(u32, 3), w.effects.len);
     // The three elements, at their wire size: no typed array before them (a typed `WireEffect` is larger than its
     // wire form, and the decode used to hold both).
     try std.testing.expectEqual(3 * @sizeOf(wire.Wire(WireEffect)), arena.end_index);
     const effects = try region.memory().listOf(wire.Wire(WireEffect), w.effects);
     for (effects) |effect| try std.testing.expectEqual(@as(u8, 2), effect.tag);
-    try std.testing.expect(arena.end_index <= comptime wire.maxArenaSize(zerde.cbor, WireList, .{}, cfg));
+    try std.testing.expect(arena.end_index <= comptime wire.sizes(.{ .whole = zerde.cbor }, WireList, .{}, cfg).total());
 }
 
 // ---- a decode into the caller's regions, with scratch of a size known at compile time -------------------------
 
-test "decodeInto gives the value of decode, with regions of exactly regionSizes and no allocator" {
+test "a decode into regions of exactly the sizes, with no allocator" {
     const msg = sampleMsg();
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
         var out: std.Io.Writer.Allocating = .init(allocator);
@@ -295,24 +295,18 @@ test "decodeInto gives the value of decode, with regions of exactly regionSizes 
         const write_cfg = if (Format == zerde.cbor) .{ .deterministic = true } else .{};
         try zerde.serializeWith(Format, &out.writer, msg, .{}, write_cfg);
         const read_cfg = if (Format == zerde.cbor) .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } } else wire_read_cfg;
-        const sizes = comptime wire.regionSizes(Format, WireMsg, .{}, read_cfg);
-        // The two regions are the one arena of `maxArenaSize`, and a strict CBOR read and a JSON read keep no scratch.
-        try std.testing.expectEqual(wire.maxArenaSize(Format, WireMsg, .{}, read_cfg), sizes.output + sizes.scratch);
+        const sizes = comptime wire.sizes(.{ .whole = Format }, WireMsg, .{}, read_cfg);
+        // A strict CBOR read and a JSON read without a `Raw` keep no scratch.
         try std.testing.expectEqual(@as(usize, 0), sizes.scratch);
         var region: Region = .{};
         const len = out.written().len;
         @memcpy(region.bytes[0..len], out.written());
         var scratch: [sizes.scratch]u8 align(16) = undefined;
-        const decoded = try wire.decodeInto(Format, WireMsg, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..len], .{}, read_cfg);
+        const decoded = try wire.decode(Format, WireMsg, region.bytes[1024..][0..sizes.output], &scratch, region.base(), region.bytes[0..len], .{}, read_cfg);
         try expectSampleDecoded(region.memory(), decoded.value);
         try std.testing.expect(decoded.used > 0 and decoded.used <= sizes.output);
-        // The same value as the allocator form gives, and the same bytes written back.
-        var arena = std.heap.FixedBufferAllocator.init(region.bytes[16384..]);
-        const same = try wire.decode(Format, WireMsg, &arena, region.base(), region.bytes[0..len], .{}, read_cfg);
-        try std.testing.expectEqual(arena.end_index, decoded.used);
-        try std.testing.expectEqual(same.effects.len, decoded.value.effects.len);
         // An output region one byte short is refused, not overrun.
-        try std.testing.expectError(error.OutOfMemory, wire.decodeInto(Format, WireMsg, region.bytes[1024..][0 .. decoded.used - 1], &scratch, region.base(), region.bytes[0..len], .{}, read_cfg));
+        try std.testing.expectError(error.OutOfMemory, wire.decode(Format, WireMsg, region.bytes[1024..][0 .. decoded.used - 1], &scratch, region.base(), region.bytes[0..len], .{}, read_cfg));
     }
 }
 
@@ -322,8 +316,7 @@ const RawBox = struct {
 };
 
 test "what a lenient CBOR read keeps goes to the scratch region, which is free afterwards, and the output takes none of it" {
-    const sizes = comptime wire.regionSizes(zerde.cbor, RawBox, .{}, .{});
-    try std.testing.expectEqual(wire.maxArenaSize(zerde.cbor, RawBox, .{}, .{}), sizes.output + sizes.scratch);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, RawBox, .{}, .{});
     try std.testing.expectEqual(@as(usize, 256), sizes.output);
     try std.testing.expect(sizes.scratch > 100_000);
     // A raw item of 130 integer keys in descending order: a lenient read records every key to find a repeat.
@@ -334,17 +327,17 @@ test "what a lenient CBOR read keeps goes to the scratch region, which is free a
     var region: [4096]u8 align(16) = undefined;
     @memcpy(region[0..input.items.len], input.items);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const decoded = try wire.decodeInto(zerde.cbor, RawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{});
+    const decoded = try wire.decode(zerde.cbor, RawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{});
     try std.testing.expectEqual(@as(usize, 0), decoded.used);
     try std.testing.expectEqual(@as(u32, @intCast(input.items.len - 3)), decoded.value.r.len);
     // The scratch is what a read of that item needs: too little is OutOfMemory, and the output is untouched by it.
-    try std.testing.expectError(error.OutOfMemory, wire.decodeInto(zerde.cbor, RawBox, region[1024..][0..sizes.output], scratch[0..64], @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
+    try std.testing.expectError(error.OutOfMemory, wire.decode(zerde.cbor, RawBox, region[1024..][0..sizes.output], scratch[0..64], @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
     // A repeat is found through the records, as before.
     input.items[input.items.len - 2] = 0x99;
     @memcpy(region[0..input.items.len], input.items);
-    try std.testing.expectError(error.DuplicateField, wire.decodeInto(zerde.cbor, RawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
+    try std.testing.expectError(error.DuplicateField, wire.decode(zerde.cbor, RawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
     // A strict read needs none.
-    try std.testing.expectEqual(@as(usize, 0), wire.regionSizes(zerde.cbor, RawBox, .{}, strict).scratch);
+    try std.testing.expectEqual(@as(usize, 0), wire.sizes(.{ .whole = zerde.cbor }, RawBox, .{}, strict).scratch);
 }
 
 const JsonRawBox = struct {
@@ -352,9 +345,8 @@ const JsonRawBox = struct {
     pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .r = .{ .max_len = 400 } } };
 };
 
-test "a json.Raw read keeps the names of its objects in the scratch region, as much as regionSizes says, and refuses a repeat" {
-    const sizes = comptime wire.regionSizes(zerde.json, JsonRawBox, .{}, .{});
-    try std.testing.expectEqual(wire.maxArenaSize(zerde.json, JsonRawBox, .{}, .{}), sizes.output + sizes.scratch);
+test "a json.Raw read keeps the names of its objects in the scratch region, as much as its size says, and refuses a repeat" {
+    const sizes = comptime wire.sizes(.{ .whole = zerde.json }, JsonRawBox, .{}, .{});
     // An item of 45 members (the list of names grows to its fourth capacity) of 361 bytes, in a region of exactly that scratch.
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
@@ -367,16 +359,16 @@ test "a json.Raw read keeps the names of its objects in the scratch region, as m
     var region: [4096]u8 align(16) = undefined;
     @memcpy(region[0..input.items.len], input.items);
     var scratch: [sizes.scratch]u8 align(16) = undefined;
-    const decoded = try wire.decodeInto(zerde.json, JsonRawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{});
+    const decoded = try wire.decode(zerde.json, JsonRawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{});
     try std.testing.expectEqual(@as(usize, 0), decoded.used);
     try std.testing.expectEqual(@as(u32, @intCast(input.items.len - 6)), decoded.value.r.len);
     // The names are charged to the scratch, not to the output: too little scratch is OutOfMemory.
-    try std.testing.expectError(error.OutOfMemory, wire.decodeInto(zerde.json, JsonRawBox, region[1024..][0..sizes.output], scratch[0..64], @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
+    try std.testing.expectError(error.OutOfMemory, wire.decode(zerde.json, JsonRawBox, region[1024..][0..sizes.output], scratch[0..64], @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
     // The last name repeats the first, and is found with the same scratch.
     input.items[input.items.len - 7] = '0';
     input.items[input.items.len - 6] = '0';
     @memcpy(region[0..input.items.len], input.items);
-    try std.testing.expectError(error.DuplicateField, wire.decodeInto(zerde.json, JsonRawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
+    try std.testing.expectError(error.DuplicateField, wire.decode(zerde.json, JsonRawBox, region[1024..][0..sizes.output], &scratch, @intFromPtr(&region), region[0..input.items.len], .{}, .{}));
 }
 
 // ---- a wide schema needs no help with the comptime branch quota --------------------------------------------------
@@ -436,7 +428,7 @@ test "a wire type of a wide schema needs no comptime branch quota from the calle
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[input.len..]);
-    const w = try wire.decode(zerde.json, QuotaResponse, &arena, region.base(), region.bytes[0..input.len], .{}, .{});
+    const w = try support.decodeArena(zerde.json, QuotaResponse, &arena, region.base(), region.bytes[0..input.len], .{}, .{});
     try std.testing.expectEqual(@as(u8, 12), w.tag);
     try std.testing.expectEqual(@as(u16, 9), w.payload.failed.code);
     var out: std.Io.Writer.Allocating = .init(allocator);
@@ -465,9 +457,9 @@ test "a literal's type has the layout of a text, and every wire read and write t
     @memcpy(input, out.written());
 
     // Both texts stay in the input: the arena holds the list of their spans.
-    const bound = comptime wire.maxArenaSize(zerde.cbor, Tagged, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Tagged, .{}, cfg).total();
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
-    const w = try wire.decode(zerde.cbor, Tagged, &arena, region.base(), input, .{}, cfg);
+    const w = try support.decodeArena(zerde.cbor, Tagged, &arena, region.base(), input, .{}, cfg);
     try std.testing.expectEqualStrings("abc", try region.memory().bytesOf(w.name));
 
     // The rebuild makes each array with its sentinel, in an arena of exactly the bound.
@@ -487,10 +479,9 @@ test "a literal's type has the layout of a text, and every wire read and write t
 
     inline for (.{ false, true }) |stream| {
         const Decoder = if (stream) wire.StreamResumable(Tagged, .{}, cfg) else wire.Resumable(Tagged, .{}, cfg);
-        const sizes = comptime if (stream) wire.streamRegionSizes(Tagged, .{}, cfg) else wire.resumableRegionSizes(Tagged, .{}, cfg);
+        const sizes = comptime if (stream) wire.sizes(.stream, Tagged, .{}, cfg) else wire.sizes(.resumable, Tagged, .{}, cfg);
         var output: [sizes.output]u8 align(16) = undefined;
-        var decoder: Decoder = undefined;
-        decoder.init(&output, @intFromPtr(&output));
+        var decoder: Decoder = .init(&output, @intFromPtr(&output));
         for (out.written(), 0..) |_, at| _ = try decoder.feed(out.written()[at..][0..1]);
         const decoded = try decoder.finish();
         try std.testing.expectEqual(@as(u32, 3), decoded.value.name.len);
@@ -527,9 +518,9 @@ test "the arena bounds count the arrays that a rebuild makes for literals" {
     @memcpy(input, out.written());
 
     // A decode rebuilds the checked struct in the arena.
-    const bound = comptime wire.maxArenaSize(zerde.cbor, Codes, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Codes, .{}, cfg).total();
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
-    const w = try wire.decode(zerde.cbor, Codes, &arena, region.base(), input, .{}, cfg);
+    const w = try support.decodeArena(zerde.cbor, Codes, &arena, region.base(), input, .{}, cfg);
 
     const rebuild_size = comptime wire.encodeArenaSize(zerde.cbor, Codes, .{}, cfg);
     var scratch: [rebuild_size]u8 align(16) = undefined;
@@ -561,14 +552,14 @@ test "the sizes of literals, worked out by hand" {
 
         pub fn check(_: @This()) !void {}
     };
-    try std.testing.expectEqual(@as(usize, 201 + 256), wire.maxArenaSize(zerde.cbor, Checked, .{}, cfg));
+    try std.testing.expectEqual(@as(usize, 201 + 256), wire.sizes(.{ .whole = zerde.cbor }, Checked, .{}, cfg).total());
     // A resumable read copies the text, whose length the type states, into the output.
     const Plain = struct {
         code: Long,
 
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    try std.testing.expectEqual(@as(usize, 200 + 256), wire.resumableRegionSizes(Plain, .{}, cfg).output);
+    try std.testing.expectEqual(@as(usize, 200 + 256), wire.sizes(.resumable, Plain, .{}, cfg).output);
 }
 
 const code: [200:0]u8 = @splat('c');
@@ -591,8 +582,8 @@ test "the arena bound counts the arrays of the literals that a default holds" {
     const input = "\xa1\x61n\x01";
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], input);
-    const bound = comptime wire.maxArenaSize(zerde.cbor, Codebook, .{}, cfg);
+    const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Codebook, .{}, cfg).total();
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..][0..bound]);
-    const w = try wire.decode(zerde.cbor, Codebook, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
+    const w = try support.decodeArena(zerde.cbor, Codebook, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
     try std.testing.expectEqual(@as(u32, 10), w.codes.len);
 }

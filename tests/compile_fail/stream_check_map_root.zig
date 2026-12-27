@@ -12,5 +12,5 @@ const Inner = struct {
 test "stream decoder" {
     var decoder: zerde.wire.StreamResumable(zerde.SortedMap(Inner), .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8, .max_depth = 2 } }) = undefined;
     var output: [8]u8 = undefined;
-    decoder.init(&output, 0);
+    decoder = .init(&output, 0);
 }

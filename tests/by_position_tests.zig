@@ -421,17 +421,16 @@ test "a wire read of a struct by position keeps its layout, and a strict one nee
         pub const serde = .{ .struct_repr = .array };
     };
     const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } };
-    const sizes = comptime wire.resumableRegionSizes(T, .{}, limits);
+    const sizes = comptime wire.sizes(.resumable, T, .{}, limits);
     var output: [sizes.output]u8 align(8) = undefined;
     const input = hex("8207626869");
     var decoder: wire.StreamResumable(T, .{}, limits) = undefined;
-    var stream_output: [wire.streamRegionSizes(T, .{}, limits).output]u8 align(8) = undefined;
-    decoder.init(&stream_output, 0);
+    var stream_output: [wire.sizes(.stream, T, .{}, limits).output]u8 align(8) = undefined;
+    decoder = .init(&stream_output, 0);
     _ = try decoder.feed(&input);
     const streamed = try decoder.finish();
     try std.testing.expectEqual(@as(u8, 7), streamed.value.a);
-    var resumed: wire.Resumable(T, .{}, limits) = undefined;
-    resumed.init(&output, @intFromPtr(&output));
+    var resumed: wire.Resumable(T, .{}, limits) = .init(&output, @intFromPtr(&output));
     _ = try resumed.feed(&input);
     const whole = try resumed.finish();
     const memory: wire.Memory = .{ .base = @intFromPtr(&output), .regions = &.{&output} };
@@ -511,7 +510,7 @@ test "a resumable read and the wire layout of a time and a literal in a struct b
     }
 
     const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 16 } };
-    const sizes = comptime wire.regionSizes(zerde.cbor, Doc, .{}, limits);
+    const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, Doc, .{}, limits);
     var output: [sizes.output]u8 align(8) = undefined;
     var scratch: [sizes.scratch]u8 = undefined;
     // A span is an offset of 32 bits, so the input lies on the stack beside the output.
@@ -519,7 +518,7 @@ test "a resumable read and the wire layout of a time and a literal in a struct b
     const frame = kept[0..input.len];
     @memcpy(frame, input);
     const base = @min(@intFromPtr(&output), @intFromPtr(frame.ptr));
-    const decoded = try wire.decodeInto(zerde.cbor, Doc, &output, &scratch, base, frame, .{}, limits);
+    const decoded = try wire.decode(zerde.cbor, Doc, &output, &scratch, base, frame, .{}, limits);
     const memory: wire.Memory = .{ .base = base, .regions = &.{ &output, frame } };
     var back_arena: std.heap.ArenaAllocator = .init(allocator);
     defer back_arena.deinit();
@@ -550,18 +549,18 @@ test "a strict wire read of a struct by position charges no default, and a lenie
     const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
     inline for (.{ .{ With, Without }, .{ HoldsWith, HoldsWithout } }) |pair| {
         try std.testing.expectEqual(
-            comptime wire.regionSizes(zerde.cbor, pair[1], .{}, limits),
-            comptime wire.regionSizes(zerde.cbor, pair[0], .{}, limits),
+            comptime wire.sizes(.{ .whole = zerde.cbor }, pair[1], .{}, limits),
+            comptime wire.sizes(.{ .whole = zerde.cbor }, pair[0], .{}, limits),
         );
         try std.testing.expectEqual(
-            comptime wire.resumableRegionSizes(pair[1], .{}, limits),
-            comptime wire.resumableRegionSizes(pair[0], .{}, limits),
+            comptime wire.sizes(.resumable, pair[1], .{}, limits),
+            comptime wire.sizes(.resumable, pair[0], .{}, limits),
         );
     }
     // A lenient read takes the map, which may leave the default to be copied.
     const lenient = .{ .limits = .{ .max_string_len = 64, .max_items = 64, .max_input_bytes = 4096 } };
-    const with = comptime wire.regionSizes(zerde.cbor, With, .{}, lenient);
-    const without = comptime wire.regionSizes(zerde.cbor, Without, .{}, lenient);
+    const with = comptime wire.sizes(.{ .whole = zerde.cbor }, With, .{}, lenient);
+    const without = comptime wire.sizes(.{ .whole = zerde.cbor }, Without, .{}, lenient);
     try std.testing.expect(with.output >= without.output + 5000);
 }
 

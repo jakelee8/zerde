@@ -142,21 +142,20 @@ pub fn check(comptime T: type, comptime serde_cfg: anytype) !void {
     try std.testing.expectError(error.CborNestingTooDeep, zerde.parseSliceWith(cbor, T, allocator, input, serde_cfg, .{ .limits = .{ .max_depth = own.max_depth - 1 } }));
 
     inline for (.{ lenient, strict }) |read| {
-        const sizes = comptime wire.regionSizes(cbor, T, serde_cfg, read);
+        const sizes = comptime wire.sizes(.{ .whole = cbor }, T, serde_cfg, read);
         const region = try allocator.alignedAlloc(u8, .@"16", 4096 + sizes.output);
         defer allocator.free(region);
         const scratch = try allocator.alloc(u8, sizes.scratch);
         defer allocator.free(scratch);
         @memcpy(region[0..input.len], input);
-        _ = try wire.decodeInto(cbor, T, region[4096..], scratch, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, read);
+        _ = try wire.decode(cbor, T, region[4096..], scratch, @intFromPtr(region.ptr), region[0..input.len], serde_cfg, read);
     }
-    inline for (.{ wire.Resumable, wire.StreamResumable }, .{ wire.resumableRegionSizes, wire.streamRegionSizes }) |Read, sizesOf| {
-        const sizes = comptime sizesOf(T, serde_cfg, strict);
+    inline for (.{ wire.Resumable, wire.StreamResumable }, .{ .resumable, .stream }) |Read, sizesOf| {
+        const sizes = comptime wire.sizes(sizesOf, T, serde_cfg, strict);
         try std.testing.expectEqual(@as(usize, 0), sizes.scratch);
         const output = try allocator.alignedAlloc(u8, .@"16", sizes.output);
         defer allocator.free(output);
-        var decoder: Read(T, serde_cfg, strict) = undefined;
-        decoder.init(output, @intFromPtr(output.ptr));
+        var decoder: Read(T, serde_cfg, strict) = .init(output, @intFromPtr(output.ptr));
         try std.testing.expect(try decoder.feed(input));
         _ = try decoder.finish();
     }
