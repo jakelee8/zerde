@@ -55,6 +55,7 @@ pub const TomlSerializer = struct {
     const Self = @This();
 
     pub const native_format: typed.NativeFormat = .toml;
+    pub const root_is_table = true;
 
     pub fn emitNull(self: *Self) !void {
         _ = self;
@@ -134,7 +135,10 @@ pub const TomlSerializer = struct {
     }
 
     pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-        _ = Parent;
+        comptime assertMember(Parent, name, FieldType);
+        if (comptime isEmptyListOfTables(FieldType)) {
+            @compileError("an empty array of tables has no form in TOML, and `" ++ name ++ "` is always one: " ++ @typeName(Parent));
+        }
         self.current_field = name;
 
         if (isStructType(FieldType)) {
@@ -186,6 +190,8 @@ pub const TomlSerializer = struct {
     /// The list is of structs: `serializeWhole` writes every other one.
     pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
         if (comptime !isStructType(Child)) unreachable;
+        // Without a field, the list is the payload of an untagged union at the root.
+        try self.ensureValueContext();
         self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);
         if (len == 0) return error.EmptyTomlArrayOfTables;
     }
@@ -196,7 +202,7 @@ pub const TomlSerializer = struct {
         const field_name = if (self.array_table_field_len != 0)
             self.array_table_field_stack[self.array_table_field_len - 1]
         else
-            self.current_field orelse return error.InvalidTomlState;
+            self.current_field.?;
         try self.writeTableHeader(field_name, true);
         self.pushTable(field_name);
     }
@@ -324,8 +330,7 @@ const InlineSerializer = struct {
     }
 
     pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-        _ = Parent;
-        _ = FieldType;
+        comptime assertMember(Parent, name, FieldType);
         try self.writer.writeAll(if (self.first_member) " " else ", ");
         try writeKey(self.writer, name);
         try self.writer.writeAll(" = ");
@@ -386,6 +391,25 @@ pub fn serializeWith(
 }
 
 /// Whether a value of `T` is written as a table. A `ByteString` is text, and a struct by position an array.
+/// The compile errors of a member that no TOML document holds, in a table of either form.
+fn assertMember(comptime Parent: type, comptime name: []const u8, comptime FieldType: type) void {
+    meta.requireUtf8Name(Parent, name);
+    if (writesOnlyNull(FieldType)) @compileError("TOML has no null, and `" ++ name ++ "` is always one: " ++ @typeName(Parent));
+}
+
+/// Whether every value of `T` is written as a null: an untagged union whose only variant takes null.
+fn writesOnlyNull(comptime T: type) bool {
+    if (@typeInfo(T) != .@"union" or meta.unionRepr(T) != .untagged) return false;
+    for (@typeInfo(T).@"union".field_types) |Payload| {
+        if (Payload != void) return false;
+    }
+    return true;
+}
+
+fn isEmptyListOfTables(comptime T: type) bool {
+    return @typeInfo(T) == .array and @typeInfo(T).array.len == 0 and isStructType(@typeInfo(T).array.child);
+}
+
 fn isStructType(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .@"struct" => |info| T != typed.ByteString and T != Timestamp and !typed.isNativeItem(T) and !info.is_tuple and info.layout != .@"packed" and meta.structRepr(T) != .array,

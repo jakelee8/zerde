@@ -179,6 +179,7 @@ pub fn BinDeserializer(comptime Config: type) type {
     return struct {
         /// A union is the number of its tag and its payload, and no member is left out (the module's `has_no_names`).
         pub const has_no_names = true;
+        pub const has_no_wide_floats = true;
 
         input: []const u8,
         cfg: Config,
@@ -329,9 +330,9 @@ pub fn BinDeserializer(comptime Config: type) type {
                     16 => @as(T, @bitCast(try self.readLittle(u16))),
                     32 => @as(T, @bitCast(try self.readLittle(u32))),
                     64 => @as(T, @bitCast(try self.readLittle(u64))),
-                    else => error.UnsupportedType,
+                    else => comptime unreachable,
                 },
-                else => error.UnsupportedType,
+                else => comptime unreachable,
             };
         }
 
@@ -542,7 +543,7 @@ fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
                 try writeVarInt(writer, std.math.cast(i64, value) orelse return error.IntegerOverflow);
             }
         },
-        else => return error.UnsupportedType,
+        else => comptime unreachable,
     }
 }
 
@@ -553,9 +554,9 @@ fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
             16 => try writeLittle(writer, @as(u16, @bitCast(value))),
             32 => try writeLittle(writer, @as(u32, @bitCast(value))),
             64 => try writeLittle(writer, @as(u64, @bitCast(value))),
-            else => return error.UnsupportedType,
+            else => typed.wideFloat(@TypeOf(value)),
         },
-        else => return error.UnsupportedType,
+        else => comptime unreachable,
     }
 }
 

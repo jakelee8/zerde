@@ -311,6 +311,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
     return struct {
         pub const form = format_form;
         pub const native_format: typed.NativeFormat = .msgpack;
+        pub const has_no_wide_floats = true;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,
@@ -1019,7 +1020,7 @@ pub fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
         } else {
             try writeSigned(writer, std.math.cast(i64, value) orelse return error.IntegerOverflow);
         },
-        else => return error.UnsupportedType,
+        else => @compileError("writeInt writes an integer, not " ++ @typeName(@TypeOf(value))),
     }
 }
 
@@ -1085,9 +1086,9 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
                 try writer.writeByte(0xcb);
                 try writeBigEndian(writer, @as(u64, @bitCast(value)));
             },
-            else => return error.UnsupportedType,
+            else => typed.wideFloat(@TypeOf(value)),
         },
-        else => return error.UnsupportedType,
+        else => @compileError("writeFloat writes a float, not " ++ @typeName(@TypeOf(value))),
     }
 }
 

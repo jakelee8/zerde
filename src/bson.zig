@@ -1,8 +1,8 @@
 //! BSON backend for the typed walk.
 //!
 //! BSON is a document format, so `zerde.bson` is optimized around typed root
-//! structs and nested arrays/documents. Scalar roots are intentionally rejected;
-//! nested scalar values still flow directly through the generic typed walker.
+//! structs and nested arrays/documents. A root type that is never a document is a
+//! compile error; nested scalar values flow directly through the generic typed walker.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -141,6 +141,7 @@ pub fn BsonSerializer(comptime Config: type) type {
 
         pub const form = format_form;
         pub const native_format: typed.NativeFormat = .bson;
+        pub const root_is_table = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -173,15 +174,14 @@ pub fn BsonSerializer(comptime Config: type) type {
             appendLittleEndian(&payload, @as(u64, @bitCast(@as(f64, switch (@typeInfo(@TypeOf(value))) {
                 .comptime_float => typed.comptimeF64(value),
                 // A wider float would lose digits, or become infinity.
-                .float => |info| if (info.bits > 64) return error.UnsupportedType else @as(f64, @floatCast(value)),
-                else => return error.UnsupportedType,
+                .float => |info| if (info.bits > 64) typed.wideFloat(@TypeOf(value)) else @as(f64, @floatCast(value)),
+                else => comptime unreachable,
             }))));
             try self.appendScalar(.double, &payload);
         }
 
         /// An `ObjectId`, a `Decimal128` or an `Element`.
         pub fn emitNative(self: *Self, value: anytype) !void {
-            if (self.stack_len == 0) return error.BsonRootMustBeDocument;
             const slot = self.takePendingSlot() orelse return error.InvalidBsonState;
             switch (@TypeOf(value)) {
                 ObjectId => try appendElementToBuffer(&self.buffer, @fromBackingInt(object_id_type), slot, &value.bytes),
@@ -350,6 +350,8 @@ pub fn BsonDeserializer(comptime Config: type) type {
     return struct {
         pub const form = format_form;
         pub const native_format: typed.NativeFormat = .bson;
+        pub const root_is_table = true;
+        pub const has_no_wide_floats = true;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,
@@ -581,15 +583,10 @@ pub fn BsonDeserializer(comptime Config: type) type {
 
         /// The start of an array, or a null in its place (`typed.ListStart`).
         pub fn beginList(self: *Self) !typed.ListStart {
-            if (self.takePendingType()) |tag| {
-                if (tag != .array) {
-                    if (tag != .null) return mismatch(tag);
-                    return .none;
-                }
-            } else if (self.stack_len == 0) {
-                return error.BsonRootMustBeDocument;
-            } else {
-                return error.UnexpectedType;
+            const tag = self.takePendingType() orelse return error.UnexpectedType;
+            if (tag != .array) {
+                if (tag != .null) return mismatch(tag);
+                return .none;
             }
 
             try self.openArray();
@@ -1053,7 +1050,7 @@ pub fn encodeInteger(buffer: *[8]u8, value: anytype) !struct { tag: BsonType, by
             appendLittleEndian(buffer, @as(u64, @bitCast(signed)));
             return .{ .tag = .int64, .bytes = buffer[0..8] };
         },
-        else => return error.UnsupportedType,
+        else => @compileError("encodeInteger writes an integer, not " ++ @typeName(@TypeOf(value))),
     }
 }
 

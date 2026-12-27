@@ -135,7 +135,9 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
+            // Zig has no identifier that is empty or holds a NUL byte, so no read would take the name.
+            if (comptime name.len == 0 or std.mem.indexOfScalar(u8, name, 0) != null) @compileError("ZON has no field name that is empty or holds a NUL byte: " ++ @typeName(Parent));
+            comptime meta.requireUtf8Name(Parent, name);
             _ = FieldType;
             switch (self.current().*) {
                 .object => |*container| try container.fieldPrefix(name),

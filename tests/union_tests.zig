@@ -90,6 +90,27 @@ test "a union at the root: a document with one member, where the format has a do
     try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, Payload{ .unit = {} }));
 }
 
+const RootKind = union(enum) {
+    nothing: void,
+    number: u8,
+    text: []const u8,
+    point: struct { x: u8 },
+    points: []const struct { x: u8 },
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+test "a root whose value decides is refused when it is written and is no table" {
+    for ([_]RootKind{ .{ .number = 1 }, .{ .text = "a" }, .{ .points = &.{.{ .x = 1 }} } }) |value| {
+        try std.testing.expectError(error.TomlInvalidTopLevelType, written(zerde.toml, value));
+        try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, value));
+    }
+    try std.testing.expectError(error.TomlNullUnsupported, written(zerde.toml, RootKind{ .nothing = {} }));
+    try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, RootKind{ .nothing = {} }));
+    const point: ?struct { x: u8 } = null;
+    try std.testing.expectError(error.TomlNullUnsupported, written(zerde.toml, point));
+    try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, point));
+}
+
 test "TOML writes a union inline, and at the root as a table of one member" {
     const bytes = try written(zerde.toml, Holder{ .one = .{ .point = .{ .x = 1, .y = -2 } }, .many = &.{ .unit, .{ .int = 7 } } });
     defer allocator.free(bytes);

@@ -40,6 +40,7 @@ pub const YamlDeserializer = document.Deserializer(struct {
     pub const nesting_error = error.YamlNestingTooDeep;
     pub const state_error = error.InvalidYamlState;
     pub const native_format: ?typed.NativeFormat = null;
+    pub const root_is_table = false;
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
         var parser = Parser{ .storage = storage, .input = input, .next = if (std.mem.startsWith(u8, input, "\xef\xbb\xbf")) 3 else 0 };

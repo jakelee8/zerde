@@ -12,6 +12,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const diagnostic_mod = @import("diagnostic.zig");
 const meta = @import("meta.zig");
+const reflect = @import("reflect.zig");
 const sorted = @import("sorted.zig");
 const bulk = @import("bulk.zig");
 const resume_read = @import("typed_resume.zig");
@@ -172,6 +173,7 @@ pub fn free(allocator: Allocator, value: anytype) void {
 pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, comptime serde_cfg: anytype, comptime format_cfg: anytype) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, .write);
     var serializer = Format.serializer(writer, format_cfg);
+    comptime assertRoot(@TypeOf(serializer), @TypeOf(value), .write);
     defer if (@hasDecl(@TypeOf(serializer), "deinit")) serializer.deinit();
     try serializeValue(&serializer, value, serde_cfg, rootChoice(@TypeOf(serializer), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
@@ -179,6 +181,7 @@ pub fn serialize(comptime Format: type, writer: *std.Io.Writer, value: anytype, 
 /// `serialize` with a serializer the caller made and keeps, for a format that has state to set up first (a gather write).
 pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
     comptime meta.checkConfig(@TypeOf(value), serde_cfg, .write);
+    comptime assertRoot(@TypeOf(serializer.*), @TypeOf(value), .write);
     try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
 }
 
@@ -186,6 +189,50 @@ pub fn serializeInto(serializer: anytype, value: anytype, comptime serde_cfg: an
 /// serializer of another type.
 pub fn serializeWithin(serializer: anytype, value: anytype, comptime serde_cfg: anytype, comptime Format: type, comptime format_cfg: anytype) !void {
     try serializeValue(serializer, value, serde_cfg, rootChoice(@TypeOf(serializer.*), @TypeOf(value), serde_cfg), Format, comptime fieldOrderPolicy(Format, format_cfg), NoResume{});
+}
+
+/// The compile error of a root that is never a table, for a serializer or deserializer type `F` whose documents are one
+/// (`root_is_table`). `direction` is `.read` or `.write`.
+fn assertRoot(comptime F: type, comptime T: type, comptime direction: reflect.Hooks) void {
+    if (@hasDecl(F, "root_is_table") and F.root_is_table and neverTable(T, direction)) {
+        @compileError("the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a " ++ @typeName(T));
+    }
+}
+
+/// Whether the declared type alone says that no value of `T` is a table in `direction`. A type whose value decides is not one of
+/// these: an optional of a table, a tagged union with a payload, and `Value`. A type with the hook of the direction is left to
+/// the check of hooks.
+fn neverTable(comptime T: type, comptime direction: reflect.Hooks) bool {
+    if (hasHook(T, if (direction == .read) "zerdeDecode" else "zerdeEncode")) return false;
+    if (meta.isPacked(T)) return true;
+    return switch (@typeInfo(T)) {
+        .bool, .int, .comptime_int, .float, .comptime_float, .@"enum", .array => true,
+        .optional => |info| neverTable(info.child, direction),
+        .pointer => |info| switch (info.size) {
+            .slice => true,
+            .one => neverTable(info.child, direction),
+            else => false,
+        },
+        // A tagged union with a payload is a map of one entry for that variant, and an untagged one is its payload, where a
+        // struct by position takes an array alone.
+        .@"union" => |info| info.tag_type != null and for (info.field_types) |Payload| {
+            const table = Payload != void and (meta.unionRepr(T) != .untagged or !(isByPosition(Payload) or neverTable(Payload, direction)));
+            if (table) break false;
+        } else true,
+        // A struct by position is written as an array, and read from a map too.
+        .@"struct" => T == Timestamp or T == ByteString or isNativeItem(T) or (direction == .write and isByPosition(T)),
+        else => false,
+    };
+}
+
+fn isByPosition(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and !@typeInfo(T).@"struct".is_tuple and !meta.isPacked(T) and !isRaw(T) and !isSortedMap(T) and
+        meta.structRepr(T) == .array;
+}
+
+/// The compile error of a float wider than 64 bits in a format that holds none (`has_no_wide_floats`).
+pub fn wideFloat(comptime T: type) noreturn {
+    @compileError("CBOR, MessagePack, BSON and the binary format hold no float wider than 64 bits (convert it to f64, or keep it as text): " ++ @typeName(T));
 }
 
 /// The compile error of bytes that no choice reaches in a format that needs one.
@@ -327,6 +374,7 @@ fn keyLess(comptime field_order: meta.FieldOrder, a: []const u8, b: []const u8) 
 /// Entry point used by `root.zig` once a format-specific deserializer has been created.
 pub fn deserialize(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!T {
     comptime meta.checkConfig(T, cfg, .read);
+    comptime assertRoot(@TypeOf(deserializer.*), T, .read);
     var result: T = undefined;
     try deserializeValue(TypedSink{}, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
     return result;
@@ -363,6 +411,7 @@ pub fn deserializeWithDiagnostics(
     diagnostics: ?*diagnostic_mod.Diagnostic,
 ) anyerror!T {
     comptime meta.checkConfig(T, cfg, .read);
+    comptime assertRoot(@TypeOf(deserializer.*), T, .read);
     const reach = comptime rootReach(@TypeOf(deserializer.*), T, cfg);
     var result: T = undefined;
     const at = startOf(deserializer, true);
@@ -1289,6 +1338,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
     comptime meta.checkConfig(T, cfg, .read);
+    comptime assertRoot(@TypeOf(deserializer.*), T, .read);
     var result: @TypeOf(sink).Of(T) = undefined;
     @TypeOf(sink).fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});
@@ -1402,10 +1452,13 @@ pub fn deserializeValue(
         .bool => dest.* = try s.scalar(T, try deserializer.readBool()),
         // Formats parse numbers once into a common token; the typed layer is responsible for exact casts.
         .int, .comptime_int => dest.* = try s.scalar(T, try readIntOf(T, deserializer)),
-        .float, .comptime_float => dest.* = try s.scalar(T, if (@hasDecl(DeserializerType, "readFloat"))
-            try deserializer.readFloat(T)
-        else
-            try decodeFloatNumber(T, try deserializer.readNumber())),
+        .float, .comptime_float => {
+            if (comptime @hasDecl(DeserializerType, "has_no_wide_floats") and @typeInfo(T) == .float and @bitSizeOf(T) > 64) wideFloat(T);
+            dest.* = try s.scalar(T, if (@hasDecl(DeserializerType, "readFloat"))
+                try deserializer.readFloat(T)
+            else
+                try decodeFloatNumber(T, try deserializer.readNumber()));
+        },
         .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc),
         .@"enum" => dest.* = try s.enumOf(T, try decodeEnumValue(T, allocator, deserializer, cfg, rc)),
         .@"union" => |info| try deserializeUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc),
@@ -3314,4 +3367,49 @@ fn freePartialStruct(
     inline for (info.field_names, info.field_types, 0..) |field_name, field_type, i| {
         if (seen[i]) s.free(field_type, allocator, @field(result.*, field_name), borrowed_strings);
     }
+}
+
+test "the declared type alone says whether a value is never a table" {
+    const Table = struct { a: u8 };
+    const Pair = struct {
+        a: u8,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    const Bits = packed struct { a: u8 };
+    const Hooked = enum {
+        a,
+        pub fn zerdeEncode(_: @This(), _: anytype) !void {}
+    };
+    const Units = union(enum) { a, b };
+    const Mixed = union(enum) { a, b: u8 };
+    const Scalars = union(enum) {
+        nothing,
+        number: u8,
+        list: []const Table,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const Either = union(enum) {
+        number: u8,
+        table: Table,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    inline for (.{
+        bool, u8, f64, enum { a }, Bits, [2]Table, []const Table, *const u8, ?u8, ?*const [1]Table, Timestamp, ByteString,
+        @import("bson.zig").ObjectId, Units, Scalars,
+    }) |T| {
+        try std.testing.expect(comptime neverTable(T, .write));
+        try std.testing.expect(comptime neverTable(T, .read));
+    }
+    inline for (.{
+        Table, *const Table, ?Table, Mixed, Either, ?Either, @import("sorted.zig").SortedMap(u8), @import("value.zig").Value,
+        @import("cbor.zig").Raw, struct { u8 },
+    }) |T| {
+        try std.testing.expect(!comptime neverTable(T, .write));
+        try std.testing.expect(!comptime neverTable(T, .read));
+    }
+    try std.testing.expect(comptime neverTable(Pair, .write));
+    try std.testing.expect(!comptime neverTable(?*const Pair, .read));
+    // The hook of the other direction leaves the walk as it is.
+    try std.testing.expect(!comptime neverTable(Hooked, .write));
+    try std.testing.expect(comptime neverTable(Hooked, .read));
 }
