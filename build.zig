@@ -450,6 +450,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/wire_raw_unbounded.zig", "has no bound a decode can rely on: typed.RawOf(.cbor)" },
         .{ "tests/compile_fail/wire_default_raw.zig", "no write takes this one (its Raw is not one item: UnexpectedEndOfInput); an optional field states an absent item with null: wire_default_raw.Bad.item" },
         .{ "tests/compile_fail/wire_default_json_raw.zig", "no write takes this one (its Raw is not one item: TrailingCharacters); an optional field states an absent item with null: wire_default_json_raw.Bad.item" },
+        .{ "tests/compile_fail/wire_default_hooked.zig", "no write takes this one (its text is not UTF-8); an optional field states an absent item with null: wire_default_hooked.Bad.t" },
         .{ "tests/compile_fail/wire_default_text.zig", "no write takes this one (its text is not UTF-8); an optional field states an absent item with null: wire_default_text.Inner.t" },
         .{ "tests/compile_fail/wire_default_order.zig", "no write takes this one (its sorted map is out of order: NonDeterministicEncoding); an optional field states an absent item with null: wire_default_order.Bad.m" },
         .{ "tests/compile_fail/wire_default_time.zig", "no write takes this one (its time is out of range); an optional field states an absent item with null: wire_default_time.Bad.at" },

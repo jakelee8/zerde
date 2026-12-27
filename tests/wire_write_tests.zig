@@ -421,3 +421,55 @@ test "a typed read takes a default that no write takes, which a wire read refuse
     try std.testing.expectEqualStrings("", read.item.bytes);
     try std.testing.expectEqualStrings("\xff", read.text);
 }
+
+const Branches = struct {
+    l: []const Branches,
+    r: []const Branches,
+    pub const serde = .{ .deny_unknown_fields = true };
+};
+
+const Syntax = union(enum) {
+    leaf: []const u8,
+    all: []const Syntax,
+    any: []const Syntax,
+    row: Row,
+    cell: Cell,
+
+    const Row = struct {
+        of: []const Syntax,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    const Cell = struct {
+        of: []const Syntax,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+};
+
+test "a type that recurses through more than one member is read, also resumably" {
+    const strict = .{ .mode = cbor.Mode.strict };
+    // The input and the output of a decode lie in one region, which the spans are offsets into.
+    var memory: [2048]u8 align(16) = undefined;
+    const base = @intFromPtr(&memory);
+    const output = memory[0..512];
+    const scratch = memory[512..1024];
+    // {l: [], r: [{l: [], r: []}]}
+    const branches_item = "\xa2\x61l\x80\x61r\x81\xa2\x61l\x80\x61r\x80";
+    const branches = memory[1024..][0..branches_item.len];
+    branches.* = branches_item.*;
+    const tree = try wire.decode(cbor, Branches, output, scratch, base, branches, .{}, strict);
+    try std.testing.expectEqual(1, tree.value.r.len);
+    // {all: [{row: {of: [{leaf: "x"}]}}]}
+    const syntax_item = "\xa1\x63all\x81\xa1\x63row\xa1\x62of\x81\xa1\x64leaf\x61x";
+    const syntax = memory[1100..][0..syntax_item.len];
+    syntax.* = syntax_item.*;
+    const node = try wire.decode(cbor, Syntax, output, scratch, base, syntax, .{}, strict);
+    try std.testing.expectEqual(1, node.value.payload.all.len);
+    inline for (.{ wire.Resumable(Branches, .{}, strict), wire.StreamResumable(Branches, .{}, strict) }) |Reading| {
+        var reading: Reading = .init(output, base);
+        try std.testing.expect(try reading.feed(branches));
+        try std.testing.expectEqual(1, (try reading.finish()).value.r.len);
+    }
+    var streamed: wire.StreamResumable(Syntax, .{}, strict) = .init(output, base);
+    try std.testing.expect(try streamed.feed(syntax));
+    _ = try streamed.finish();
+}

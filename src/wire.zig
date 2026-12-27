@@ -652,7 +652,7 @@ pub fn decode(
     if (comptime meta.namesLimit(@TypeOf(format_cfg), "max_input_bytes")) {
         if (input.len > format_cfg.limits.max_input_bytes) return error.InputTooLarge;
     }
-    comptime assertDefaults(T, serde_cfg, limitsOf(Format, format_cfg), 0);
+    comptime assertDefaults(T, serde_cfg, limitsOf(Format, format_cfg));
     var arena = std.heap.FixedBufferAllocator.init(output);
     var work = std.heap.FixedBufferAllocator.init(scratch);
     const regions = [2][]const u8{ input, output };
@@ -842,6 +842,8 @@ pub fn HookedWith(comptime T: type, comptime serde_cfg: anytype) type {
         value: Wire(T),
 
         pub fn zerdeDecode(allocator: Allocator, reader: anytype) anyerror!@This() {
+            // The reader's limits are not known here, so each default that any typed read fills is checked.
+            comptime assertDefaults(T, serde_cfg, limitsOf(cbor, .{}));
             const memory = reader.wireMemory() orelse return error.OffsetOutOfRange;
             const value = try reader.readTyped(T, allocator, serde_cfg);
             var self: @This() = undefined;
@@ -1175,8 +1177,8 @@ pub fn StreamResumable(comptime T: type, comptime serde_cfg: anytype, comptime c
 }
 
 fn ResumableIn(comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime in_stream: bool) type {
-    if (in_stream) comptime assertStreamChecks(T, serde_cfg, limitsOf(cbor, cbor_cfg), 0);
-    comptime assertDefaults(T, serde_cfg, limitsOf(cbor, cbor_cfg), 0);
+    if (in_stream) comptime assertStreamChecks(T, serde_cfg, limitsOf(cbor, cbor_cfg));
+    comptime assertDefaults(T, serde_cfg, limitsOf(cbor, cbor_cfg));
     const Reading = resumable.Reading(WireSink, T, serde_cfg, cbor_cfg, if (in_stream) .in_stream else .copied);
 
     return struct {
@@ -1238,7 +1240,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
     const defaults = amountOf(cost.defaults, limits);
 
     // A `check` rebuilds the struct it checks from the wire layout, after the read has filled the output for that subtree.
-    if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits, 0);
+    if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits);
     const check = comptime checkBytes(T, serde_cfg, limits, 0);
     // A validator's block is taken from the reader's memory, which is `scratch`; a resumable read has none, and takes it from the end of `output`.
     const scratch = cost.scratch + if (limits.copy) 0 else cost.validate;
@@ -1367,15 +1369,46 @@ fn refuseDefault(comptime cause: []const u8, comptime named: []const u8) noretur
     @compileError("a wire read places a declared default, and no write takes this one (" ++ cause ++ "); an optional field states an absent item with null: " ++ named);
 }
 
+/// A type that a value of the walked type holds, and the containers around it where it is nearest to the root.
+const Held = struct { type: type, depth: u64 };
+
+/// `T` and each type that a value of it holds inside at most `max_depth` containers, each one time: a type that recurses through more
+/// than one member has two paths to the power of its depth.
+fn heldTypes(comptime T: type, comptime cfg: anytype, comptime max_depth: u64) []const Held {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        var held: []const Held = &.{};
+        var layer: []const type = &.{T};
+        var depth: u64 = 0;
+        while (layer.len != 0 and depth <= max_depth) : (depth += 1) {
+            var below: []const type = &.{};
+            var at: usize = 0;
+            walk: while (at < layer.len) : (at += 1) {
+                for (held) |known| {
+                    if (known.type == layer[at]) continue :walk;
+                }
+                held = held ++ &[_]Held{.{ .type = layer[at], .depth = depth }};
+                for (reflect.children(layer[at], .{}, cfg)) |child| {
+                    // What opens no container holds its value at its own depth.
+                    if (reflect.levels(layer[at]) == 0) layer = layer ++ &[_]type{child.type} else below = below ++ &[_]type{child.type};
+                }
+            }
+            layer = below;
+        }
+        return held;
+    }
+}
+
 /// The compile errors of a wire read of `T` for its declared defaults: each that the read can place is one that a write takes.
-fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) void {
+/// A default is checked on its own, whatever holds it.
+fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limits) void {
     @setEvalBranchQuota(1_000_000);
-    if (depth > limits.max_depth) return;
-    for (reflect.children(T, .{}, cfg)) |child| {
-        if (child.role == .field) if (placedDefault(T, child.name, limits)) |value| {
-            _ = placedBytes(child.type, value, false, @typeName(T) ++ "." ++ child.name, 0);
-        };
-        assertDefaults(child.type, cfg, limits, depth + reflect.levels(T));
+    for (heldTypes(T, cfg, limits.max_depth)) |held| {
+        for (reflect.children(held.type, .{}, cfg)) |child| {
+            if (child.role == .field) if (placedDefault(held.type, child.name, limits)) |value| {
+                _ = placedBytes(child.type, value, false, @typeName(held.type) ++ "." ++ child.name, 0);
+            };
+        }
     }
 }
 
@@ -1485,30 +1518,31 @@ fn holdsDefaultText(comptime T: type, comptime value: T) bool {
 
 /// The compile error of `StreamResumable`: a struct that declares `check` and holds a text or byte string that stays in the stream. Its check
 /// rebuilds the struct from the output region, which has no such bytes (a span holds a stream offset), so it would read other bytes.
-/// Walks the types reachable from `T`; a `Raw` and a sorted map's key are in the output and are no fault.
-fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) void {
-    if (depth > limits.max_depth) return;
-    if (comptime reflect.kindOf(T) == .@"struct" and @hasDecl(T, "check")) {
-        if (comptime holdsStreamText(T, cfg, limits, depth)) {
-            @compileError("a check cannot read text or bytes that stay in the stream (`StreamResumable`), and this one's struct holds some: " ++ @typeName(T));
+/// Walks the types that `T` holds within `max_depth`; a `Raw` and a sorted map's key are in the output and are no fault.
+fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: Limits) void {
+    @setEvalBranchQuota(1_000_000);
+    for (heldTypes(T, cfg, limits.max_depth)) |held| {
+        if (comptime reflect.kindOf(held.type) == .@"struct" and @hasDecl(held.type, "check")) {
+            if (comptime holdsStreamText(held.type, cfg, limits.max_depth - held.depth)) {
+                @compileError("a check cannot read text or bytes that stay in the stream (`StreamResumable`), and this one's struct holds some: " ++ @typeName(held.type));
+            }
         }
-    }
-    for (reflect.children(T, .{}, cfg)) |child| {
-        if (child.role == .field) if (placedDefault(T, child.name, limits)) |value| {
-            if (holdsDefaultText(child.type, value)) @compileError("a default text has no place in the stream (`StreamResumable`): " ++ @typeName(T));
-        };
-        assertStreamChecks(child.type, cfg, limits, depth + reflect.levels(T));
+        for (reflect.children(held.type, .{}, cfg)) |child| {
+            if (child.role == .field) if (placedDefault(held.type, child.name, limits)) |value| {
+                if (holdsDefaultText(child.type, value)) @compileError("a default text has no place in the stream (`StreamResumable`): " ++ @typeName(held.type));
+            };
+        }
     }
 }
 
-/// Whether the value of `T` holds a text or a byte string that `StreamResumable` leaves in the stream: any but a sorted map's key,
-/// which is copied into the output to be compared with the next. A `Raw` is copied too.
-fn holdsStreamText(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) bool {
-    if (depth > limits.max_depth) return false;
-    const kind = reflect.kindOf(T);
-    if (kind == .text or kind == .byte_string) return true;
-    for (reflect.children(T, .{}, cfg)) |child| {
-        if (child.role != .key and holdsStreamText(child.type, cfg, limits, depth + reflect.levels(T))) return true;
+/// Whether a value of `T` holds, within `max_depth` containers, a text or a byte string that `StreamResumable` leaves in the stream:
+/// any but a sorted map's key, which is copied into the output to be compared with the next. A `Raw` is copied too.
+fn holdsStreamText(comptime T: type, comptime cfg: anytype, comptime max_depth: u64) bool {
+    for (heldTypes(T, cfg, max_depth)) |held| {
+        for (reflect.children(held.type, .{}, cfg)) |child| {
+            const kind = reflect.kindOf(child.type);
+            if (child.role != .key and (kind == .text or kind == .byte_string) and held.depth + reflect.levels(held.type) <= max_depth) return true;
+        }
     }
     return false;
 }
