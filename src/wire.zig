@@ -466,10 +466,11 @@ fn putTime(dest: *Timestamp, value: Instant) Error!void {
 /// bounds the recursion of a span that names its own container). It does not apply `min_len`, `min`, `max`, a struct's `check` or a
 /// `Raw` validator, so the output is not made readable under `read_cfg`.
 pub fn Limited(comptime Format: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) type {
+    const held = limitsOf(Format, read_cfg);
     return struct {
         pub const format = Format;
         pub const serde = serde_cfg;
-        pub const limits = limitsOf(Format, read_cfg);
+        pub const limits = held;
     };
 }
 
@@ -822,7 +823,7 @@ pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_c
     @setEvalBranchQuota(2_000_000);
     const limits = comptime limitsOf(Format, read_cfg);
     const cost = comptime rebuildOwned(T, .{}, serde_cfg, limits, 0);
-    const size = comptime listsOf(cost, limits, true) +| amountOf(cost.literals, limits);
+    const size = comptime listsOf(cost, limits, true) +| literalsOf(cost, limits);
     if (size >= std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return @intCast(size);
 }
@@ -950,7 +951,10 @@ fn optionalOf(comptime cfg: anytype, comptime name: []const u8) ?u64 {
     return if (meta.namesLimit(@TypeOf(cfg), name)) @as(u64, meta.limitOf(cfg, name)) else null;
 }
 
+/// The limits of a read of `Format`. Every entry point that takes a format asks here first, so this is where another format is
+/// refused: a wire read and write take CBOR or JSON.
 fn limitsOf(comptime Format: type, comptime format_cfg: anytype) Limits {
+    if (Format != cbor and Format != json) @compileError("a wire layout is read and written in zerde.cbor or zerde.json, not in " ++ @typeName(Format));
     comptime meta.checkOptions(Format.ReadConfig, format_cfg, &.{});
     const has_mode = meta.hasField(@TypeOf(format_cfg), "mode");
     if (has_mode and Format != cbor) @compileError("`mode` is a CBOR read setting; the format here is " ++ @typeName(Format));
@@ -1011,7 +1015,8 @@ const Amount = struct {
 ///   most of any one and not their sum;
 /// - `defaults`: the copies of the declared defaults of fields the input does not name, which no
 ///   limit of the input's text bounds;
-/// - the largest list in the schema, for a bound of the lists that does not depend on the fields.
+/// - the largest of the lists, the strings and the defaults of one struct, and the literals that one element of a list holds, for
+///   bounds that do not depend on the fields: no more of each exist than the items of the input allow (`amountOf`).
 ///
 /// The sums and products saturate: a recursive type multiplies the `max_len` of its lists once for each level, past any
 /// integer, where `max_items` or `max_input_bytes` may still bound the read.
@@ -1026,6 +1031,13 @@ const Cost = struct {
     validate: u64 = 0,
     list_size: u64 = 0,
     list_align: u64 = 0,
+    /// The longest string or `Raw` that `text` counts.
+    longest_text: u64 = 0,
+    /// The most the declared defaults of one struct take.
+    largest_default: u64 = 0,
+    /// The literals that the value holds by value, and the most that one element of a list in it holds by value.
+    value_literals: u64 = 0,
+    element_literals: u64 = 0,
 
     fn plus(a: Cost, b: Cost) Cost {
         var out = a.most(b);
@@ -1033,6 +1045,7 @@ const Cost = struct {
         out.text = a.text.plus(b.text);
         out.defaults = a.defaults.plus(b.defaults);
         out.literals = a.literals.plus(b.literals);
+        out.value_literals = a.value_literals +| b.value_literals;
         return out;
     }
 
@@ -1042,6 +1055,7 @@ const Cost = struct {
         out.text = a.text.times(n);
         out.defaults = a.defaults.times(n);
         out.literals = a.literals.times(n);
+        out.value_literals = a.value_literals *| n;
         return out;
     }
 
@@ -1055,6 +1069,10 @@ const Cost = struct {
             .validate = @max(a.validate, b.validate),
             .list_size = @max(a.list_size, b.list_size),
             .list_align = @max(a.list_align, b.list_align),
+            .longest_text = @max(a.longest_text, b.longest_text),
+            .largest_default = @max(a.largest_default, b.largest_default),
+            .value_literals = @max(a.value_literals, b.value_literals),
+            .element_literals = @max(a.element_literals, b.element_literals),
         };
     }
 };
@@ -1132,7 +1150,14 @@ pub const Sizes = struct {
 /// hold at most the input (an escape takes two bytes of input or more for one, a chunk only adds a head, base64 decodes to three
 /// quarters of its text), and no string is longer than the input, if that is less than the sum of the fields' own bounds. A list
 /// costs the capacities an array list grows through, per list; lists together are charged at most `max_items` items, which is
-/// less than the sum of their `max_len` when those are generous. A strict read (`mode = .strict`, which is refused for another
+/// less than the sum of their `max_len` when those are generous.
+///
+/// Each string and each struct that takes its defaults is an item too, so with `max_items` the strings are charged at most that
+/// many times the longest of them, and the defaults at most that many times what one struct's take; the same holds for the
+/// defaults and the literals that the rebuild of a `check` allocates. A `resumable` or `stream` read holds its input to the
+/// default `max_input_bytes` where the config names none, and so the strings it copies.
+///
+/// A strict read (`mode = .strict`, which is refused for another
 /// format) is charged no rewritten text and exact lists.
 ///
 /// A `resumable` read copies every string, byte string and `Raw` into `output` as it arrives, each in an allocation of exactly
@@ -1232,15 +1257,15 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
     // Arrays of lists: from the fields, and, where the items are bounded, from the budget alone.
     const lists = listsOf(cost, limits, limits.strict);
 
-    // Text that is rewritten: from the fields, and, where the input and the items are bounded, from the input.
-    var text = if (cost.text.pool == 0) cost.text.fixed else cost.text.total(bound("limits.max_items", items, "the items of the input"));
-    if (limits.max_input_bytes) |input| {
-        // Every byte of a rewritten string comes from the input, once: an escape takes two or more bytes of
-        // input for one, chunks only add heads, and base64 decodes to three quarters.
-        text = @min(text, input);
-    }
+    // Text that is rewritten or copied: each string is an item, and every byte of it comes from the input, once: an escape takes two
+    // or more bytes of input for one, chunks only add heads, and base64 decodes to three quarters. A resumable read holds its input
+    // to `max_input_bytes` also where the config does not name it.
+    var text = amountOf(cost.text, items, cost.longest_text, limits);
+    const input: ?u64 = if (copy) meta.limitOf(format_cfg, "max_input_bytes") else limits.max_input_bytes;
+    if (input) |most| text = @min(text, most);
 
-    const defaults = amountOf(cost.defaults, limits);
+    // Each struct that takes its declared defaults is an item.
+    const defaults = amountOf(cost.defaults, items, cost.largest_default, limits);
 
     // A `check` rebuilds the struct it checks from the wire layout, after the read has filled the output for that subtree.
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits);
@@ -1252,20 +1277,26 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
     return .{ .output = @intCast(output), .scratch = @intCast(scratch) };
 }
 
-/// The bytes the lists of `cost` take: from the fields, and, where the items are bounded, from the budget alone. `strict` says that
-/// each list is allocated once, at its exact size.
+/// The bytes the lists of `cost` take. `strict` says that each list is allocated once, at its exact size.
 fn listsOf(comptime cost: Cost, comptime limits: Limits, comptime strict: bool) u64 {
-    var lists = if (cost.lists.pool == 0) cost.lists.fixed else cost.lists.total(bound("limits.max_items", limits.max_items, "the items of the input"));
-    if (limits.max_items) |budget| if (cost.list_size != 0) {
-        const per_item = listPerItem(budget, cost.list_size, cost.list_align, strict);
-        lists = @min(lists, per_item *| budget);
-    };
-    return lists;
+    const count = if (cost.list_size == 0) null else limits.max_items;
+    const per_item = if (count) |budget| listPerItem(budget, cost.list_size, cost.list_align, strict) else 0;
+    return amountOf(cost.lists, count, per_item, limits);
+}
+
+/// The bytes of the arrays of literals that a rebuild of `cost` makes. Each literal lies by value in the root or in one element of a
+/// list, and a rebuild holds no more elements than `max_items`.
+fn literalsOf(comptime cost: Cost, comptime limits: Limits) u64 {
+    const holders = if (limits.max_items) |items| items +| 1 else null;
+    return amountOf(cost.literals, holders, @max(cost.value_literals, cost.element_literals), limits);
 }
 
 /// The bytes an `amount` of a `Cost` takes: per field, and, for the elements of a list without a `max_len`, per item of the budget.
-fn amountOf(comptime amount: Amount, comptime limits: Limits) u64 {
-    return if (amount.pool == 0) amount.fixed else amount.total(bound("limits.max_items", limits.max_items, "the items of the input"));
+/// Where the limits give a `count` of the things that take them, each at most `each`, they take no more than that either,
+/// whatever the fields multiply to. Every part of a size that is a sum over the input goes through here.
+fn amountOf(comptime amount: Amount, comptime count: ?u64, comptime each: u64, comptime limits: Limits) u64 {
+    const of_fields = if (amount.pool == 0) amount.fixed else amount.total(bound("limits.max_items", limits.max_items, "the items of the input"));
+    return if (count) |n| @min(of_fields, n *| each) else of_fields;
 }
 
 /// The declared default of field `name` of `T` that a read under `limits` can place, or null: one fills only the member a map
@@ -1438,7 +1469,10 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
     return switch (comptime reflect.kindOf(T)) {
         .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none, .native => .{},
         // A slice aliases the memory its span names; a literal's type is an array of its own, with the sentinel.
-        .text => if (comptime @typeInfo(T).pointer.size == .one) .{ .literals = .{ .fixed = @sizeOf(@typeInfo(T).pointer.child) } } else .{},
+        .text => if (comptime @typeInfo(T).pointer.size == .one) blk: {
+            const size = @sizeOf(@typeInfo(T).pointer.child);
+            break :blk .{ .literals = .{ .fixed = size }, .value_literals = size };
+        } else .{},
         .list => blk: {
             const item = reflect.children(T, bounds, cfg)[0];
             if (comptime isScalarList(item.type)) break :blk .{};
@@ -1460,10 +1494,13 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
         .pointer => @compileError("a pointer has no wire layout: " ++ @typeName(T)),
         .@"struct" => blk: {
             var total: Cost = .{};
+            var own_defaults: u64 = 0;
             for (reflect.children(T, bounds, cfg)) |field| {
                 total = total.plus(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);
-                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, true, @typeName(T) ++ "." ++ field.name, 0);
+                if (placedDefault(T, field.name, limits)) |value| own_defaults += placedBytes(field.type, value, true, @typeName(T) ++ "." ++ field.name, 0);
             }
+            total.defaults.fixed +|= own_defaults;
+            total.largest_default = @max(total.largest_default, own_defaults);
             break :blk total;
         },
         .@"union" => blk: {
@@ -1475,7 +1512,11 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
 }
 
 /// What the rebuild of a list of `Elem` with the bounds `bounds` costs, where one item costs `element` besides its place.
-fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime element: Cost, comptime limits: Limits) Cost {
+fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime item: Cost, comptime limits: Limits) Cost {
+    // What an item holds by value is in an element, not in the value that holds the list.
+    var element = item;
+    element.element_literals = @max(item.element_literals, item.value_literals);
+    element.value_literals = 0;
     var own: Cost = .{ .list_size = @sizeOf(Elem), .list_align = @alignOf(Elem) };
     if (ownBound(bounds)) |n| {
         own.lists.fixed = listBytes(n, @sizeOf(Elem), @alignOf(Elem), true);
@@ -1485,7 +1526,13 @@ fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime eleme
     own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) +| element.lists.fixed;
     own.defaults.pool = element.defaults.fixed +| element.defaults.pool;
     own.literals.pool = element.literals.fixed +| element.literals.pool;
-    return own.plus(.{ .lists = .{ .pool = element.lists.pool }, .list_size = element.list_size, .list_align = element.list_align });
+    return own.plus(.{
+        .lists = .{ .pool = element.lists.pool },
+        .list_size = element.list_size,
+        .list_align = element.list_align,
+        .largest_default = element.largest_default,
+        .element_literals = element.element_literals,
+    });
 }
 
 /// The most `fromWire` allocates for the `check` of any struct that `T` reaches and that declares one (0 for none, and for a packed
@@ -1498,7 +1545,8 @@ fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, 
     var most: u64 = 0;
     if (comptime reflect.kindOf(T) == .@"struct" and @hasDecl(T, "check")) {
         const cost = rebuildOwned(T, .{}, cfg, limits, depth);
-        most = listsOf(cost, limits, true) +| amountOf(cost.defaults, limits) +| amountOf(cost.literals, limits);
+        const defaults = amountOf(cost.defaults, limits.max_items, cost.largest_default, limits);
+        most = listsOf(cost, limits, true) +| defaults +| literalsOf(cost, limits);
     }
     for (reflect.children(T, .{}, cfg)) |child| most = @max(most, Once(checkBytes, .{ child.type, cfg, limits, depth + reflect.levels(T) }).value);
     return most;
@@ -1595,7 +1643,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             const own: ?u64 = comptime if (reflect.kindOf(T) == .text and @typeInfo(T).pointer.size == .one) @typeInfo(@typeInfo(T).pointer.child).array.len else null;
             const limit = if (own) |len| tighter(len, limits.max_string_len) else fieldLimit(bounds, limits.max_string_len);
             const n: u64 = bound(@typeName(T), limit, what);
-            break :blk .{ .text = .{ .fixed = n } };
+            break :blk .{ .text = .{ .fixed = n }, .longest_text = n };
         },
         .raw => blk: {
             if (limits.copy and T.zerde_raw_format != .cbor) @compileError("a resumable read reads CBOR, not a " ++ @tagName(T.zerde_raw_format) ++ " Raw item");
@@ -1607,7 +1655,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             const most = meta.rawLimit(limits.copy, ownBound(bounds), limits.max_string_len, limits.max_input_bytes);
             const n: u64 = bound(@typeName(T), most, "a raw item");
             // A resumable read copies it, whole, into the output.
-            if (limits.strict) break :blk .{ .text = .{ .fixed = n }, .validate = validate };
+            if (limits.strict) break :blk .{ .text = .{ .fixed = n }, .longest_text = n, .validate = validate };
             // Checking a raw item records its map keys (`cbor.itemScratch`), and JSON records each member's name and decodes the
             // strings it checks into the reader's memory (`json.itemScratch`); the bound is for either format.
             // The item is itself a container, below the `depth` that hold it.
@@ -1646,10 +1694,13 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             if (takesMap(T, limits) and !meta.effectiveDenyUnknownFields(T, cfg)) @compileError("a struct that accepts unknown members has no arena bound; set deny_unknown_fields: " ++ @typeName(T));
             if (meta.extrasField(T) != null) @compileError("a struct with extras has no arena bound: " ++ @typeName(T));
             var total: Cost = .{};
+            var own_defaults: u64 = 0;
             for (reflect.children(T, bounds, cfg)) |field| {
                 total = total.plus(Once(typedOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);
-                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, false, @typeName(T) ++ "." ++ field.name, 0);
+                if (placedDefault(T, field.name, limits)) |value| own_defaults += placedBytes(field.type, value, false, @typeName(T) ++ "." ++ field.name, 0);
             }
+            total.defaults.fixed +|= own_defaults;
+            total.largest_default = @max(total.largest_default, own_defaults);
             break :blk total;
         },
         .@"union" => blk: {
@@ -1681,5 +1732,7 @@ fn readList(comptime Item: type, comptime bounds: meta.Bounds, comptime element:
         .validate = element.validate,
         .list_size = element.list_size,
         .list_align = element.list_align,
+        .longest_text = element.longest_text,
+        .largest_default = element.largest_default,
     });
 }

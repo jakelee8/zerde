@@ -1,11 +1,10 @@
-//! A recursive type whose lists have a `max_len` multiplies it once for each level: a resumable read, which copies each string,
-//! has no size where only that product bounds the strings.
+//! A recursive type whose lists have a `max_len` multiplies it once for each level, past any integer: without `max_items` no
+//! limit bounds the arrays of its lists, so it has no size.
 const zerde = @import("zerde");
 
 const Tree = struct {
-    name: []const u8,
     kids: []const Tree,
-    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .name = .{ .max_len = 8 }, .kids = .{ .max_len = 4 } } };
+    pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .kids = .{ .max_len = 4 } } };
 };
 
 test "sizes" {
