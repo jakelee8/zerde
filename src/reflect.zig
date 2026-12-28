@@ -333,8 +333,8 @@ pub fn variants(comptime T: type, comptime cfg: anytype) []const VariantInfo {
     }
 }
 
-/// One value of an enum.
-pub const EnumValue = struct { name: []const u8, value: i128 };
+/// One value of an enum. Its number is a `comptime_int`, which holds that of any tag type.
+pub const EnumValue = struct { name: []const u8, value: comptime_int };
 
 pub const EnumInfo = struct {
     /// How a write carries it: the name, or the number (`enum_repr`).
@@ -358,7 +358,7 @@ pub fn enumInfo(comptime T: type, comptime cfg: anytype) EnumInfo {
 }
 
 /// The smallest and largest value of integer type `T`.
-pub fn intRange(comptime T: type) struct { min: i128, max: i128 } {
+pub fn intRange(comptime T: type) struct { min: comptime_int, max: comptime_int } {
     return .{ .min = std.math.minInt(T), .max = std.math.maxInt(T) };
 }
 
