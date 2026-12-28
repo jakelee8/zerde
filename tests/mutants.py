@@ -2102,8 +2102,8 @@ MUTANTS = [
     ('typed.zig', 'return reach.int_text or switch (@typeInfo(T)) {', 'return switch (@typeInfo(T)) {'),
     ('typed.zig', '.optional => |info| readsIntegerText(info.child, cfg, reach),', '.optional => false,'),
     ('typed.zig', '.pointer => |info| info.size == .one and readsIntegerText(info.child, cfg, reach),', '.pointer => false,'),
-    ('typed.zig', 'if (meta.memberIntText(T, name, Payload, cfg) or readsIntegerText', 'if (false and meta.memberIntText(T, name, Payload, cfg) or readsIntegerText'),
-    ('typed.zig', ' or readsIntegerText(Payload, cfg, .{})) break true;', ') break true;'),
+    ('typed.zig', 'if (meta.memberIntText(T, name, Payload, cfg) or (', 'if (false and meta.memberIntText(T, name, Payload, cfg) or ('),
+    ('typed.zig', ' or (@typeInfo(Payload) == .@"union" and readsIntegerText(Payload, cfg, .{}))) break true;', ') break true;'),
     ('typed.zig', 'if (found.kind == .string) switch (err) {', 'if (true) switch (err) {'),
     ('typed.zig', '                d.detail = .{ .type_mismatch = .{ .expected = comptime expectedKinds(T, cfg, D, reach), .found = .string } };\n                d.location.offset = found.offset;\n', '                d.location.offset = found.offset;\n'),
     ('typed.zig', '                d.location.offset = found.offset;\n            },\n            // The errors', '            },\n            // The errors'),
@@ -2194,6 +2194,7 @@ MUTANTS = [
     ('wire.zig', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(typedOwned(payload.type, payload.bounds, cfg, limits, inner));'),
     ('wire.zig', 'total = total.plus(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);', 'total = total.plus(rebuildOwned(field.type, field.bounds, cfg, limits, inner));'),
     ('wire.zig', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(rebuildOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(rebuildOwned(payload.type, payload.bounds, cfg, limits, inner));'),
+    ('typed.zig', '(@typeInfo(Payload) == .@"union" and readsIntegerText(Payload, cfg, .{}))', 'readsIntegerText(Payload, cfg, .{})'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the reset of `high` after an escape in the

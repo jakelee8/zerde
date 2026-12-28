@@ -3280,7 +3280,8 @@ fn readsIntegerText(comptime T: type, comptime cfg: anytype, comptime reach: Rea
         .optional => |info| readsIntegerText(info.child, cfg, reach),
         .pointer => |info| info.size == .one and readsIntegerText(info.child, cfg, reach),
         .@"union" => |info| meta.unionRepr(T) == .untagged and for (info.field_names, info.field_types) |name, Payload| {
-            if (meta.memberIntText(T, name, Payload, cfg) or readsIntegerText(Payload, cfg, .{})) break true;
+            // A union is inside another by value only (`untagged.plan`), so no pointer is followed.
+            if (meta.memberIntText(T, name, Payload, cfg) or (@typeInfo(Payload) == .@"union" and readsIntegerText(Payload, cfg, .{}))) break true;
         } else false,
         else => false,
     };

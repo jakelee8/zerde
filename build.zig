@@ -483,6 +483,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/untagged_no_kind_optional.zig", "an optional would take null a second time; a variant without payload takes null: untagged_no_kind_optional.Bad" },
         .{ "tests/compile_fail/untagged_no_kind_raw.zig", "a Raw item may be of any kind: untagged_no_kind_raw.Bad" },
         .{ "tests/compile_fail/untagged_no_kind_pointer.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: untagged_no_kind_pointer.Bad" },
+        .{ "tests/compile_fail/untagged_pointer_diagnosed.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: untagged_pointer_diagnosed.Bad" },
         .{ "tests/compile_fail/untagged_no_kind_hook.zig", "its wire form is a hook: untagged_no_kind_hook.Bad" },
         .{ "tests/compile_fail/untagged_optional_null.zig", "would read back as none: untagged_optional_null.Scalar" },
         .{ "tests/compile_fail/untagged_rename.zig", "has no variant names, so `rename` of `number` has no meaning: untagged_rename.Bad" },
