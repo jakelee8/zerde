@@ -289,8 +289,8 @@ test "the tagged items that cbor2 writes" {
     // A malformed time is an error, as is a tag that the config does not allow, and every tag in a strict read.
     try std.testing.expectError(error.UnexpectedType, zerde.value.parseSlice(zerde.cbor, allocator, &hex("c0f6")));
     try std.testing.expectError(error.InvalidTimestamp, zerde.value.parseSlice(zerde.cbor, allocator, &hex("c06161")));
-    try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c100"), .{ .mode = .strict }));
-    try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c200"), .{ .mode = .strict }));
+    try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c100"), zerde.cbor.ReadConfig{ .mode = .strict }));
+    try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c200"), zerde.cbor.ReadConfig{ .mode = .strict }));
     try std.testing.expectError(error.DuplicateField, zerde.value.parseSlice(zerde.cbor, allocator, &hex("d9012ca2616101616102")));
 
     // The input can end where an item was due, or the item behind tag 55799.

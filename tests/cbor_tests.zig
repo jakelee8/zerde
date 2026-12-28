@@ -101,6 +101,10 @@ test "CBOR refuses what is not well-formed" {
     try expectCborError(Probe, error.UnexpectedEndOfInput, &.{ 0xa1, 0x61, 'x' });
     try expectCborError(Probe, error.UnexpectedEndOfInput, &.{ 0xbf, 0x61, 'x', 0x01 });
     try expectCborError(u8, error.TrailingCharacters, &.{ 0x01, 0x02 });
+    // A deserializer asked for a byte string refuses a text string.
+    var text = try zerde.cbor.sliceDeserializer(allocator, &.{ 0x61, 'a' }, .{});
+    defer text.deinit(allocator);
+    try std.testing.expectError(error.UnexpectedType, text.readBytes(allocator));
     // A simple value of 32 or more is well-formed, and skipped.
     _ = try zerde.cbor.parseSlice(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xf8, 0x20 });
 }
@@ -155,7 +159,7 @@ test "a lenient struct read takes a key through tag 55799, as a union read does"
 // ---- refuse NaN and infinity ----------------------------------------------------------------
 
 test "refuse_non_finite turns NaN and infinity into an error, wherever they are" {
-    const refuse = .{ .refuse_non_finite = true };
+    const refuse: zerde.cbor.ReadConfig = .{ .refuse_non_finite = true };
     const nan_half = [_]u8{ 0xa1, 0x61, 'v', 0xf9, 0x7e, 0x00 };
     const inf_single = [_]u8{ 0xa1, 0x61, 'v', 0xfa, 0xff, 0x80, 0x00, 0x00 };
     const inf_double = [_]u8{ 0xa1, 0x61, 'v', 0xfb, 0x7f, 0xf0, 0, 0, 0, 0, 0, 0 };

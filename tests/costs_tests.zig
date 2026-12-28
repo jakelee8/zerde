@@ -298,7 +298,7 @@ test "a resumable decoder may move between two chunks" {
         name: []const u8,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const cfg = .{ .mode = zerde.cbor.Mode.strict };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     var out = try writeCbor(T{ .hash = "abcdef".*, .tail = .{ 'g', 'h' }, .name = "ijk" }, .{}, .{ .deterministic = true });
@@ -323,7 +323,7 @@ test "a resumable decoder may move between two chunks" {
 }
 
 test "a resumable read takes memory for a string as its bytes arrive" {
-    const cfg = .{ .mode = zerde.cbor.Mode.strict };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     const len = 1_000_000;
     var counting: Counting = .{};
     var arena: std.heap.ArenaAllocator = .init(counting.allocatorOf());

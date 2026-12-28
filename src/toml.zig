@@ -513,48 +513,6 @@ fn writeEscapedTomlByte(writer: *std.Io.Writer, byte: u8) !void {
     }
 }
 
-test "serialize nested struct to toml" {
-    const Config = struct {
-        serviceName: []const u8,
-        port: u16,
-        metadata: struct {
-            owner: []const u8,
-            retries: []const u8,
-        },
-        weights: []const f32,
-
-        pub const serde = .{
-            .rename_all = .snake_case,
-        };
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    try serializeWith(&out.writer, Config{
-        .serviceName = "api",
-        .port = 8080,
-        .metadata = .{
-            .owner = "platform",
-            .retries = "three",
-        },
-        .weights = &.{ 0.5, 1.25 },
-    }, .{
-        .rename_all = .snake_case,
-    }, .{});
-
-    try std.testing.expectEqualStrings(
-        \\service_name = "api"
-        \\port = 8080
-        \\weights = [0.5, 1.25]
-        \\
-        \\[metadata]
-        \\owner = "platform"
-        \\retries = "three"
-        \\
-    , out.written());
-}
-
 test "serialize TOML string escapes control bytes" {
     const Example = struct {
         value: []const u8,
@@ -569,33 +527,6 @@ test "serialize TOML string escapes control bytes" {
 
     try std.testing.expectEqualStrings(
         \\value = "a\bb\fc\u0001"
-        \\
-    , out.written());
-}
-
-test "serialize nested inline arrays to toml" {
-    const Example = struct {
-        values: [2][3]u16,
-        labels: [2][2][]const u8,
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    try serialize(&out.writer, Example{
-        .values = .{
-            .{ 1, 2, 3 },
-            .{ 4, 5, 6 },
-        },
-        .labels = .{
-            .{ "a", "b" },
-            .{ "c", "d" },
-        },
-    });
-
-    try std.testing.expectEqualStrings(
-        \\values = [[1, 2, 3], [4, 5, 6]]
-        \\labels = [["a", "b"], ["c", "d"]]
         \\
     , out.written());
 }

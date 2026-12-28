@@ -145,7 +145,7 @@ test "a null for a list or a map obeys the bounds, and is refused where the type
 }
 
 test "a strict CBOR read refuses a null for a list and for a map" {
-    const strict = .{ .mode = zerde.cbor.Mode.strict };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith([]const u32, allocator, "\xf6", .{}, strict));
     try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(zerde.SortedMap(u32), allocator, "\xf6", .{}, strict));
     const restricted = .{ .allowed_simple_values = &.{.boolean} };
@@ -330,7 +330,7 @@ test "a byte field reads CBOR tag 64 as cbor-x writes a Uint8Array" {
 }
 
 test "a strict CBOR read takes a byte string alone" {
-    const strict = .{ .mode = zerde.cbor.Mode.strict };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith([1]u8, allocator, &hex("8107"), .{}, strict));
     try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &hex("8107"), .{}, strict));
     try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &hex("f6"), .{}, strict));
@@ -347,7 +347,7 @@ test "a tag is not a kind to a union that takes no bytes, and a strict read refu
         pub const serde = .{ .union_repr = .untagged };
     };
     try expectRefused(zerde.cbor, Choice, error.UnexpectedTag, &hex("d8414107"));
-    const strict = .{ .mode = zerde.cbor.Mode.strict };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     try std.testing.expectError(error.UnexpectedTag, zerde.cbor.parseSliceWith(Choice, allocator, &hex("d8404107"), .{}, strict));
 }
 
@@ -414,13 +414,13 @@ test "a byte list is held to max_len and max_string_len as a byte string is" {
         }
     }
     // The count stops at the limit, before a later item is read.
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(zerde.ByteString, allocator, "[1,2,3,\"x\"]", call, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
     // The smaller limit names the error.
-    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, .{ .limits = .{ .max_string_len = 2 } });
+    const read = zerde.json.parseSliceWith(Capped, allocator, "{\"b\":[1,2,3,4]}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 2 } });
     try std.testing.expectError(error.StringTooLong, read);
     // A list whose length is stated and passes both is named as a byte string of that length is.
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, .{ .limits = .{ .max_string_len = 2 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x84\x01\x02\x03\x04", .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Capped, allocator, "\xa1\x61b\x44\x01\x02\x03\x04", .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
 }
 
 test "a diagnostic names the item of a byte list" {

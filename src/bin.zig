@@ -179,7 +179,6 @@ pub fn BinDeserializer(comptime Config: type) type {
     return struct {
         /// A union is the number of its tag and its payload, and no member is left out (the module's `has_no_names`).
         pub const has_no_names = true;
-        pub const has_no_wide_floats = true;
 
         input: []const u8,
         cfg: Config,
@@ -593,42 +592,6 @@ fn effectiveBorrowStrings(cfg: anytype) bool {
 fn effectiveTrustedText(cfg: anytype) bool {
     if (comptime meta.hasField(@TypeOf(cfg), "trusted_text")) return cfg.trusted_text;
     return false;
-}
-
-test "serialize and parse struct to binary" {
-    const Example = struct {
-        first_name: []const u8,
-        active: bool,
-        kind: enum(u8) {
-            admin,
-            member,
-        },
-        note: ?[]const u8,
-        samples: [3]u16,
-        metadata: struct {
-            account_id: u64,
-        },
-    };
-
-    const expected = Example{
-        .first_name = "Ada",
-        .active = true,
-        .kind = .admin,
-        .note = null,
-        .samples = .{ 3, 5, 8 },
-        .metadata = .{
-            .account_id = 42,
-        },
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try serialize(&out.writer, expected);
-
-    const decoded = try parseSlice(Example, std.testing.allocator, out.written());
-    defer typed.free(std.testing.allocator, decoded);
-
-    try std.testing.expectEqualDeep(expected, decoded);
 }
 
 test "parseSliceAliased reuses binary string bytes from input" {

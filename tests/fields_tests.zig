@@ -170,7 +170,7 @@ test "CBOR extras collect the unknown members as one map in key order" {
     // And a deterministic read of that output reads it back as the same bytes.
     var out = try writeCbor(decoded, .{}, .{ .deterministic = true });
     defer out.deinit();
-    const again = try zerde.cbor.parseSliceWith(WithExtras, allocator, out.written(), .{}, .{ .mode = .strict });
+    const again = try zerde.cbor.parseSliceWith(WithExtras, allocator, out.written(), .{}, zerde.cbor.ReadConfig{ .mode = .strict });
     defer zerde.free(allocator, again);
     try std.testing.expectEqualSlices(u8, decoded.rest.bytes, again.rest.bytes);
 }
@@ -213,7 +213,7 @@ test "extras are checked as the read's mode and limits say" {
     const kept = try zerde.cbor.parseSlice(WithExtras, allocator, &loose);
     defer zerde.free(allocator, kept);
     try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x61, 'x', 0x9f, 0x01, 0xff }, kept.rest.bytes);
-    try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.parseSliceWith(WithExtras, allocator, &loose, .{}, .{ .mode = .strict }));
+    try std.testing.expectError(error.NonDeterministicEncoding, zerde.cbor.parseSliceWith(WithExtras, allocator, &loose, .{}, zerde.cbor.ReadConfig{ .mode = .strict }));
     // Limits count inside it.
     try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(WithExtras, allocator, &loose, .{}, .{ .limits = .{ .max_depth = 1 } }));
     try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(WithExtras, allocator, &loose, .{}, .{ .limits = .{ .max_items = 7 } }));

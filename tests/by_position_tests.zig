@@ -7,7 +7,7 @@ const allocator = std.testing.allocator;
 
 const wire = zerde.wire;
 const self_describing = .{ zerde.json, zerde.cbor, zerde.msgpack, zerde.bson, zerde.toml, zerde.yaml, zerde.zon };
-const strict = .{ .mode = zerde.cbor.Mode.strict };
+const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
 const det = .{ .deterministic = true };
 
 const Point = struct {
@@ -296,7 +296,7 @@ fn readInChunks(comptime T: type, arena: std.mem.Allocator, input: []const u8, c
     return decoder.finish();
 }
 
-const chunk_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
+const chunk_read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
 
 test "a resumable read and write of a struct by position stop at every token" {
     // Longer than one window, so the write stops at many tokens of the arrays.
@@ -396,6 +396,17 @@ test "a struct by position is inline in TOML" {
     // A union with such a payload at the root is a table of one member.
     const Choice = union(enum) { pair: Pair, none };
     try expectWritten(zerde.toml, Choice{ .pair = ends[0] }, .{}, "pair = [7, \"a\"]\n");
+    // No name and no member of a struct by position is refused when it is written, so a list of them that is empty is written
+    // even where a member takes only null.
+    const Nothing = union(enum) {
+        none,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const Row = struct {
+        x: Nothing,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    try expectWritten(zerde.toml, @as(struct { rows: []const Row }, .{ .rows = &.{} }), .{}, "rows = []\n");
 }
 
 test "the diagnostic of a struct by position names the field, and the kinds it takes" {
@@ -418,7 +429,7 @@ test "a wire read of a struct by position keeps its layout, and a strict one nee
         b: []const u8 = "def",
         pub const serde = .{ .struct_repr = .array };
     };
-    const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } };
+    const limits: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 8 } };
     const sizes = comptime wire.sizes(.resumable, T, .{}, limits);
     var output: [sizes.output]u8 align(8) = undefined;
     const input = hex("8207626869");
@@ -507,7 +518,7 @@ test "a resumable read and the wire layout of a time and a literal in a struct b
         try std.testing.expectEqualDeep(value, try readInChunks(Doc, arena.allocator(), input, cut));
     }
 
-    const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 16 } };
+    const limits: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 16 } };
     const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, Doc, .{}, limits);
     var output: [sizes.output]u8 align(8) = undefined;
     var scratch: [sizes.scratch]u8 = undefined;
@@ -544,7 +555,7 @@ test "a strict wire read of a struct by position charges no default, and a lenie
         pub const serde = .{ .struct_repr = .array, .deny_unknown_fields = true };
         pub fn check(_: @This()) !void {}
     };
-    const limits = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
+    const limits: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } };
     inline for (.{ .{ With, Without }, .{ HoldsWith, HoldsWithout } }) |pair| {
         try std.testing.expectEqual(
             comptime wire.sizes(.{ .whole = zerde.cbor }, pair[1], .{}, limits),

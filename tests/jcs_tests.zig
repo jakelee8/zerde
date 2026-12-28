@@ -731,23 +731,24 @@ test "an integer type wider than 128 bits goes by the same rule" {
 }
 
 test "a Raw item and an extras object above 16 MiB are canonicalized by serializeCanonical" {
-    const size = 17 * 1024 * 1024;
-    const text = try allocator.alloc(u8, size);
-    defer allocator.free(text);
-    @memset(text, 'a');
-    text[0] = '"';
-    text[size - 1] = '"';
-    const Holder = struct { raw: json.Raw };
-    const written = try buffered(Holder{ .raw = .{ .bytes = text } });
-    defer allocator.free(written);
-    try std.testing.expectEqual(@as(usize, size + 8), written.len);
-
-    // The extras object goes through the same path.
+    // Just above `max_input_bytes`, the default limit of a read.
+    const size = 16 * 1024 * 1024 + 2;
+    // An object whose one value is the string of `size` bytes, so one buffer holds both inputs.
     const extras_text = try allocator.alloc(u8, size + 6);
     defer allocator.free(extras_text);
     @memcpy(extras_text[0..5], "{\"x\":");
-    @memcpy(extras_text[5 .. 5 + size], text);
+    const text = extras_text[5..][0..size];
+    @memset(text, 'a');
+    text[0] = '"';
+    text[size - 1] = '"';
     extras_text[5 + size] = '}';
+    {
+        const Holder = struct { raw: json.Raw };
+        const written = try buffered(Holder{ .raw = .{ .bytes = text } });
+        defer allocator.free(written);
+        try std.testing.expectEqual(@as(usize, size + 8), written.len);
+    }
+    // The extras object goes through the same path.
     const with_extras = try buffered(WithExtras{ .b = 1, .d = 2, .rest = .{ .bytes = extras_text } });
     defer allocator.free(with_extras);
     try std.testing.expectEqual(@as(usize, size + 18), with_extras.len);

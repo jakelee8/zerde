@@ -32,8 +32,8 @@ const ProfileScalars = struct {
 // ---- profile options: `allowed_tags`, `allowed_key_kinds`, `allowed_simple_values` --------------------------------------------
 
 test "a resumable read honours allowed_key_kinds in a struct, a union, a SortedMap and a Raw item, as the whole read does" {
-    const text_only = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
-    const integers = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .unsigned, .negative } };
+    const text_only: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
+    const integers: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .unsigned, .negative } };
     try expectRefusedInChunks(ProfileInt, .{}, text_only, error.UnexpectedType, &.{ 0xa1, 0x01, 0x01 });
     try expectRefusedInChunks(ProfileUnion, .{}, text_only, error.UnexpectedType, &.{ 0xa1, 0x02, 0x01 });
     try expectRefusedInChunks(ProfileBoxed, .{}, text_only, error.UnexpectedType, &.{ 0xa1, 0x63, 'r', 'a', 'w', 0xa1, 0x00, 0x0a });
@@ -66,8 +66,8 @@ test "a resumable read honours allowed_key_kinds in a struct, a union, a SortedM
 
 test "allowed_simple_values refuses null and a bool in a typed field and in the pull reader and the resumable read" {
     inline for (lenient_and_strict) |mode| {
-        const booleans = .{ .mode = mode, .allowed_simple_values = &.{.boolean} };
-        const nulls = .{ .mode = mode, .allowed_simple_values = &.{.null_value} };
+        const booleans: zerde.cbor.ReadConfig = .{ .mode = mode, .allowed_simple_values = &.{.boolean} };
+        const nulls: zerde.cbor.ReadConfig = .{ .mode = mode, .allowed_simple_values = &.{.null_value} };
         try expectProfile(ProfileNull, booleans, error.UnexpectedToken, &.{ 0xa1, 0x61, 'n', 0xf6 });
         try expectProfile(ProfileNull, booleans, null, &.{ 0xa1, 0x61, 'n', 0x01 });
         try expectProfile(ProfileNull, nulls, null, &.{ 0xa1, 0x61, 'n', 0xf6 });
@@ -82,8 +82,8 @@ test "allowed_simple_values refuses null and a bool in a typed field and in the 
         try expectPullProfile(booleans, null, &.{0xf5});
         try expectPullProfile(nulls, null, &.{0xf6});
     }
-    const booleans = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.boolean} };
-    const nulls = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.null_value} };
+    const booleans: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.boolean} };
+    const nulls: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.null_value} };
     // Keys in encoded order, "b" and "n".
     try expectRefusedInChunks(ProfileScalars, .{}, booleans, error.UnexpectedToken, &.{ 0xa2, 0x61, 'b', 0xf5, 0x61, 'n', 0xf6 });
     try expectRefusedInChunks(ProfileScalars, .{}, nulls, error.UnexpectedToken, &.{ 0xa2, 0x61, 'b', 0xf5, 0x61, 'n', 0xf6 });
@@ -91,7 +91,7 @@ test "allowed_simple_values refuses null and a bool in a typed field and in the 
     try expectRefusedInChunks(ProfileBoxed, .{}, booleans, error.UnexpectedToken, &.{ 0xa1, 0x63, 'r', 'a', 'w', 0xa1, 0xf6, 0x0a });
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    const both = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{ .boolean, .null_value } };
+    const both: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{ .boolean, .null_value } };
     const input = [_]u8{ 0xa2, 0x61, 'b', 0xf5, 0x61, 'n', 0xf6 };
     const whole = try zerde.cbor.parseSliceWith(ProfileScalars, arena_state.allocator(), &input, .{}, both);
     for (0..input.len + 1) |cut| {
@@ -124,8 +124,8 @@ fn expectSameAtEveryCut(comptime T: type, comptime read_cfg: anytype, input: []c
 }
 
 test "a resumable read checks a key's head before its kind, as the whole read does, at every cut" {
-    const text_only = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
-    const integers = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .unsigned, .negative } };
+    const text_only: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
+    const integers: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .unsigned, .negative } };
     // A head longer than it needs to be, an indefinite key, a float that is not in its shortest width, a tag, :
     // each is refused for its head before the key's kind is judged.
     const keys = [_][]const u8{
@@ -158,7 +158,7 @@ test "a resumable read checks a key's head before its kind, as the whole read do
 
 test "a resumable read takes an undefined or unassigned simple key as a key of another kind, as the whole read does" {
     // A struct refuses it as an unknown field and a union as a type error; the whole read and the resumable read agree.
-    const plain = .{ .mode = zerde.cbor.Mode.strict };
+    const plain: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     for ([_][]const u8{ &.{0xf7}, &.{0xf0}, &.{ 0xf8, 0x20 } }) |key| {
         var input: std.ArrayList(u8) = .empty;
         defer input.deinit(allocator);
@@ -175,8 +175,8 @@ test "a struct key that a profile option refuses is an unknown field to the resu
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const nulls = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.null_value} };
-    const text_or_map = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .text, .map } };
+    const nulls: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.null_value} };
+    const text_or_map: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{ .text, .map } };
     // A boolean key under a list without booleans; a map key whose own key (an integer) the list refuses.
     const whole_a = wholeOutcome(ProfileText, .{}, nulls, arena, &.{ 0xa1, 0xf4, 0x01 });
     try std.testing.expectEqual(error.UnexpectedToken, whole_a.err);
@@ -235,9 +235,9 @@ test "the pull reader takes a key behind tag 55799 as a repeat of the key withou
 
 test "a Raw item with two faults: the resumable read reports its head, length or limit fault, the whole read the key-order or repeated-key fault before it" {
     const raw = [_]u8{ 0xa1, 0x63, 'r', 'a', 'w' };
-    const strict_text = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
-    const strict_booleans = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.boolean} };
-    const strict_zero = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
+    const strict_text: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_key_kinds = &.{.text} };
+    const strict_booleans: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .allowed_simple_values = &.{.boolean} };
+    const strict_zero: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
