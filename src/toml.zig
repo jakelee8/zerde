@@ -55,6 +55,8 @@ pub const TomlSerializer = struct {
     const Self = @This();
 
     pub const native_format: typed.NativeFormat = .toml;
+    pub const root_is_table = true;
+    pub const has_no_null = true;
 
     pub fn emitNull(self: *Self) !void {
         _ = self;
@@ -186,6 +188,8 @@ pub const TomlSerializer = struct {
     /// The list is of structs: `serializeWhole` writes every other one.
     pub fn beginArray(self: *Self, comptime Child: type, len: usize) !void {
         if (comptime !isStructType(Child)) unreachable;
+        // Without a field, the list is the payload of an untagged union at the root.
+        try self.ensureValueContext();
         self.depth = try document.deeper(self.depth, error.TomlNestingTooDeep);
         if (len == 0) return error.EmptyTomlArrayOfTables;
     }
@@ -196,7 +200,7 @@ pub const TomlSerializer = struct {
         const field_name = if (self.array_table_field_len != 0)
             self.array_table_field_stack[self.array_table_field_len - 1]
         else
-            self.current_field orelse return error.InvalidTomlState;
+            self.current_field.?;
         try self.writeTableHeader(field_name, true);
         self.pushTable(field_name);
     }
@@ -397,7 +401,8 @@ fn isStructType(comptime T: type) bool {
 
 fn isArrayOfStructs(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .array => |info| isStructType(info.child),
+        // An array of no structs is never an array of tables: it is written inline, as `[]`.
+        .array => |info| info.len != 0 and isStructType(info.child),
         .pointer => |info| switch (info.size) {
             .slice => isStructType(info.child),
             .one => isArrayOfStructs(info.child),

@@ -162,6 +162,7 @@ pub fn ZonDeserializer(comptime Config: type) type {
         items_left: meta.Held(Config, "max_items"),
 
         const Self = @This();
+        pub const identifier_names = true;
 
         /// `.{}` is an empty list and an empty struct, and `peekKind` calls it an object (`peekEmptyContainer`).
         pub const form = @import("zon.zig").form;

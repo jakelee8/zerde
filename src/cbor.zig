@@ -598,6 +598,7 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         pub const form = format_form;
         pub const supports_integer_keys = true;
+        pub const has_no_wide_floats = true;
         /// The encoded form of a key, which a type that declares its fields in order is checked against (`typed.assertDeclaredOrder`).
         pub const keyEncoder = encodeKey;
 
@@ -3260,7 +3261,7 @@ pub fn writeInt(writer: *std.Io.Writer, value: anytype) !void {
                 try writeMajorValue(writer, 1, adjusted);
             }
         },
-        else => return error.UnsupportedType,
+        else => @compileError("writeInt writes an integer, not " ++ @typeName(@TypeOf(value))),
     }
 }
 
@@ -3280,9 +3281,9 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
                 try writer.writeByte(0xfb);
                 try writeBigEndian(writer, @as(u64, @bitCast(value)));
             },
-            else => return error.UnsupportedType,
+            else => typed.wideFloat(@TypeOf(value)),
         },
-        else => return error.UnsupportedType,
+        else => @compileError("writeFloat writes a float, not " ++ @typeName(@TypeOf(value))),
     }
 }
 
@@ -3291,8 +3292,8 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
 fn writePreferredFloat(writer: *std.Io.Writer, value: anytype) !void {
     const wide: f64 = switch (@typeInfo(@TypeOf(value))) {
         .comptime_float => typed.comptimeF64(value),
-        .float => |info| if (info.bits <= 64) @floatCast(value) else return error.UnsupportedType,
-        else => return error.UnsupportedType,
+        .float => |info| if (info.bits <= 64) @floatCast(value) else typed.wideFloat(@TypeOf(value)),
+        else => comptime unreachable,
     };
     if (std.math.isNan(wide)) return writer.writeAll(&.{ 0xf9, 0x7e, 0x00 });
 
@@ -3311,10 +3312,9 @@ pub fn encodeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !voi
     try writer.writeAll(value);
 }
 
-/// A text string known when the code is compiled, a field name or an enum name: checked as UTF-8 then, and written
-/// head and text at once.
+/// A text string known when the code is compiled, a field name or an enum name: written head and
+/// text at once.
 fn writeName(writer: *std.Io.Writer, comptime name: []const u8) !void {
-    if (comptime !std.unicode.utf8ValidateSlice(name)) @compileError("the name `" ++ name ++ "` is not valid UTF-8");
     try writer.writeAll(comptime encodeKey(.{ .text = name }));
 }
 

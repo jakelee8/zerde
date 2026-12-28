@@ -668,7 +668,7 @@ pub fn isOneValue(comptime T: type) bool {
 }
 
 /// Every type a walk of `T` in the direction of `hooks` can come to, `T` first (`reflect.inside`).
-fn reachable(comptime T: type, comptime hooks: reflect.Hooks) []const type {
+pub fn reachable(comptime T: type, comptime hooks: reflect.Hooks) []const type {
     var types: []const type = &.{T};
     var at: usize = 0;
     while (at < types.len) : (at += 1) {
@@ -816,13 +816,6 @@ pub fn effectiveFieldName(comptime T: type, comptime field_name: []const u8, com
     }
 
     return applyCase(field_name, effectiveRenameAll(T, cfg));
-}
-
-/// For MessagePack and BSON, which refuse text that is not UTF-8 and do not check a declared name at run time: a name
-/// taken from the identifier can be any bytes (`@"\xff"`), so it is a compile error there.
-pub fn requireUtf8Name(comptime T: type, comptime name: []const u8) void {
-    @setEvalBranchQuota(20_000);
-    if (!std.unicode.utf8ValidateSlice(name)) @compileError("a field name is not valid UTF-8, which this format refuses: " ++ @typeName(T));
 }
 
 /// A wire name is text in every format, and the readers skip validating a key that equals a declared

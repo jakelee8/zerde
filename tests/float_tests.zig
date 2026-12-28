@@ -62,7 +62,4 @@ test "every format writes a literal" {
         try zerde.serialize(case[0], &out.writer, literal);
         try std.testing.expectEqualStrings(case[1], out.written());
     }
-    // A TOML document and a BSON document are tables, so the root takes no number.
-    try std.testing.expectError(error.TomlInvalidTopLevelType, zerde.serialize(zerde.toml, &out.writer, literal));
-    try std.testing.expectError(error.BsonRootMustBeDocument, zerde.serialize(zerde.bson, &out.writer, literal));
 }
