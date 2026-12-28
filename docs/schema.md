@@ -25,6 +25,7 @@ Supported typed-layer options today:
 - `enum_repr` of an enum and `union_repr` of a union; see [Unions](#unions) and [Untagged unions](#untagged-unions)
 - `struct_repr` of a struct, of a type only: `.array` writes it by position; see [Structs by position](#structs-by-position)
 - `bytes`, of a type, a field or a call: how JSON carries byte strings; see [Byte fields](#byte-fields)
+- per-field `int_text`: JSON carries the integer as a string; see [Integers as text](#integers-as-text)
 - `extras`, of a type only; see [Extras](#extras)
 - per-field `rename`
 - per-field `key`: an integer map key, for formats that allow one (CBOR); the binary format writes no keys and ignores it
@@ -34,7 +35,7 @@ Supported typed-layer options today:
 An option is checked when the call is compiled, so a limit is never dropped in silence:
 
 - An option of a type is about that type, and its kind must have it. A struct takes `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `field_order`, `declared_in_order`, `struct_repr`, `bytes`, `fields` and `extras`. A union takes `rename_all`, `union_repr`, `deny_null_lists`, `bytes` and `fields`. An enum takes `enum_repr`. Any other is a compile error, such as `struct_repr` on an enum. A type with a `zerdeEncode` hook takes `bytes` too, which its encoder writes by.
-- A general option of a call (`bytes`, `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `field_order`, `declared_in_order`, `enum_repr`) is a policy for whatever the call reaches. It compiles for every type, also when no type that it reaches uses it, so one config serves many types.
+- A general option of a call (`bytes`, `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `field_order`, `declared_in_order`, `enum_repr`) is a policy for whatever the call reaches. It compiles for every type, also when no type that it reaches uses it, so one config serves many types. The one exception is `enum_repr = .name` over an enum field that has `int_text`: it does not compile, since the option would be dropped in silence ([Integers as text](#integers-as-text)).
 - An option of a call that names something (`fields.<name>`, and each option below it) has to find it, in some type that the call reaches.
 - A misspelled name (`deny_unknown_field`) is a compile error, and so is an option of a type only in a call (`struct_repr`, `union_repr`, `extras`).
 
@@ -107,6 +108,40 @@ const Token = struct {
 An [encode hook](#wire-types-with-hooks) writes bytes as the choice that reaches its type says, and `json.valueWriter`, `resumable.Render` and `value.serializeWith` take `bytes` in their own options, since they have no schema (see [streaming.md](streaming.md)). A hook or a value writer that writes no bytes states nothing.
 
 A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever `bytes` says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
+
+## Integers as text
+
+A JavaScript reader holds every number as a binary64, so an integer beyond 2^53 does not survive it as a JSON number. The serde option `int_text = true` of a field carries its integer as decimal text in JSON: a write puts out a string of the digits, and a read takes such a string or a number.
+
+```zig
+const Order = struct {
+    id: u64,
+    parts: []const u64,
+
+    pub const serde = .{ .fields = .{ .id = .{ .int_text = true }, .parts = .{ .elem = .{ .int_text = true } } } };
+};
+// {"id":"9007199254740993","parts":["1","2"]}
+```
+
+Where the option goes:
+
+- On a field, or on a variant with a payload, whose type is written as one integer: an integer, a `packed struct`, or an enum in integer form (`enum_repr = .integer`, where the call's word comes before the type's).
+- It goes through an optional and a pointer to one value. For the items of a list or an array and the values of a `SortedMap` it goes in `.elem`, at any depth.
+- The type states it in `serde.fields.<name>`, or the call does, and the call comes first. `int_text = false` in a call turns off the type's. No type and no call has the option as a whole, so a type names its fields.
+- On any other type it is a compile error: a float, a text, a `[N]u8` with or without `.elem`, an enum in name form (also one that a call's `enum_repr = .name` puts there), and a type with `zerdeDecode` or `zerdeEncode`.
+
+What a write and a read do:
+
+- A write puts out the digits, with `-` for a negative value and `"0"` for zero. A canonical write does so for every value.
+- The text of a read is a JSON number by the grammar of RFC 8259 section 6, and gives what the same number without quotes gives in the field. So `"2.0"`, `"1e2"`, `"1e+21"` and `"-0"` are read.
+- Any other text is `error.InvalidNumber`: white space, `+`, a leading zero, `_` and `""` included.
+- The field then decides, as for a number: a fraction is `error.UnexpectedType`, a value that the integer type does not hold is `error.IntegerOverflow`, a number that names no tag is `error.InvalidEnumTag`, and bits that a packed struct does not define are `error.InvalidValue`. `min` and `max` apply to the value.
+- A text is at most 64 bytes longer than the decimal digits of the largest magnitude of the type, the sign counted in the 64. The length is counted after the escapes are decoded. A longer text is `error.InvalidNumber`. A read allocates nothing for it, and `max_string_len` counts it.
+- Another token gives the error that it gives without the option, and an optional reads and writes `null`.
+- With diagnostics, `expected` is the kinds integer and string, and a refused text is reported at the start of its value.
+- Every other format holds the integer, in the bytes that it has without the option. A `Value` keeps the string, and a hook reads and writes text itself.
+
+In an [untagged union](#untagged-unions) a variant with the option takes the kinds integer and string in JSON, so a variant of text cannot stand beside it.
 
 ## Times
 
@@ -198,7 +233,7 @@ The kinds are `null`, `bool`, `integer`, `float`, `string`, `bytes`, `array` and
 | --- | --- |
 | `void` | null |
 | `bool` | bool |
-| an integer, a `packed struct`, an enum with `enum_repr = .integer` | integer |
+| an integer, a `packed struct`, an enum with `enum_repr = .integer` | integer; in JSON with [`int_text`](#integers-as-text), integer and string |
 | a float | float |
 | an enum with `enum_repr = .name` | string (only: its number form is not a kind here); string and integer where the enum can be written as its number: a non-exhaustive enum, whose values without a name are, and every enum in MessagePack |
 | `[]const u8` | string |
@@ -308,10 +343,10 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 
 - `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `sorted_map`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it). `sorted_map` is a `SortedMap(V)`, a map of text keys to `V`, with no members either.
 - `inside(T, hooks)` gives the type and the role (`item`, `field`, `payload`, `key`, `value`, `target`) of each value inside a value of `T`; `hooks` (`.read`, `.write`, `.either`) says which hooks end the walk, and an extras field is marked. `children(T, bounds, cfg)` adds the bounds that a value of `T` with `bounds` gives each of them, and leaves out an extras field. `levels(T)` is 1 for a kind that opens a container and 0 for any other.
-- `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
+- `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `int_text` (whether its integers are carried as [text](#integers-as-text)), `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
 - `structRepr(T)` is `.map` or `.array`, a [struct by position](#structs-by-position), whose `wire` keys are the names a read takes in a map.
 - `writeOrder(T, Format, cfg, format_cfg)` gives the indexes of the members a write emits, in order, for example `zerde.reflect.writeOrder(T, zerde.cbor, .{}, .{ .deterministic = true })`.
-- `variants(T, cfg)` lists a union's variants with their `wire` key and payload type. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(Format, T, cfg)` gives the kinds each variant takes in `Format` (a format module such as `zerde.json`). `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
+- `variants(T, cfg)` lists a union's variants with their `wire` key, payload type and `int_text`. For an untagged union that key, and the `wire` key `wire.describe` copies, name nothing on the wire; `unionRepr(T)` says which kind of union it is and `variantKinds(Format, T, cfg)` gives the kinds each variant takes in `Format` (a format module such as `zerde.json`). `enumInfo(T, cfg)` gives an enum's values and how a write carries them. `intRange(T)` and `childOf(T)` are also available.
 
 A description is shallow: a field carries its `type`, and a generator describes that type in turn, so recursive types need no special handling. `tests/fields_tests.zig` builds a small declaration generator from it.
 
