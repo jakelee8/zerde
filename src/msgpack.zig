@@ -424,7 +424,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
                 self.index = start;
                 return .{ .timestamp = try self.readTimestamp(allocator) };
             }
-            return .{ .native = .{ .msgpack = .{ .type = extension.type, .data = .{ .bytes = try allocator.dupe(u8, extension.data), .allocated = true } } } };
+            return .{ .native = .{ .bytes = try allocator.dupe(u8, extension.data), .allocated = true, .kind = .{ .msgpack = extension.type } } };
         }
 
         fn readExtension(self: *Self) !struct { type: i8, data: []const u8 } {

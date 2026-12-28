@@ -60,31 +60,31 @@ pub const Entry = struct {
 };
 
 /// An item of one format's own, which a `Value` keeps as it is. The bytes are freed by `deinit` when they are `allocated`.
-pub const Native = union(enum) {
-    /// A tagged item, as `cbor.Raw` holds one.
-    cbor: Bytes,
-    /// An extension, as `msgpack.Ext`.
-    msgpack: struct { type: i8, data: Bytes },
-    /// An element, as `bson.Element`.
-    bson: struct { type: u8, data: Bytes },
-    /// A local date-time, date or time, as `toml.Local`.
-    toml: Bytes,
+///
+/// The slice and the flag are fields here and not a `Bytes`, whose padding `kind` could not use: `Value` would have 48 bytes.
+pub const Native = struct {
+    bytes: []const u8,
+    allocated: bool,
+    kind: Kind,
+
+    /// The format whose item it is, with the type byte that the format keeps beside the bytes.
+    pub const Kind = union(enum(u8)) {
+        /// A tagged item, as `cbor.Raw` holds one.
+        cbor,
+        /// An extension of this type, as `msgpack.Ext`.
+        msgpack: i8,
+        /// An element of this type, as `bson.Element`.
+        bson: u8,
+        /// A local date-time, date or time, as `toml.Local`.
+        toml,
+    };
 
     fn deinit(self: Native, allocator: Allocator) void {
-        switch (self) {
-            .cbor, .toml => |bytes| bytes.deinit(allocator),
-            .msgpack => |ext| ext.data.deinit(allocator),
-            .bson => |element| element.data.deinit(allocator),
-        }
+        Bytes.deinit(.{ .bytes = self.bytes, .allocated = self.allocated }, allocator);
     }
 
     fn eql(self: Native, other: Native) bool {
-        return switch (self) {
-            .cbor => |lhs| other == .cbor and lhs.eql(other.cbor),
-            .toml => |lhs| other == .toml and lhs.eql(other.toml),
-            .msgpack => |lhs| other == .msgpack and lhs.type == other.msgpack.type and lhs.data.eql(other.msgpack.data),
-            .bson => |lhs| other == .bson and lhs.type == other.bson.type and lhs.data.eql(other.bson.data),
-        };
+        return std.meta.eql(self.kind, other.kind) and std.mem.eql(u8, self.bytes, other.bytes);
     }
 };
 
@@ -173,6 +173,12 @@ pub const Value = union(enum) {
         }
     }
 };
+
+comptime {
+    // An array holds one for each item, and an object one beside each key, so this size is most of what a read of a large
+    // document takes in memory and time.
+    std.debug.assert(@sizeOf(Value) <= 32);
+}
 
 pub fn deserialize(comptime Format: type, allocator: Allocator, reader: *std.Io.Reader) !Value {
     return deserializeWith(Format, allocator, reader, .{});
@@ -429,9 +435,9 @@ fn writeSorted(out: anytype, value: Value) anyerror!void {
         },
         .native => |native| {
             // A tagged item of CBOR's own is checked as in any write, and a deterministic encoding has no tag.
-            if (comptime @TypeOf(out) == *cbor_format.ValueWriter) if (native == .cbor) {
+            if (comptime @TypeOf(out) == *cbor_format.ValueWriter) if (native.kind == .cbor) {
                 var discard: std.Io.Writer.Discarding = .init(&.{});
-                try cbor_format.writeNativeItem(&discard.writer, native.cbor.bytes, out.depth);
+                try cbor_format.writeNativeItem(&discard.writer, native.bytes, out.depth);
                 return error.UnexpectedTag;
             };
             return error.NativeValue;
@@ -598,8 +604,8 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
         .timestamp => |time| try toml_format.writeTimestamp(writer, time),
-        .native => |native| switch (native) {
-            .toml => |local| try toml_format.writeLocal(writer, local.bytes),
+        .native => |native| switch (native.kind) {
+            .toml => try toml_format.writeLocal(writer, native.bytes),
             else => return error.NativeValue,
         },
         .bytes => |bytes| {
@@ -642,8 +648,8 @@ fn writeCbor(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
             try writer.writeByte(0xc0);
             try cbor_format.encodeText(writer, text, false);
         },
-        .native => |native| switch (native) {
-            .cbor => |bytes| try cbor_format.writeNativeItem(writer, bytes.bytes, depth),
+        .native => |native| switch (native.kind) {
+            .cbor => try cbor_format.writeNativeItem(writer, native.bytes, depth),
             else => return error.NativeValue,
         },
         .bytes => |bytes| {
@@ -675,9 +681,9 @@ fn writeMsgpack(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!voi
         .float => |n| try msgpack_format.writeFloat(writer, n),
         .string => |s| try msgpack_format.writeText(writer, s.bytes, false),
         .timestamp => |time| try msgpack_format.writeTimestamp(writer, time),
-        .native => |native| switch (native) {
+        .native => |native| switch (native.kind) {
             // The timestamp's type has a variant of its own.
-            .msgpack => |ext| if (ext.type == -1) return error.InvalidNative else try msgpack_format.writeExt(writer, ext.type, ext.data.bytes),
+            .msgpack => |kind| if (kind == -1) return error.InvalidNative else try msgpack_format.writeExt(writer, kind, native.bytes),
             else => return error.NativeValue,
         },
         .bytes => |bytes| {
@@ -823,10 +829,10 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
             try bson_format.appendElementHeader(buffer, .datetime, slot);
             try buffer.appendSlice(allocator, &bytes);
         },
-        .native => |native| switch (native) {
-            .bson => |element| {
-                if (hasVariant(element.type, element.data.bytes)) return error.InvalidNative;
-                try bson_format.appendChecked(buffer, element.type, slot, element.data.bytes, depth);
+        .native => |native| switch (native.kind) {
+            .bson => |kind| {
+                if (hasVariant(kind, native.bytes)) return error.InvalidNative;
+                try bson_format.appendChecked(buffer, kind, slot, native.bytes, depth);
             },
             else => return error.NativeValue,
         },

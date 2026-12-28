@@ -466,7 +466,7 @@ test "a dynamic value keeps the date-times of TOML" {
     var value = try zerde.value.parseSlice(zerde.toml, allocator, input);
     defer value.deinit(allocator);
     try std.testing.expectEqual(half.nanoseconds, value.object[0].value.timestamp.nanoseconds);
-    try std.testing.expectEqualStrings("2026-12-24", value.object[1].value.native.toml.bytes);
+    try std.testing.expectEqualStrings("2026-12-24", value.object[1].value.native.bytes);
     try std.testing.expect(value.eql(value));
     var other = try zerde.value.parseSlice(zerde.toml, allocator, "at = 2026-12-24T19:26:20.5Z\nday = 2026-12-25\n");
     defer other.deinit(allocator);
@@ -477,7 +477,7 @@ test "a dynamic value keeps the date-times of TOML" {
     try std.testing.expectEqualStrings(input, out.written());
     try std.testing.expectError(error.NativeValue, zerde.value.serialize(zerde.yaml, &out.writer, value));
     for ([_][]const u8{ "", "2026-12-24Z", "2026-12-24T19:26:20Z", "2026-12-24 x", "a = 1", "\"19:26:20\"", "12345" }) |text_value| {
-        var entries = [_]zerde.value.Entry{.{ .key = .{ .bytes = "a", .allocated = false }, .value = .{ .native = .{ .toml = .{ .bytes = text_value, .allocated = false } } } }};
+        var entries = [_]zerde.value.Entry{.{ .key = .{ .bytes = "a", .allocated = false }, .value = .{ .native = .{ .bytes = text_value, .allocated = false, .kind = .toml } } }};
         try std.testing.expectError(error.InvalidNative, zerde.value.serialize(zerde.toml, &out.writer, .{ .object = &entries }));
         try std.testing.expectError(error.InvalidNative, zerde.serialize(zerde.toml, &out.writer, struct { a: Local }{ .a = .{ .text = text_value } }));
     }

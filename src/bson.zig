@@ -484,7 +484,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             if (self.pending_type == .datetime) return .{ .timestamp = try self.readTimestamp(allocator) };
             const tag = self.takePendingType() orelse return error.UnexpectedType;
             const data = try self.takePayload(@backingInt(tag));
-            return .{ .native = .{ .bson = .{ .type = @backingInt(tag), .data = .{ .bytes = try allocator.dupe(u8, data), .allocated = true } } } };
+            return .{ .native = .{ .bytes = try allocator.dupe(u8, data), .allocated = true, .kind = .{ .bson = @backingInt(tag) } } };
         }
 
         /// The payload of an element of type `tag`, checked as a skipped one is.

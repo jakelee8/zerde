@@ -375,7 +375,7 @@ pub fn Deserializer(comptime Dialect: type) type {
         pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
             const time = self.currentNode().datetime;
             if (time.offset) return .{ .timestamp = try offsetInstant(time.text) };
-            return .{ .native = .{ .toml = .{ .bytes = try allocator.dupe(u8, time.text), .allocated = true } } };
+            return .{ .native = .{ .bytes = try allocator.dupe(u8, time.text), .allocated = true, .kind = .toml } };
         }
 
         /// After `peekKind` said `.number`: whether the node is an integer that fits `T`.

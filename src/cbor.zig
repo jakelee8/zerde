@@ -721,7 +721,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const start = self.index;
             if (header.value == 0 or header.value == 1) return .{ .timestamp = try self.readTimestamp(allocator) };
             try self.skipItem(self.stack_len);
-            return .{ .native = .{ .cbor = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true } } };
+            return .{ .native = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true, .kind = .cbor } };
         }
 
         /// The head at hand, which is a tag (`atNative`), not taken.
