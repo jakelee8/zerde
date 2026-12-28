@@ -2062,6 +2062,7 @@ MUTANTS = [
     ("wire.zig", "(kind == .text or kind == .byte_string) and held.depth", "(kind == .text) and held.depth"),
     ("wire.zig", "(kind == .text or kind == .byte_string) and held.depth", "(kind == .byte_string) and held.depth"),
     ("wire.zig", " and held.depth + reflect.levels(held.type) <= max_depth) return true;", ") return true;"),
+    ("typed.zig", "return if (std.math.maxInt(Tag) > std.math.maxInt(i128)) Tag else i128;", "return if (false) Tag else i128;"),
     # The room that an integer takes in a window of a resumable write.
     ("typed.zig", "return @max(atomic_room, meta.decimalDigits(T) + 3);", "return atomic_room;"),
     ("typed.zig", "try reserveRoom(rc, integerRoom(meta.PackedInt(T)));", "try reserveRoom(rc, atomic_room);"),

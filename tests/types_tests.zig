@@ -549,3 +549,13 @@ test "an enum can be written as its number" {
     const by_number = try zerde.json.parseSlice(Plain, allocator, "3");
     try std.testing.expectEqual(Plain.a, by_number);
 }
+
+test "an enum whose tag is wider than i128 reads every number that names a tag" {
+    const Wide = enum(u128) {
+        top = std.math.maxInt(u128),
+        _,
+        pub const serde = .{ .enum_repr = .integer };
+    };
+    try jsonRoundTrip(Wide, .top, .{}, .{});
+    try expectJsonError(Wide, error.IntegerOverflow, "340282366920938463463374607431768211456");
+}

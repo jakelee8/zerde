@@ -1865,12 +1865,19 @@ pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
     return readIntOf(i128, deserializer);
 }
 
+/// The integer that the number of an enum `T` is read as: `i128`, so that a number that its tag type does not hold names no
+/// tag, or the tag type where that is wider.
+fn EnumNumber(comptime T: type) type {
+    const Tag = @typeInfo(T).@"enum".tag_type;
+    return if (std.math.maxInt(Tag) > std.math.maxInt(i128)) Tag else i128;
+}
+
 /// An enum read from a number: its tag. A strict read takes only the form the writer uses, which for an enum written as its name is
 /// the name, and the number only for a value without one.
 pub fn enumFromNumber(comptime T: type, comptime cfg: anytype, deserializer: anytype) anyerror!T {
     const strict = comptime meta.effectiveEnumRepr(T, cfg) == .name;
     if (comptime strict and @typeInfo(T).@"enum".mode == .exhaustive) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
-    const raw_tag = try readIntegerToken(deserializer);
+    const raw_tag = try readIntOf(EnumNumber(T), deserializer);
     const cast_tag = std.math.cast(@typeInfo(T).@"enum".tag_type, raw_tag) orelse return error.InvalidEnumTag;
     const value = std.enums.fromInt(T, cast_tag) orelse return error.InvalidEnumTag;
     if (comptime strict) if (readsStrict(deserializer) and !isUnnamed(T, value)) return error.NonDeterministicEncoding;
