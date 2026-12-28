@@ -68,7 +68,7 @@ pub const Native = struct {
     kind: Kind,
 
     /// The format whose item it is, with the type byte that the format keeps beside the bytes.
-    pub const Kind = union(enum(u8)) {
+    pub const Kind = union(enum) {
         /// A tagged item, as `cbor.Raw` holds one.
         cbor,
         /// An extension of this type, as `msgpack.Ext`.
