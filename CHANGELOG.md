@@ -10,8 +10,9 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
   - a root of a TOML or BSON document that is never a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`, `error.UnexpectedType`);
   - an `f80` or `f128` in CBOR, MessagePack, BSON or the binary format, in a write (`error.UnsupportedType`) and in a read, which in CBOR, MessagePack and BSON took a narrower number;
   - `cbor.writeInt`, `cbor.writeFloat`, `msgpack.writeInt`, `msgpack.writeFloat` and `bson.encodeInteger` of a value that is no number of their kind (`error.UnsupportedType`);
-  - a struct field name that is not UTF-8 in YAML, TOML and ZON, and one that is empty or holds a NUL byte in ZON;
-  - a TOML write of a field whose only value is null, or of a field of the type `[0]T` with a struct `T`.
+  - a field name, variant name or enum tag written by name that is not UTF-8 (in YAML, TOML and ZON, and for variants and tags in MessagePack and BSON too), one that is empty or holds a NUL byte in ZON, and a BSON key with a NUL byte in a read;
+  - a TOML write, or a read without a default, of a struct field that takes nothing but null;
+  - a number read method of the JSON, binary or MessagePack deserializer given a type of another kind. `error.UnsupportedType` is no longer part of `typed.Error`.
 - `wire.toWire(T, allocator, memory, value, dest)` takes a `wire.Memory` and writes into `dest`; it took the base address and returned the value. It names what lies in a region where it is and copies the rest into `allocator`, which a region must hold, so a span can no longer lie outside `memory`. It refuses text that is not UTF-8, a `Raw` that is not one item, a `SortedMap` that is out of order and more than 128 open containers, as the other writes do. `wire.Memory` gets `spanOf` and `listSpanOf`, and `wire.spanOf` is removed. `wire.WireSink` has no `base` field.
 - `wire.Hooked` takes the memory from a deserializer's `wire_memory` (`d.wire_memory = &memory`), which a pull reader gives as `wireMemory()`; it took the base from `user_data`. Without one it is `error.OffsetOutOfRange`.
 - `wire.Resumable(...)` and `wire.StreamResumable(...)` are made by `init(output, base)`, which returns the decoder; it was set up in place and could not move. `resumable.Reading` stores neither the sink nor the allocator: `init()` returns it and `feed(sink, allocator, chunk)` takes both, and a sink's `fresh` takes only the items.
@@ -230,6 +231,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 
 ### Fixed
 
+- A TOML write of a field of the type `[0]T` with a struct `T` writes `[]`; it gave `error.EmptyTomlArrayOfTables`.
 - `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.
 - YAML reads `.inf` and `.nan` as floats, and a hex integer with an `e` or `E` digit (`0x1E`) as an integer. A string such as `.nan` or `0x1E` is written quoted.
