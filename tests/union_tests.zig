@@ -365,3 +365,14 @@ test "an enum in an untagged union comes back as itself in every format that has
         try expectRoundtrip(Format, struct { v: Either }, .{ .v = .{ .int = 1 } });
     }
 }
+
+test "BSON writes a variant without a payload as text, which may hold a NUL byte" {
+    const Doc = struct { c: union(enum) {
+        a,
+        pub const serde = .{ .fields = .{ .a = .{ .rename = "a\x00b" } } };
+    } };
+    const bytes = try written(zerde.bson, Doc{ .c = .a });
+    defer allocator.free(bytes);
+    const again = try zerde.parseSlice(zerde.bson, Doc, allocator, bytes);
+    try std.testing.expectEqual(Doc{ .c = .a }, again);
+}

@@ -142,6 +142,7 @@ pub fn BsonSerializer(comptime Config: type) type {
         pub const form = format_form;
         pub const native_format: typed.NativeFormat = .bson;
         pub const root_is_table = true;
+        pub const c_string_keys = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -250,10 +251,8 @@ pub fn BsonSerializer(comptime Config: type) type {
         }
 
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
+            _ = Parent;
             _ = FieldType;
-            // A key is a C string, so the NUL would end it early.
-            if (comptime std.mem.indexOfScalar(u8, name, 0) != null) @compileError("a BSON key cannot hold a NUL byte: " ++ @typeName(Parent));
-            comptime meta.requireUtf8Name(Parent, name);
             self.pending_slot = .{ .field = name };
             return true;
         }
@@ -352,6 +351,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub const native_format: typed.NativeFormat = .bson;
         pub const root_is_table = true;
         pub const has_no_wide_floats = true;
+        pub const c_string_keys = true;
 
         /// Where the key record is allocated: the allocator the deserializer was made with.
         allocator: Allocator,
@@ -659,8 +659,6 @@ pub fn BsonDeserializer(comptime Config: type) type {
         pub fn nextObjectFieldIndex(self: *Self, comptime T: type, comptime cfg: anytype) !typed.ObjectFieldLookup {
             if (!try self.startKey()) return .end;
             const key = try self.readKey();
-            // A key that names a field is UTF-8, as the name is.
-            typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             try self.checkText(key);
             // With unknown members denied and no extras the typed layer fails at once, so a record would only cost memory.

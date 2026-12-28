@@ -235,8 +235,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             _ = len;
         }
 
-        fn writeFieldName(self: *Self, comptime Parent: type, comptime name: []const u8) !void {
-            comptime meta.requireUtf8Name(Parent, name);
+        fn writeFieldName(self: *Self, comptime _: type, comptime name: []const u8) !void {
             const encoded = comptime encodeFieldName(name);
             try self.writer.writeAll(&encoded);
         }
@@ -674,8 +673,6 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             }
             self.index += 1;
             const key = try self.readBorrowedStringTagged(tag);
-            // A key that names a field is UTF-8, as the name is.
-            typed.requireUtf8FieldNames(T, cfg);
             if (typed.matchStructFieldIndex(T, cfg, key)) |index| return .{ .field_index = index };
             try self.checkText(key);
             if (comptime !refused) try self.repeats.add(self.allocator, .{ .text = key });
@@ -1224,7 +1221,7 @@ fn castIntValue(comptime T: type, raw: i128) !T {
     return switch (@typeInfo(T)) {
         .comptime_int => @as(T, std.math.cast(i64, raw) orelse return error.IntegerOverflow),
         .int => std.math.cast(T, raw) orelse error.IntegerOverflow,
-        else => error.UnsupportedType,
+        else => @compileError("readInt reads an integer, not " ++ @typeName(T)),
     };
 }
 
@@ -1300,8 +1297,8 @@ fn writeInlineSequence(ser: anytype, comptime Sequence: type, value: Sequence) !
 
     try writeArrayHeader(ser.writer, len);
     for (value) |item| {
-        const written = try ser.writeInlineValue(@TypeOf(item), item);
-        if (!written) return error.UnsupportedType;
+        // `isInlineSequenceType` let in only items that have an inline form.
+        if (!try ser.writeInlineValue(@TypeOf(item), item)) unreachable;
     }
 }
 

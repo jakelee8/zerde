@@ -49,6 +49,7 @@ pub fn ZonSerializer(comptime Config: type) type {
         const Self = @This();
 
         pub const form = @import("zon.zig").form;
+        pub const identifier_names = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -134,10 +135,7 @@ pub fn ZonSerializer(comptime Config: type) type {
             return true;
         }
 
-        pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            // Zig has no identifier that is empty or holds a NUL byte, so no read would take the name.
-            if (comptime name.len == 0 or std.mem.indexOfScalar(u8, name, 0) != null) @compileError("ZON has no field name that is empty or holds a NUL byte: " ++ @typeName(Parent));
-            comptime meta.requireUtf8Name(Parent, name);
+        pub fn beginStructField(self: *Self, comptime _: type, comptime name: []const u8, comptime FieldType: type) !bool {
             _ = FieldType;
             switch (self.current().*) {
                 .object => |*container| try container.fieldPrefix(name),

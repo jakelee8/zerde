@@ -314,7 +314,7 @@ pub fn BinDeserializer(comptime Config: type) type {
                     const value = try self.readVarInt();
                     break :blk std.math.cast(T, value) orelse error.IntegerOverflow;
                 },
-                else => error.UnsupportedType,
+                else => @compileError("readInt reads an integer, not " ++ @typeName(T)),
             };
         }
 
@@ -330,9 +330,9 @@ pub fn BinDeserializer(comptime Config: type) type {
                     16 => @as(T, @bitCast(try self.readLittle(u16))),
                     32 => @as(T, @bitCast(try self.readLittle(u32))),
                     64 => @as(T, @bitCast(try self.readLittle(u64))),
-                    else => comptime unreachable,
+                    else => typed.wideFloat(T),
                 },
-                else => comptime unreachable,
+                else => @compileError("readFloat reads a float, not " ++ @typeName(T)),
             };
         }
 

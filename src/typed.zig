@@ -21,7 +21,6 @@ const sizing = @import("sizing.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
 
 pub const Error = Allocator.Error || error{
-    UnsupportedType,
     UnexpectedType,
     UnknownField,
     MissingField,
@@ -228,6 +227,77 @@ fn neverTable(comptime T: type, comptime direction: reflect.Hooks) bool {
 fn isByPosition(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and !@typeInfo(T).@"struct".is_tuple and !meta.isPacked(T) and !isRaw(T) and !isSortedMap(T) and
         meta.structRepr(T) == .array;
+}
+
+/// The compile errors of what a struct, union or enum declares that a serializer or deserializer type `F` never holds: a name
+/// that its format cannot spell, and, where it has no null (`has_no_null`), a member that takes nothing else. A name is UTF-8
+/// in every format with names; `identifier_names` (ZON) takes none that is empty or holds a NUL byte, and `c_string_keys`
+/// (BSON) no key with a NUL byte. `direction` is `.read` or `.write`.
+fn assertDeclared(comptime F: type, comptime T: type, comptime cfg: anytype, comptime direction: reflect.Hooks) void {
+    comptime {
+        if (@hasDecl(F, "has_no_names")) return;
+        @setEvalBranchQuota(100_000);
+        switch (@typeInfo(T)) {
+            .@"struct" => |info| {
+                if (T == Timestamp or T == ByteString or info.is_tuple or isNativeItem(T) or isRaw(T) or isSortedMap(T)) return;
+                // A struct by position is written without its members' names, and a read takes it as an array too.
+                const by_position = isByPosition(T);
+                if (by_position and direction == .write) return;
+                for (info.field_names, info.field_types, info.field_attrs) |name, FieldType, attrs| {
+                    if (meta.isExtrasField(T, name)) continue;
+                    switch (meta.effectiveFieldKey(T, name, cfg)) {
+                        .text => |key| assertName(F, T, key, !by_position),
+                        .integer => {},
+                    }
+                    // A read takes the default of an absent member.
+                    if (@hasDecl(F, "has_no_null") and F.has_no_null and takesOnlyNull(FieldType) and (direction == .write or attrs.default_value_ptr == null)) {
+                        @compileError("TOML has no null, and `" ++ name ++ "` takes nothing else: " ++ @typeName(T));
+                    }
+                }
+            },
+            .@"union" => |info| {
+                if (info.tag_type == null or meta.unionRepr(T) == .untagged) return;
+                for (info.field_names, info.field_types) |name, Payload| {
+                    switch (meta.effectiveFieldKey(T, name, cfg)) {
+                        // The name of a variant without a payload is a value, and of any other a key.
+                        .text => |key| assertName(F, T, key, Payload != void),
+                        .integer => {},
+                    }
+                }
+            },
+            .@"enum" => |info| {
+                if (meta.effectiveEnumRepr(T, cfg) == .integer) return;
+                for (info.field_names) |name| assertName(F, T, name, false);
+            },
+            else => {},
+        }
+    }
+}
+
+fn assertName(comptime F: type, comptime T: type, comptime name: []const u8, comptime is_key: bool) void {
+    if (!std.unicode.utf8ValidateSlice(name)) @compileError("a name is not valid UTF-8, which this format refuses: " ++ @typeName(T));
+    const has_nul = std.mem.indexOfScalar(u8, name, 0) != null;
+    if (@hasDecl(F, "identifier_names") and (name.len == 0 or has_nul)) {
+        @compileError("ZON has no name that is empty or holds a NUL byte: " ++ @typeName(T));
+    }
+    if (@hasDecl(F, "c_string_keys") and is_key and has_nul) @compileError("a BSON key cannot hold a NUL byte: " ++ @typeName(T));
+}
+
+/// Whether the declared type alone says that every value of `T` is written with a null in it, and that a read needs one.
+fn takesOnlyNull(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => |info| info.size == .one and takesOnlyNull(info.child),
+        .array => |info| info.len != 0 and takesOnlyNull(info.child),
+        // An untagged union whose variants take nothing but null.
+        .@"union" => |info| info.tag_type != null and meta.unionRepr(T) == .untagged and for (info.field_types) |Payload| {
+            if (Payload != void and !takesOnlyNull(Payload)) break false;
+        } else true,
+        // Every item of a struct by position is there.
+        .@"struct" => |info| isByPosition(T) and for (info.field_types) |Field| {
+            if (takesOnlyNull(Field)) break true;
+        } else false,
+        else => false,
+    };
 }
 
 /// The compile error of a float wider than 64 bits in a format that holds none (`has_no_wide_floats`).
@@ -588,6 +658,7 @@ fn serializeValue(
         try serializer.emitInteger(meta.packedToInt(T, value));
         return;
     }
+    comptime assertDeclared(SerializerType, T, cfg, .write);
     switch (@typeInfo(T)) {
         .bool => {
             try reserveRoom(rc, atomic_room);
@@ -1448,6 +1519,7 @@ pub fn deserializeValue(
         try s.check(T, allocator, dest);
         return;
     }
+    comptime assertDeclared(DeserializerType, T, cfg, .read);
     switch (@typeInfo(T)) {
         .bool => dest.* = try s.scalar(T, try deserializer.readBool()),
         // Formats parse numbers once into a common token; the typed layer is responsible for exact casts.
@@ -3278,17 +3350,6 @@ fn matchStructFieldIndexInfo(
     return null;
 }
 
-/// `meta.requireUtf8Name` for each name that `matchStructFieldIndex` matches a key against.
-pub fn requireUtf8FieldNames(comptime T: type, comptime cfg: anytype) void {
-    inline for (@typeInfo(T).@"struct".field_names) |field_name| {
-        if (comptime meta.isExtrasField(T, field_name)) continue;
-        switch (comptime meta.effectiveFieldKey(T, field_name, cfg)) {
-            .text => |name| comptime meta.requireUtf8Name(T, name),
-            .integer => {},
-        }
-    }
-}
-
 /// Index of the field whose wire key is the integer `actual`.
 pub fn matchStructFieldIndexInteger(comptime T: type, comptime cfg: anytype, actual: i128) ?usize {
     const info = @typeInfo(T);
@@ -3417,4 +3478,29 @@ test "the declared type alone says whether a value is never a table" {
     // The hook of the other direction leaves the walk as it is.
     try std.testing.expect(!comptime neverTable(Hooked, .write));
     try std.testing.expect(comptime neverTable(Hooked, .read));
+}
+
+test "the declared type alone says whether every value is written with a null" {
+    const Nothing = union(enum) {
+        nothing,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const Nested = union(enum) {
+        inner: Nothing,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const OrNumber = union(enum) {
+        nothing,
+        number: u8,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const Pair = struct {
+        a: u8,
+        b: Nothing,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    inline for (.{ Nothing, Nested, *const Nothing, [2]Nothing, Pair }) |T| try std.testing.expect(comptime takesOnlyNull(T));
+    inline for (.{ OrNumber, union(enum) { nothing }, *const OrNumber, [0]Nothing, []const Nothing, ?u8, struct { b: Nothing }, u8 }) |T| {
+        try std.testing.expect(!comptime takesOnlyNull(T));
+    }
 }

@@ -30,6 +30,7 @@ pub const TomlDeserializer = document.Deserializer(struct {
     pub const state_error = error.InvalidTomlState;
     pub const native_format: ?typed.NativeFormat = .toml;
     pub const root_is_table = true;
+    pub const has_no_null = true;
 
     pub fn parse(storage: *document.Storage, input: []const u8, offset: *?usize) !document.Parsed {
         var parser = Parser{ .storage = storage, .input = input };

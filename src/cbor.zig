@@ -3312,10 +3312,9 @@ pub fn encodeText(writer: *std.Io.Writer, value: []const u8, trusted: bool) !voi
     try writer.writeAll(value);
 }
 
-/// A text string known when the code is compiled, a field name or an enum name: checked as UTF-8 then, and written
-/// head and text at once.
+/// A text string known when the code is compiled, a field name or an enum name: written head and
+/// text at once.
 fn writeName(writer: *std.Io.Writer, comptime name: []const u8) !void {
-    if (comptime !std.unicode.utf8ValidateSlice(name)) @compileError("the name `" ++ name ++ "` is not valid UTF-8");
     try writer.writeAll(comptime encodeKey(.{ .text = name }));
 }
 

@@ -56,6 +56,7 @@ pub const TomlSerializer = struct {
 
     pub const native_format: typed.NativeFormat = .toml;
     pub const root_is_table = true;
+    pub const has_no_null = true;
 
     pub fn emitNull(self: *Self) !void {
         _ = self;
@@ -135,10 +136,7 @@ pub const TomlSerializer = struct {
     }
 
     pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-        comptime assertMember(Parent, name, FieldType);
-        if (comptime isEmptyListOfTables(FieldType)) {
-            @compileError("an empty array of tables has no form in TOML, and `" ++ name ++ "` is always one: " ++ @typeName(Parent));
-        }
+        _ = Parent;
         self.current_field = name;
 
         if (isStructType(FieldType)) {
@@ -392,26 +390,6 @@ pub fn serializeWith(
 }
 
 /// Whether a value of `T` is written as a table. A `ByteString` is text, and a struct by position an array.
-/// The compile errors of a member that no TOML document holds. The walk compiles `TomlSerializer` for every struct that is
-/// written, one that goes into an inline table too.
-fn assertMember(comptime Parent: type, comptime name: []const u8, comptime FieldType: type) void {
-    meta.requireUtf8Name(Parent, name);
-    if (writesOnlyNull(FieldType)) @compileError("TOML has no null, and `" ++ name ++ "` is always one: " ++ @typeName(Parent));
-}
-
-/// Whether every value of `T` is written as a null: an untagged union whose only variant takes null.
-fn writesOnlyNull(comptime T: type) bool {
-    if (@typeInfo(T) != .@"union" or meta.unionRepr(T) != .untagged) return false;
-    for (@typeInfo(T).@"union".field_types) |Payload| {
-        if (Payload != void) return false;
-    }
-    return true;
-}
-
-fn isEmptyListOfTables(comptime T: type) bool {
-    return @typeInfo(T) == .array and @typeInfo(T).array.len == 0 and isStructType(@typeInfo(T).array.child);
-}
-
 fn isStructType(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .@"struct" => |info| T != typed.ByteString and T != Timestamp and !typed.isNativeItem(T) and !info.is_tuple and info.layout != .@"packed" and meta.structRepr(T) != .array,
@@ -423,7 +401,8 @@ fn isStructType(comptime T: type) bool {
 
 fn isArrayOfStructs(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .array => |info| isStructType(info.child),
+        // An array of no structs is never an array of tables: it is written inline, as `[]`.
+        .array => |info| info.len != 0 and isStructType(info.child),
         .pointer => |info| switch (info.size) {
             .slice => isStructType(info.child),
             .one => isArrayOfStructs(info.child),
