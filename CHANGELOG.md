@@ -154,7 +154,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 - `zerde.ByteString`, a variable-length byte string: a CBOR byte string, MessagePack `bin`, BSON binary, or in JSON what the serde option `bytes` says. `[]const u8` stays text.
 - The serde option `bytes` (`.string`, `.base64`, `.base64url`, `.list`) selects the JSON form of a byte field. A base64 field that does not decode gives `error.InvalidBytes`.
 - `zerde.SortedMap(V)`: a map with text keys, stored as a slice of entries sorted by encoded key. It provides `get`, `getPtr` and `index` by binary search, `max_len` and `.elem` bounds, and the wire layout `{ entries: Span }`. Reads reject a repeated key (`error.DuplicateField`). A strict CBOR read also rejects a key that does not sort after its predecessor (`error.NonDeterministicEncoding`). Other reads (lenient CBOR, JSON) sort the entries. A write rejects entries out of order. Serializers write a map entry's key between `beginMapEntry` and `endMapKey`.
-- `zerde.reflect`: comptime reflection of fields, write order, union variants and enums, for generators.
+- `zerde.reflect`: comptime reflection of fields, write order, union variants and enums, for generators. The numbers of `enumInfo` and `intRange` are `comptime_int`, so they hold an integer of any width.
 
 #### CBOR and JSON reading and writing
 
