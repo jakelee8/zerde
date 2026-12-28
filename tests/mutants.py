@@ -2132,7 +2132,6 @@ MUTANTS = [
     ("bson.zig", "pub const root_is_table = true;\n        pub const c_string_keys = true;\n\n        fn init", "pub const c_string_keys = true;\n\n        fn init"),
     ("bson.zig", "pub const root_is_table = true;\n        pub const has_no_wide_floats = true;", "pub const has_no_wide_floats = true;"),
     ("bson.zig", "pub const root_is_table = true;\n        pub const has_no_wide_floats = true;", "pub const root_is_table = true;"),
-    ("bin.zig", "pub const has_no_wide_floats = true;", ""),
     ("msgpack.zig", "pub const has_no_wide_floats = true;", ""),
     ("cbor.zig", "pub const has_no_wide_floats = true;", ""),
     ("chunk.zig", "pub const has_no_wide_floats = true;", ""),

@@ -322,7 +322,7 @@ fn floatBody(head: []const u8) !std.ArrayList(u8) {
 }
 
 test "refuse_negative_zero refuses -0.0 in every width, wherever it is, and the default reads it" {
-    const refuse = .{ .refuse_negative_zero = true };
+    const refuse: zerde.cbor.ReadConfig = .{ .refuse_negative_zero = true };
     for (negative_zero_heads) |head| {
         var body = try floatBody(head);
         defer body.deinit(allocator);

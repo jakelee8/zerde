@@ -134,7 +134,8 @@ test "a resumable read holds its input to the default max_input_bytes, and so do
         all: []const []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .all = .{ .max_len = 20, .elem = .{ .max_len = 1 << 20 } } } };
     };
-    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
+    // A literal: a `ReadConfig` names every limit, and this read names none.
+    const strict = .{ .mode = zerde.cbor.Mode.strict };
     const held = 16 * 1024 * 1024;
     try std.testing.expectEqual(@as(usize, (20 * 8 + 3) + held + 256), (comptime wire.sizes(.resumable, Texts, .{}, strict)).output);
     var state = std.heap.ArenaAllocator.init(allocator);

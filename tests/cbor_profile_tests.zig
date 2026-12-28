@@ -48,7 +48,7 @@ test "allowed_tags refuses a tag outside the list wherever it is, and an empty l
 }
 
 test "allowed_tags only narrows: a listed tag is read where a tag is read without the list" {
-    const one = .{ .allowed_tags = &.{1} };
+    const one: zerde.cbor.ReadConfig = .{ .allowed_tags = &.{1} };
     // In a skipped value, a skipped key, and a Raw item (alone and nested) tag 1 is read and tag 0 is refused.
     try expectProfile(Probe, one, null, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 });
     try expectProfile(Probe, one, error.UnexpectedTag, &.{ 0xa1, 0x61, 'x', 0xc0, 0x00 });
@@ -61,7 +61,7 @@ test "allowed_tags only narrows: a listed tag is read where a tag is read withou
     try expectProfile(ProfileText, one, error.UnexpectedTag, &.{ 0xa1, 0x61, 'a', 0xc1, 0x01 });
     try expectProfile(ProfileText, one, error.UnexpectedTag, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
     // 55799 listed: a typed field reads through it in lenient mode, as it does by default, and a skipped one is read.
-    const described = .{ .allowed_tags = &.{55799} };
+    const described: zerde.cbor.ReadConfig = .{ .allowed_tags = &.{55799} };
     try expectProfile(ProfileText, described, null, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
     try expectProfile(Probe, described, null, &.{ 0xa1, 0x61, 'x', 0xd9, 0xd9, 0xf7, 0x00 });
     try expectProfile(Probe, described, error.UnexpectedTag, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 });
@@ -160,29 +160,29 @@ test "allowed_key_kinds refuses a key of another kind in a struct, a union, a sk
 test "tag 55799 on a key is a tag first and then a key of the kind it wraps" {
     const text_55799 = [_]u8{ 0xd9, 0xd9, 0xf7, 0x61, 'a' };
     // A profile with no tags refuses it as a tag, in every place a key is read.
-    const profile = .{ .allowed_tags = &.{}, .allowed_key_kinds = &.{ .unsigned, .negative, .text }, .allowed_simple_values = &.{ .boolean, .null_value } };
+    const profile: zerde.cbor.ReadConfig = .{ .allowed_tags = &.{}, .allowed_key_kinds = &.{ .unsigned, .negative, .text }, .allowed_simple_values = &.{ .boolean, .null_value } };
     try expectProfile(Probe, profile, error.UnexpectedTag, &(.{0xa1} ++ text_55799 ++ .{0x00}));
     try expectProfile(ProfileText, profile, error.UnexpectedTag, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     try expectProfile(ProfileUnion, profile, error.UnexpectedTag, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     try expectProfile(ProfileLabels, profile, error.UnexpectedTag, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     try expectProfile(ProfileBoxed, profile, error.UnexpectedTag, &(.{ 0xa1, 0x63, 'r', 'a', 'w', 0xa1 } ++ text_55799 ++ .{0x01}));
     // With tags unrestricted, the key is the text key it wraps: the kind list sees `text`.
-    const text_only = .{ .allowed_key_kinds = &.{.text} };
+    const text_only: zerde.cbor.ReadConfig = .{ .allowed_key_kinds = &.{.text} };
     try expectProfile(Probe, text_only, null, &(.{0xa1} ++ text_55799 ++ .{0x00}));
     try expectProfile(ProfileUnion, text_only, null, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     try expectProfile(ProfileLabels, text_only, null, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     try expectProfile(ProfileBoxed, text_only, null, &(.{ 0xa1, 0x63, 'r', 'a', 'w', 0xa1 } ++ text_55799 ++ .{0x01}));
-    const integers = .{ .allowed_key_kinds = &.{ .unsigned, .negative } };
+    const integers: zerde.cbor.ReadConfig = .{ .allowed_key_kinds = &.{ .unsigned, .negative } };
     try expectProfile(Probe, integers, error.UnexpectedType, &(.{0xa1} ++ text_55799 ++ .{0x00}));
     try expectProfile(ProfileUnion, integers, error.UnexpectedType, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     try expectProfile(ProfileLabels, integers, error.UnexpectedType, &(.{0xa1} ++ text_55799 ++ .{0x01}));
     // 55799 around an integer key is an integer key.
     try expectProfile(Probe, integers, null, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0x00, 0x0a });
     // A key with any other tag is `tagged`, also when 55799 is inside it; `tagged` listed admits it, in a skipped key.
-    const no_tagged = .{ .allowed_key_kinds = &.{ .unsigned, .negative, .text } };
+    const no_tagged: zerde.cbor.ReadConfig = .{ .allowed_key_kinds = &.{ .unsigned, .negative, .text } };
     try expectProfile(Probe, no_tagged, error.UnexpectedType, &.{ 0xa1, 0xc1, 0x61, 'x', 0x00 });
     try expectProfile(Probe, no_tagged, error.UnexpectedType, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0xc1, 0x61, 'x', 0x00 });
-    const with_tagged = .{ .allowed_key_kinds = &.{ .text, .tagged } };
+    const with_tagged: zerde.cbor.ReadConfig = .{ .allowed_key_kinds = &.{ .text, .tagged } };
     try expectProfile(Probe, with_tagged, null, &.{ 0xa1, 0xc1, 0x61, 'x', 0x00 });
     try expectProfile(Probe, with_tagged, null, &.{ 0xa1, 0xd9, 0xd9, 0xf7, 0xc1, 0x61, 'x', 0x00 });
     // A union or `SortedMap` key reads through 55799 only, so another tag is refused there without the list too.
@@ -281,27 +281,25 @@ test "a profile narrower than a stored-data profile refuses an integer key and a
 }
 
 test "the default config reads every key kind, simple value and tag that a read accepts without the lists" {
-    inline for (.{ .{}, zerde.cbor.ReadConfig{} }) |cfg| {
-        for (key_of_kind) |case| {
-            var input: std.ArrayList(u8) = .empty;
-            defer input.deinit(allocator);
-            try input.append(allocator, 0xa1);
-            try input.appendSlice(allocator, case.key);
-            try input.append(allocator, 0x0a);
-            try expectProfile(Probe, cfg, null, input.items);
-        }
-        for (simple_of_kind) |case| {
-            var input: std.ArrayList(u8) = .empty;
-            defer input.deinit(allocator);
-            try input.appendSlice(allocator, &.{ 0xa1, 0x61, 'x' });
-            try input.appendSlice(allocator, case.head);
-            try expectProfile(Probe, cfg, null, input.items);
-        }
-        try expectProfile(ProfileText, cfg, null, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
-        try expectProfile(ProfileNull, cfg, null, &.{ 0xa1, 0x61, 'n', 0xf6 });
-        try expectProfile(ProfileBool, cfg, null, &.{ 0xa1, 0x61, 'b', 0xf5 });
+    for (key_of_kind) |case| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.append(allocator, 0xa1);
+        try input.appendSlice(allocator, case.key);
+        try input.append(allocator, 0x0a);
+        try expectProfile(Probe, .{}, null, input.items);
     }
-    // A config that states no list as `null`, which `expectProfile` would turn into a `ReadConfig`.
+    for (simple_of_kind) |case| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(allocator);
+        try input.appendSlice(allocator, &.{ 0xa1, 0x61, 'x' });
+        try input.appendSlice(allocator, case.head);
+        try expectProfile(Probe, .{}, null, input.items);
+    }
+    try expectProfile(ProfileText, .{}, null, &.{ 0xa1, 0x61, 'a', 0xd9, 0xd9, 0xf7, 0x01 });
+    try expectProfile(ProfileNull, .{}, null, &.{ 0xa1, 0x61, 'n', 0xf6 });
+    try expectProfile(ProfileBool, .{}, null, &.{ 0xa1, 0x61, 'b', 0xf5 });
+    // A config that states no list as `null`, which `expectProfile` cannot take.
     _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 }, .{}, .{ .allowed_tags = null, .allowed_key_kinds = null, .allowed_simple_values = null });
     // And one whose lists are literals, of which every kind counts.
     _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x00, 0x00 }, .{}, .{ .allowed_key_kinds = &.{ .unsigned, .text } });
@@ -313,7 +311,7 @@ test "the default config reads every key kind, simple value and tag that a read 
 }
 
 test "a read from a reader (the deserializer that owns its input) applies the three options too" {
-    const text_only = .{ .allowed_tags = &.{}, .allowed_key_kinds = &.{.text}, .allowed_simple_values = &.{.boolean} };
+    const text_only: zerde.cbor.ReadConfig = .{ .allowed_tags = &.{}, .allowed_key_kinds = &.{.text}, .allowed_simple_values = &.{.boolean} };
     const cases = [_]struct { input: []const u8, expected: ?anyerror }{
         .{ .input = &.{ 0xa1, 0x00, 0x01 }, .expected = error.UnexpectedType },
         .{ .input = &.{ 0xa1, 0x61, 'x', 0xf6 }, .expected = error.UnexpectedToken },

@@ -396,6 +396,17 @@ test "a struct by position is inline in TOML" {
     // A union with such a payload at the root is a table of one member.
     const Choice = union(enum) { pair: Pair, none };
     try expectWritten(zerde.toml, Choice{ .pair = ends[0] }, .{}, "pair = [7, \"a\"]\n");
+    // No name and no member of a struct by position is refused when it is written, so a list of them that is empty is written
+    // even where a member takes only null.
+    const Nothing = union(enum) {
+        none,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    const Row = struct {
+        x: Nothing,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    try expectWritten(zerde.toml, @as(struct { rows: []const Row }, .{ .rows = &.{} }), .{}, "rows = []\n");
 }
 
 test "the diagnostic of a struct by position names the field, and the kinds it takes" {

@@ -159,7 +159,7 @@ test "a lenient struct read takes a key through tag 55799, as a union read does"
 // ---- refuse NaN and infinity ----------------------------------------------------------------
 
 test "refuse_non_finite turns NaN and infinity into an error, wherever they are" {
-    const refuse = .{ .refuse_non_finite = true };
+    const refuse: zerde.cbor.ReadConfig = .{ .refuse_non_finite = true };
     const nan_half = [_]u8{ 0xa1, 0x61, 'v', 0xf9, 0x7e, 0x00 };
     const inf_single = [_]u8{ 0xa1, 0x61, 'v', 0xfa, 0xff, 0x80, 0x00, 0x00 };
     const inf_double = [_]u8{ 0xa1, 0x61, 'v', 0xfb, 0x7f, 0xf0, 0, 0, 0, 0, 0, 0 };

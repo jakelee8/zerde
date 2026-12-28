@@ -382,6 +382,7 @@ pub fn build(b: *std.Build) void {
         "limits_tests",
         "limits_items_tests",
         "limits_skip_tests",
+        "large_struct_declared_tests",
         "large_struct_tests",
         "memory_tests",
         "native_tests",

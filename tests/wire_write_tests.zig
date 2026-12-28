@@ -231,6 +231,16 @@ test "toWire takes 128 open containers of every kind and no more" {
     try expectDepth(struct { a: u8 }, .{ .a = 1 });
     try expectDepth(SortedMap(u8), .{ .entries = &.{} });
     try expectDepth(Choice, .{ .number = 1 });
+    // An untagged union opens no level of its own: 99 lists inside one another, each in a union, are 99 containers.
+    const Nest = union(enum) {
+        number: u8,
+        list: []const @This(),
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    var nest: [100]Nest = undefined;
+    nest[0] = .{ .number = 1 };
+    for (nest[1..], nest[0..99]) |*outer, *inner| outer.* = .{ .list = inner[0..1] };
+    try expectWritten(Nest, nest[99]);
 
     // A Raw item counts the containers around it.
     const Held = struct { raw: cbor.Raw };

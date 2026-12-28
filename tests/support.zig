@@ -117,9 +117,8 @@ pub const Resumed = struct {
 pub const chunk_read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } };
 
 /// The value `input` reads as when it arrives in pieces cut at `cuts` (ascending offsets), from an arena.
-pub fn readInChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) !T {
-    const cfg = comptime oneConfig(read_cfg);
-    var decoder = zerde.resumable.Decoder(T, serde_cfg, cfg).init(.{}, arena);
+pub fn readInChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: zerde.cbor.ReadConfig, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) !T {
+    var decoder = zerde.resumable.Decoder(T, serde_cfg, read_cfg).init(.{}, arena);
     var start: usize = 0;
     for (cuts) |cut| {
         _ = try decoder.feed(input[start..cut]);
@@ -236,15 +235,13 @@ pub fn Outcome(comptime T: type) type {
     return union(enum) { value: T, err: anyerror };
 }
 
-pub fn wholeOutcome(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8) Outcome(T) {
-    const cfg = comptime oneConfig(read_cfg);
-    const value = zerde.cbor.parseSliceWith(T, arena, input, serde_cfg, cfg) catch |err| return .{ .err = err };
+pub fn wholeOutcome(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: zerde.cbor.ReadConfig, arena: std.mem.Allocator, input: []const u8) Outcome(T) {
+    const value = zerde.cbor.parseSliceWith(T, arena, input, serde_cfg, read_cfg) catch |err| return .{ .err = err };
     return .{ .value = value };
 }
 
-pub fn chunkedOutcome(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) Outcome(T) {
-    const cfg = comptime oneConfig(read_cfg);
-    const value = readInChunks(T, serde_cfg, cfg, arena, input, cuts) catch |err| return .{ .err = err };
+pub fn chunkedOutcome(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: zerde.cbor.ReadConfig, arena: std.mem.Allocator, input: []const u8, cuts: []const usize) Outcome(T) {
+    const value = readInChunks(T, serde_cfg, read_cfg, arena, input, cuts) catch |err| return .{ .err = err };
     return .{ .value = value };
 }
 
@@ -588,11 +585,10 @@ pub fn longName(comptime length: usize, comptime fill: u8) []const u8 {
 /// What a resumable read gives of the encoding of `value` is what the whole-input strict read gives, which is `value`, for
 /// the input cut at every offset, at every pair of offsets (a head and a string cut in two places), and in pieces of
 /// every size from 1 to 17 bytes.
-pub fn expectChunked(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, value: T) !void {
-    const cfg = comptime oneConfig(read_cfg);
+pub fn expectChunked(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: zerde.cbor.ReadConfig, value: T) !void {
     const input = try deterministicBytes(T, serde_cfg, value);
     defer allocator.free(input);
-    const whole = try zerde.cbor.parseSliceWith(T, allocator, input, serde_cfg, cfg);
+    const whole = try zerde.cbor.parseSliceWith(T, allocator, input, serde_cfg, read_cfg);
     defer zerde.free(allocator, whole);
     try std.testing.expectEqualDeep(value, whole);
 
@@ -601,7 +597,7 @@ pub fn expectChunked(comptime T: type, comptime serde_cfg: anytype, comptime rea
     const arena = arena_state.allocator();
     for (0..input.len + 1) |cut| {
         _ = arena_state.reset(.retain_capacity);
-        const got = try readInChunks(T, serde_cfg, cfg, arena, input, &.{cut});
+        const got = try readInChunks(T, serde_cfg, read_cfg, arena, input, &.{cut});
         try std.testing.expectEqualDeep(whole, got);
         const again = try deterministicBytes(T, serde_cfg, got);
         defer allocator.free(again);
@@ -611,7 +607,7 @@ pub fn expectChunked(comptime T: type, comptime serde_cfg: anytype, comptime rea
         for (0..input.len + 1) |first| {
             for (first..input.len + 1) |second| {
                 _ = arena_state.reset(.retain_capacity);
-                const got = try readInChunks(T, serde_cfg, cfg, arena, input, &.{ first, second });
+                const got = try readInChunks(T, serde_cfg, read_cfg, arena, input, &.{ first, second });
                 try std.testing.expectEqualDeep(whole, got);
             }
         }
@@ -623,7 +619,7 @@ pub fn expectChunked(comptime T: type, comptime serde_cfg: anytype, comptime rea
         defer cuts.deinit(allocator);
         var at = size;
         while (at < input.len) : (at += size) try cuts.append(allocator, at);
-        const got = try readInChunks(T, serde_cfg, cfg, arena, input, cuts.items);
+        const got = try readInChunks(T, serde_cfg, read_cfg, arena, input, cuts.items);
         try std.testing.expectEqualDeep(whole, got);
     }
 }
@@ -654,18 +650,17 @@ pub fn expectWireChunks(comptime T: type, comptime serde_cfg: anytype, comptime 
 }
 
 /// `input` is refused with `expected` by the whole strict read and by the resumable read for the input cut at every offset.
-pub fn expectRefusedInChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype, expected: anyerror, input: []const u8) !void {
-    const cfg = comptime oneConfig(read_cfg);
+pub fn expectRefusedInChunks(comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: zerde.cbor.ReadConfig, expected: anyerror, input: []const u8) !void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const whole = wholeOutcome(T, serde_cfg, cfg, arena, input);
+    const whole = wholeOutcome(T, serde_cfg, read_cfg, arena, input);
     if (whole != .err or whole.err != expected) {
         std.debug.print("whole read: {s}, expected {s}\n", .{ if (whole == .err) @errorName(whole.err) else "a value", @errorName(expected) });
         return error.TestUnexpectedResult;
     }
     for (0..input.len + 1) |cut| {
-        const got = chunkedOutcome(T, serde_cfg, cfg, arena, input, &.{cut});
+        const got = chunkedOutcome(T, serde_cfg, read_cfg, arena, input, &.{cut});
         if (got != .err or got.err != expected) {
             std.debug.print("cut {d}: chunks gave {s}, expected {s}\n", .{ cut, if (got == .err) @errorName(got.err) else "a value", @errorName(expected) });
             return error.TestUnexpectedResult;
@@ -719,26 +714,13 @@ pub const ProfileNull = struct { n: ?u8 = null };
 
 pub const ProfileBool = struct { b: bool };
 
-/// `given` as a `ReadConfig`. A literal config has a type of its own for each value, and the reader is compiled once for each.
-pub fn oneConfig(comptime given: anytype) zerde.cbor.ReadConfig {
-    if (@TypeOf(given) == zerde.cbor.ReadConfig) return given;
-    var out: zerde.cbor.ReadConfig = .{};
-    inline for (@typeInfo(@TypeOf(given)).@"struct".field_names) |name| {
-        if (comptime std.mem.eql(u8, name, "limits")) {
-            inline for (@typeInfo(@TypeOf(given.limits)).@"struct".field_names) |limit| @field(out.limits, limit) = @field(given.limits, limit);
-        } else @field(out, name) = @field(given, name);
-    }
-    return out;
-}
-
 pub const lenient_and_strict = [_]zerde.cbor.Mode{ .lenient, .strict };
 
 /// `input` reads with `read_cfg` as a `T` when `expected` is null, and is refused with `expected` otherwise.
-pub fn expectProfile(comptime T: type, comptime read_cfg: anytype, expected: ?anyerror, input: []const u8) !void {
-    const cfg = comptime oneConfig(read_cfg);
+pub fn expectProfile(comptime T: type, comptime read_cfg: zerde.cbor.ReadConfig, expected: ?anyerror, input: []const u8) !void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    const got = zerde.cbor.parseSliceWith(T, arena_state.allocator(), input, .{}, cfg);
+    const got = zerde.cbor.parseSliceWith(T, arena_state.allocator(), input, .{}, read_cfg);
     if (expected) |err| {
         try std.testing.expectError(err, got);
     } else {
@@ -747,9 +729,8 @@ pub fn expectProfile(comptime T: type, comptime read_cfg: anytype, expected: ?an
 }
 
 /// The same for a dynamic `zerde.Value`, which reads a map key as text.
-pub fn expectValueProfile(comptime read_cfg: anytype, expected: ?anyerror, input: []const u8) !void {
-    const cfg = comptime oneConfig(read_cfg);
-    const got = zerde.value.parseSliceWith(zerde.cbor, allocator, input, cfg);
+pub fn expectValueProfile(comptime read_cfg: zerde.cbor.ReadConfig, expected: ?anyerror, input: []const u8) !void {
+    const got = zerde.value.parseSliceWith(zerde.cbor, allocator, input, read_cfg);
     if (expected) |err| {
         try std.testing.expectError(err, got);
     } else {
@@ -759,9 +740,8 @@ pub fn expectValueProfile(comptime read_cfg: anytype, expected: ?anyerror, input
 }
 
 /// The same for the pull reader: the events of the item up to its end, or the error that stops them.
-pub fn expectPullProfile(comptime read_cfg: anytype, expected: ?anyerror, input: []const u8) !void {
-    const cfg = comptime oneConfig(read_cfg);
-    var pull = try zerde.cbor.pullReader(allocator, input, cfg);
+pub fn expectPullProfile(comptime read_cfg: zerde.cbor.ReadConfig, expected: ?anyerror, input: []const u8) !void {
+    var pull = try zerde.cbor.pullReader(allocator, input, read_cfg);
     defer pull.deinit();
     var refused: ?anyerror = null;
     while (pull.next() catch |err| blk: {
