@@ -3339,11 +3339,11 @@ fn noteFailure(
             if (comptime describes) d.location.offset = deserializer.valueAt(at).offset;
         },
         error.ValueOutOfRange => if (comptime (bounds.min != null or bounds.max != null)) {
-            d.detail = .{ .value_out_of_range = .{ .min = bounds.min, .max = bounds.max } };
+            d.detail = .{ .value_out_of_range = comptime diagnosticRange(bounds.min, bounds.max) };
             if (comptime describes) d.location.offset = deserializer.valueAt(at).offset;
         },
         error.IntegerOverflow => if (comptime intOf(T)) |I| {
-            d.detail = .{ .value_out_of_range = comptime integerRange(I) };
+            d.detail = .{ .value_out_of_range = comptime diagnosticRange(std.math.minInt(I), std.math.maxInt(I)) };
             if (comptime describes) d.location.offset = deserializer.valueAt(at).offset;
         },
         error.InvalidEnumTag => if (comptime describes) {
@@ -3353,11 +3353,14 @@ fn noteFailure(
     }
 }
 
-/// The limits of an integer type for a diagnostic: both, or none when an `i128` does not hold them, since one alone would say that a number
-/// that is too large is too small.
-fn integerRange(comptime I: type) @FieldType(diagnostic_mod.Detail, "value_out_of_range") {
-    const max = std.math.cast(i128, std.math.maxInt(I)) orelse return .{ .min = null, .max = null };
-    return .{ .min = std.math.minInt(I), .max = max };
+/// The limits of a range, of a type or of a field's bounds, for a diagnostic: those that are stated, or none when an `i128` does
+/// not hold one of them, since the other alone would say that a number that is too large is too small.
+fn diagnosticRange(comptime min: ?comptime_int, comptime max: ?comptime_int) @FieldType(diagnostic_mod.Detail, "value_out_of_range") {
+    for ([_]?comptime_int{ min, max }) |limit| {
+        const stated = limit orelse continue;
+        if (stated < std.math.minInt(i128) or stated > std.math.maxInt(i128)) return .{ .min = null, .max = null };
+    }
+    return .{ .min = if (min) |limit| limit else null, .max = if (max) |limit| limit else null };
 }
 
 /// A field with the `.absent` policy refuses null before its value is read, so it names itself in the path here.

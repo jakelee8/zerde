@@ -471,3 +471,85 @@ test "a strict CBOR tag on a nested key is not the value's own" {
     const d = try expectDiagnostic(zerde.cbor, struct { a: struct { b: u32 } }, &.{ 0xa1, 0x61, 0x61, 0xa1, 0xc1, 0x61, 0x62, 0x01 }, .{}, strict_cbor, error.UnexpectedTag, "UnexpectedTag at root.a (offset 5)");
     try std.testing.expect(d.detail == .none);
 }
+
+test "a bound holds at the edges of a type wider than i128" {
+    const Wide = struct {
+        a: u128,
+        b: i200,
+        c: u256,
+        list: []const u256,
+        pub const serde = .{ .fields = .{
+            .a = .{ .min = std.math.maxInt(u128) - 1, .max = std.math.maxInt(u128) - 1 },
+            .b = .{ .min = std.math.minInt(i200) + 1, .max = std.math.maxInt(i200) - 1 },
+            .c = .{ .max = std.math.maxInt(u256) - 1 },
+            .list = .{ .elem = .{ .min = std.math.maxInt(u256) } },
+        } };
+    };
+    const inside: Wide = .{ .a = std.math.maxInt(u128) - 1, .b = std.math.minInt(i200) + 1, .c = std.math.maxInt(u256) - 1, .list = &.{std.math.maxInt(u256)} };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.json.serialize(&out.writer, inside);
+    const got = try zerde.json.parseSlice(Wide, allocator, out.written());
+    defer zerde.free(allocator, got);
+    try std.testing.expectEqualDeep(inside, got);
+
+    var edges = inside;
+    edges.b = std.math.maxInt(i200) - 1;
+    try expectWide(Wide, edges, null);
+    edges = inside;
+    edges.a = std.math.maxInt(u128) - 2;
+    try expectWide(Wide, edges, error.ValueOutOfRange);
+    edges.a = std.math.maxInt(u128);
+    try expectWide(Wide, edges, error.ValueOutOfRange);
+    edges = inside;
+    edges.b = std.math.minInt(i200);
+    try expectWide(Wide, edges, error.ValueOutOfRange);
+    edges.b = std.math.maxInt(i200);
+    try expectWide(Wide, edges, error.ValueOutOfRange);
+    edges = inside;
+    edges.c = std.math.maxInt(u256);
+    try expectWide(Wide, edges, error.ValueOutOfRange);
+    edges = inside;
+    edges.list = &.{std.math.maxInt(u256) - 1};
+    try expectWide(Wide, edges, error.ValueOutOfRange);
+
+    // A diagnostic holds limits as `i128`: one limit that does not fit leaves both out, and both that fit are named.
+    var diagnostic: zerde.Diagnostic = .{};
+    const Half = struct {
+        v: u256,
+        pub const serde = .{ .fields = .{ .v = .{ .min = 5, .max = std.math.maxInt(u256) - 1 } } };
+    };
+    try std.testing.expectError(error.ValueOutOfRange, zerde.parseSliceWithDiagnostics(zerde.json, Half, allocator, "{\"v\":1}", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?i128, null), diagnostic.detail.value_out_of_range.min);
+    try std.testing.expectEqual(@as(?i128, null), diagnostic.detail.value_out_of_range.max);
+    const Low = struct {
+        v: u256,
+        pub const serde = .{ .fields = .{ .v = .{ .min = std.math.maxInt(u128) } } };
+    };
+    try std.testing.expectError(error.ValueOutOfRange, zerde.parseSliceWithDiagnostics(zerde.json, Low, allocator, "{\"v\":1}", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?i128, null), diagnostic.detail.value_out_of_range.min);
+    const Below = struct {
+        v: i200,
+        pub const serde = .{ .fields = .{ .v = .{ .min = std.math.minInt(i200) + 1, .max = 5 } } };
+    };
+    try std.testing.expectError(error.ValueOutOfRange, zerde.parseSliceWithDiagnostics(zerde.json, Below, allocator, "{\"v\":9}", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?i128, null), diagnostic.detail.value_out_of_range.max);
+    const Fits = struct {
+        v: u256,
+        pub const serde = .{ .fields = .{ .v = .{ .min = 5 } } };
+    };
+    try std.testing.expectError(error.ValueOutOfRange, zerde.parseSliceWithDiagnostics(zerde.json, Fits, allocator, "{\"v\":1}", &diagnostic, .{}, .{}));
+    try std.testing.expectEqual(@as(?i128, 5), diagnostic.detail.value_out_of_range.min);
+    try std.testing.expectEqual(@as(?i128, null), diagnostic.detail.value_out_of_range.max);
+}
+
+fn expectWide(comptime T: type, value: T, refusal: ?anyerror) !void {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.json.serialize(&out.writer, value);
+    const read = zerde.json.parseSlice(T, allocator, out.written());
+    if (refusal) |expected| return std.testing.expectError(expected, read);
+    const got = try read;
+    defer zerde.free(allocator, got);
+    try std.testing.expectEqualDeep(value, got);
+}

@@ -126,8 +126,9 @@ pub fn isExtrasField(comptime T: type, comptime name: []const u8) bool {
 pub const Bounds = struct {
     min_len: usize = 0,
     max_len: usize = std.math.maxInt(usize),
-    min: ?i128 = null,
-    max: ?i128 = null,
+    /// A range is of the field's own integer type, so these hold one of any width.
+    min: ?comptime_int = null,
+    max: ?comptime_int = null,
     /// The bounds of each element of an array field (`.elem = .{ .max_len = 1024 }`), which may
     /// have an `elem` of its own for an array of arrays.
     elem: ?*const Bounds = null,

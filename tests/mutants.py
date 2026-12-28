@@ -1304,7 +1304,7 @@ MUTANTS = [
     ("float_text.zig", "@max(exponent + bits - 1, std.math.floatExponentMin(T))", "(exponent + bits - 1)"),
     ("float_text.zig", "or @abs(decimal.exponent) >= powers.len) return null;", ") return null;"),
     ("float_text.zig", "        while (five < 1 << std.math.floatFractionalBits(T) + 1) : (five *= 5) {", "        while (five < 1 << std.math.floatFractionalBits(T) + 4) : (five *= 5) {"),
-    ("typed.zig", "orelse return .{ .min = null, .max = null };", "orelse return .{ .min = std.math.cast(i128, std.math.minInt(I)), .max = null };"),
+    ('typed.zig', 'stated > std.math.maxInt(i128)) return .{ .min = null, .max = null };', 'stated > std.math.maxInt(i128)) return .{ .min = if (min) |low| std.math.cast(i128, low) else null, .max = null };'),
     ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .inlined => error.DuplicateField,\n            .explicit => .explicit,\n"),
     ("document.zig", "            .dotted, .explicit, .inlined => error.DuplicateField,\n", "            .dotted, .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
     ("document.zig", "            .explicit, .inlined => error.DuplicateField,\n", "            .explicit => error.DuplicateField,\n            .inlined => .inlined,\n"),
@@ -2217,6 +2217,9 @@ MUTANTS = [
     ('wire.zig', '    if (Format != cbor and Format != json) @compileError(', '    if (false) @compileError('),
     ('wire.zig', '    const held = limitsOf(Format, read_cfg);\n    return struct {', '    return struct {', '        pub const limits = held;', '        pub const limits = limitsOf(Format, read_cfg);'),
     ('typed.zig', 'comptime assertRoot(@TypeOf(deserializer.*), T, .read);\n    var result: @TypeOf(sink)', 'var result: @TypeOf(sink)'),
+    ('typed.zig', 'if (stated < std.math.minInt(i128) or stated > std.math.maxInt(i128)) return', 'if (stated > std.math.maxInt(i128)) return'),
+    ('typed.zig', 'if (stated < std.math.minInt(i128) or stated > std.math.maxInt(i128)) return', 'if (stated < std.math.minInt(i128)) return'),
+    ('typed.zig', '.min = if (min) |limit| limit else null, .max', '.min = null, .max'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the reset of `high` after an escape in the

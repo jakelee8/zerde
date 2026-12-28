@@ -237,6 +237,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 - A TOML write of a field of the type `[0]T` with a struct `T` writes `[]`; it gave `error.EmptyTomlArrayOfTables`.
 - `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - A resumable write of an integer of more than 64 digits, such as a `u256`, failed near the end of a window with `error.WriteFailed`. `Writer.min_window` holds the widest integer of the schema.
+- A field of a type wider than `i128` takes `min` and `max` bounds of any value; one beyond `i128` was a compile error.
 - An enum with a tag wider than `i128` could not be read back from a number above the largest `i128` (`error.IntegerOverflow`).
 - TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.
 - YAML reads `.inf` and `.nan` as floats, and a hex integer with an `e` or `E` digit (`0x1E`) as an integer. A string such as `.nan` or `0x1E` is written quoted.
