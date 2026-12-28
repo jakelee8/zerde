@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
@@ -86,6 +87,9 @@ const ReaderFrame = struct {
 fn keyOrder(a: []const u8, b: []const u8) std.math.Order {
     return std.mem.order(u8, a, b);
 }
+
+/// The subtype of a binary that is a UUID, in the order of the bytes of its text.
+pub const uuid_subtype = 0x04;
 
 /// The element types a typed read maps. A value without a name is the type byte of another element: a read that needs its value
 /// refuses it (`mismatch`), and one that skips the member takes any type the specification defines (`skipElement`).
@@ -207,12 +211,18 @@ pub fn BsonSerializer(comptime Config: type) type {
         }
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
+            try self.emitBinary(0x00, value);
+        }
+
+        /// A UUID as a binary of its own subtype.
+        pub fn emitUuid(self: *Self, value: Uuid) !void {
+            try self.emitBinary(uuid_subtype, &value.bytes);
+        }
+
+        fn emitBinary(self: *Self, subtype: u8, value: []const u8) !void {
             if (self.stack_len == 0) return error.BsonRootMustBeDocument;
             const slot = self.takePendingSlot() orelse return error.InvalidBsonState;
-            try appendElementHeader(&self.buffer, .binary, slot);
-            try appendInt32Payload(&self.buffer, value.len);
-            try self.buffer.append(allocator, 0x00);
-            try self.buffer.appendSlice(allocator, value);
+            try appendBinary(&self.buffer, slot, subtype, value);
         }
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
@@ -459,8 +469,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
             const tag = self.pending_type orelse return false;
             return switch (tag) {
                 .double, .string, .document, .array, .bool, .null, .int32, .int64 => false,
-                // The subtype stands after the length.
-                .binary => self.input.len - self.index > 4 and self.input[self.index + 4] != 0x00 and self.input[self.index + 4] != 0x02,
+                .binary => if (self.binarySubtype()) |subtype| subtype != 0x00 and subtype != 0x02 else false,
                 .datetime, _ => true,
             };
         }
@@ -479,9 +488,11 @@ pub fn BsonDeserializer(comptime Config: type) type {
             return out;
         }
 
-        /// The next element, which `atNative` named, for a dynamic read: a datetime as a time, any other as it is.
+        /// The next element, which `atNative` named, for a dynamic read: a datetime as a time, a binary of subtype 4 as a UUID, any
+        /// other as it is.
         pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
             if (self.pending_type == .datetime) return .{ .timestamp = try self.readTimestamp(allocator) };
+            if (self.binarySubtype() == uuid_subtype) return .{ .uuid = try self.readUuid(allocator) };
             const tag = self.takePendingType() orelse return error.UnexpectedType;
             const data = try self.takePayload(@backingInt(tag));
             return .{ .native = .{ .bytes = try allocator.dupe(u8, data), .allocated = true, .kind = .{ .bson = @backingInt(tag) } } };
@@ -492,6 +503,23 @@ pub fn BsonDeserializer(comptime Config: type) type {
             const start = self.index;
             try self.skipElement(tag, self.stack_len);
             return self.input[start..self.index];
+        }
+
+        /// The subtype of the next element when it is a binary. It stands after the length.
+        fn binarySubtype(self: *const Self) ?u8 {
+            if (self.pending_type != .binary or self.input.len - self.index <= 4) return null;
+            return self.input[self.index + 4];
+        }
+
+        /// A UUID: a binary of its own subtype or of bytes of no particular kind (0, and its old form 2), or a text. The old
+        /// subtype 3 is refused: drivers wrote its bytes in three orders, and the input does not say which.
+        pub fn readUuid(self: *Self, allocator: Allocator) !Uuid {
+            if (self.pending_type == .string) return typed.readUuidText(allocator, self);
+            if (self.binarySubtype()) |subtype| switch (subtype) {
+                0x00, 0x02, uuid_subtype => {},
+                else => return error.UnexpectedType,
+            };
+            return Uuid.fromBytes((try self.readBytes(allocator)).bytes);
         }
 
         /// A time: a datetime, or a text.
@@ -555,8 +583,7 @@ pub fn BsonDeserializer(comptime Config: type) type {
         }
 
         /// The head of a byte field (`typed.ByteItem`): a binary, an array of integers or null.
-        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
-            _ = allocator;
+        pub inline fn readByteItem(self: *Self, _: anytype, comptime max: usize) !typed.ByteItem {
             _ = max;
             const tag = self.takePendingType() orelse return error.UnexpectedType;
             switch (tag) {
@@ -999,6 +1026,14 @@ pub fn appendText(buffer: *std.ArrayListUnmanaged(u8), value: []const u8, truste
     try appendInt32Payload(buffer, value.len + 1);
     try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, value);
     try buffer.append(BsonSerializer(WriteConfig).allocator, 0x00);
+}
+
+/// Appends a binary element whole.
+pub fn appendBinary(buffer: *std.ArrayListUnmanaged(u8), slot: ElementSlot, subtype: u8, value: []const u8) !void {
+    try appendElementHeader(buffer, .binary, slot);
+    try appendInt32Payload(buffer, value.len);
+    try buffer.append(BsonSerializer(WriteConfig).allocator, subtype);
+    try buffer.appendSlice(BsonSerializer(WriteConfig).allocator, value);
 }
 
 pub fn appendInt32Payload(buffer: *std.ArrayListUnmanaged(u8), value: usize) !void {

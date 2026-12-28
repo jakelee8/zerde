@@ -435,28 +435,29 @@ pub fn Deserializer(comptime Dialect: type) type {
             };
         }
 
-        pub fn readString(self: *Self, allocator: Allocator) !StringToken {
-            return self.handOut(allocator, try self.currentText());
+        /// The copy of an aliased read is in `memory`, an `Allocator` or a `typed.FixedPlace`, as that of `readBytes`.
+        pub fn readString(self: *Self, memory: anytype) !StringToken {
+            return self.handOut(memory, try self.currentText());
         }
 
         /// After `peekKind` said `.bytes`: the bytes of a `!!binary` node.
-        pub fn readBytes(self: *Self, allocator: Allocator) !StringToken {
+        pub fn readBytes(self: *Self, memory: anytype) !StringToken {
             return switch (self.currentNode().*) {
-                .binary => |token| self.handOut(allocator, token),
+                .binary => |token| self.handOut(memory, token),
                 else => error.UnexpectedType,
             };
         }
 
         /// The head of a byte field (`typed.ByteItem`): a string, `!!binary` bytes, an array of integers or a null.
-        pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+        pub fn readByteItem(self: *Self, memory: anytype, comptime max: usize) !typed.ByteItem {
             _ = max;
             return switch (self.currentNode().*) {
                 .array, .null => switch (try self.beginList()) {
                     .items => |len| .{ .list = len },
                     .none => .none,
                 },
-                .binary => .{ .bytes = try self.readBytes(allocator) },
-                else => .{ .bytes = try self.readString(allocator) },
+                .binary => .{ .bytes = try self.readBytes(memory) },
+                else => .{ .bytes = try self.readString(memory) },
             };
         }
 
@@ -476,8 +477,8 @@ pub fn Deserializer(comptime Dialect: type) type {
 
         /// The document's token for the typed layer. The document goes when the read ends, so a read that keeps the bytes it is
         /// given (an aliased one) gets its own copy of a string with escapes, which is not in the input.
-        fn handOut(self: *Self, allocator: Allocator, token: StringToken) !StringToken {
-            if (token.allocated and self.borrowStrings()) return .{ .bytes = try allocator.dupe(u8, token.bytes), .allocated = true };
+        fn handOut(self: *Self, memory: anytype, token: StringToken) !StringToken {
+            if (token.allocated and self.borrowStrings()) return .{ .bytes = try memory.dupe(u8, token.bytes), .allocated = true };
             return .{ .bytes = token.bytes, .allocated = false };
         }
 

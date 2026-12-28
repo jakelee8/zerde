@@ -122,6 +122,7 @@ pub fn Wire(comptime T: type) type {
         },
         .text, .byte_string, .raw => Span,
         .timestamp => Timestamp,
+        .uuid => [16]u8,
         // A span of items without size would name no memory: how many there were is lost, and nothing says so.
         .list => if (isSizeless(@typeInfo(T).pointer.child))
             @compileError("a wire list item of size 0 has no wire layout: " ++ @typeName(@typeInfo(T).pointer.child))
@@ -155,7 +156,7 @@ fn isSizeless(comptime T: type) bool {
             break :blk true;
         },
         // A sorted map holds the span of its entries.
-        .bool, .int, .float, .text, .byte_string, .raw, .native, .timestamp, .optional, .list, .pointer, .@"enum", .sorted_map, .@"packed", .@"union", .hook, .none => false,
+        .bool, .int, .float, .text, .byte_string, .raw, .native, .timestamp, .uuid, .optional, .list, .pointer, .@"enum", .sorted_map, .@"packed", .@"union", .hook, .none => false,
     };
 }
 
@@ -355,6 +356,7 @@ fn place(comptime T: type, counts: *Counts, allocator: Allocator, memory: Memory
         .bool => dest.* = @intFromBool(value),
         .int, .float, .byte_array => dest.* = value,
         .timestamp => try putTime(dest, value),
+        .uuid => dest.* = value.bytes,
         .text => {
             if (!bulk.validUtf8(value)) return error.InvalidUtf8;
             dest.* = try placedSpan(u8, allocator, memory, value);
@@ -540,6 +542,7 @@ fn rebuild(comptime T: type, comptime limited: ?type, comptime bounds: meta.Boun
         },
         .int, .float, .byte_array => wire,
         .timestamp => try Instant.join(wire.seconds, wire.nanoseconds),
+        .uuid => .{ .bytes = wire },
         .text => if (comptime @typeInfo(T).pointer.size == .one) blk: {
             const bytes = try memory.bytesOf(wire);
             if (bytes.len != @typeInfo(@typeInfo(T).pointer.child).array.len) return error.LengthMismatch;
@@ -686,6 +689,7 @@ pub const WireSink = struct {
             .bool => @intFromBool(value),
             .@"packed" => @intCast(meta.packedToInt(T, value)),
             .int, .float, .byte_array => value,
+            .uuid => value.bytes,
             .text, .byte_string, .raw, .native, .timestamp, .optional, .array, .list, .pointer, .@"enum", .@"struct", .sorted_map, .@"union", .hook, .none => comptime unreachable,
         };
     }
@@ -927,7 +931,7 @@ pub fn describe(comptime T: type, comptime cfg: anytype) Node {
             const element = comptime describe(T.Entry, cfg);
             return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W), .element = &element };
         },
-        .bool, .int, .float, .text, .byte_string, .byte_array, .raw, .native, .timestamp, .pointer, .@"enum", .@"packed", .hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W) },
+        .bool, .int, .float, .text, .byte_string, .byte_array, .raw, .native, .timestamp, .uuid, .pointer, .@"enum", .@"packed", .hook, .none => return .{ .kind = kind, .size = @sizeOf(W), .alignment = @alignOf(W) },
     }
 }
 
@@ -1393,7 +1397,7 @@ fn placedBytes(comptime T: type, comptime value: T, comptime rebuilt: bool, comp
                 total += placedBytes(@TypeOf(payload), payload, rebuilt, named, inner);
             },
         },
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .pointer, .hook, .none, .native => {},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .uuid, .pointer, .hook, .none, .native => {},
     }
     if (!rebuilt and inner > max_open_containers) refuseDefault("it nests more than 128 containers", named);
     return total;
@@ -1467,7 +1471,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
     if (depth > limits.max_depth) return .{};
     const inner = depth + reflect.levels(T);
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none, .native => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .uuid, .hook, .none, .native => .{},
         // A slice aliases the memory its span names; a literal's type is an array of its own, with the sentinel.
         .text => if (comptime @typeInfo(T).pointer.size == .one) blk: {
             const size = @sizeOf(@typeInfo(T).pointer.child);
@@ -1576,7 +1580,7 @@ fn holdsDefaultText(comptime T: type, comptime value: T) bool {
         .@"union" => switch (value) {
             inline else => |payload| if (@TypeOf(payload) != void) return holdsDefaultText(@TypeOf(payload), payload),
         },
-        .bool, .int, .float, .byte_array, .raw, .@"enum", .@"packed", .timestamp, .pointer, .hook, .none, .native => {},
+        .bool, .int, .float, .byte_array, .raw, .@"enum", .@"packed", .timestamp, .uuid, .pointer, .hook, .none, .native => {},
     }
     return false;
 }
@@ -1632,7 +1636,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
     if (depth > limits.max_depth) return .{};
     const inner = depth + reflect.levels(T);
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .hook, .none, .native => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .uuid, .hook, .none, .native => .{},
         .text, .byte_string => blk: {
             // A strict read has only definite strings, which it never rewrites: they are spans of the input.
             if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};

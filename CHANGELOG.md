@@ -23,6 +23,10 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 - `wire.decode(Format, T, output, scratch, base, input, serde_cfg, format_cfg)` returns `wire.Decoded(T)` and takes the place of `wire.decodeInto`. The form with one `FixedBufferAllocator` is removed: cut one buffer at `output`. A failed decode leaves nothing to restore.
 - A 64-bit member of a `wire.Wire(T)` is aligned to 8 bytes on 32-bit x86 too, as on every other target; it was aligned to 4 there, so offsets and sizes differed.
 - A serde option of a type that its kind does not have is a compile error, such as `struct_repr` on an enum, `enum_repr` on a struct or `deny_unknown_fields` on a union; each compiled and did nothing. So is `union_repr` in a call that reaches no union.
+- A dynamic `Value` has a new variant, `uuid`. A CBOR tag 37 and a BSON binary of subtype 4 are read as it, where they were `native`, and one that does not hold 16 bytes is `error.InvalidUuid`, where it was kept. A `native` item of either kind is `error.InvalidNative` in a write.
+- `reflect.Kind` has a new value, `uuid`, and `BytesEncoding` a new value, `uuid`.
+- A base64 text for a `[N]u8` that has both another length and an invalid character is `error.LengthMismatch`; it was `error.InvalidBytes`.
+- A deserializer's `readByteItem` takes the memory for a string that it has to build as an `Allocator` or a `typed.FixedPlace`.
 - `reflect.Kind` has a new value, `sorted_map`, which `kindOf` and `wire.describe` give for a `SortedMap`; it was `.@"struct"`. Its `describe` node has no members: `element` is the pair, and the span at offset 0 counts the pairs. `reflect.fields` of a sorted map is a compile error.
 - `SortedMap.Entry` has no `serde`. A field of the type `[]const SortedMap(V).Entry` is a list of plain structs, which skip an unknown member; each refused it.
 - A field option of a call that names `entries`, `key` or `value` of a `SortedMap` is a compile error; no read or write looked at it.
@@ -133,6 +137,9 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 ### Added
 
 - `value.serializeWith` takes `deterministic` for CBOR and `indent_width` for YAML.
+- `zerde.Uuid`, a UUID in every format: CBOR tag 37 (the bytes without a tag in a deterministic write), the BSON binary subtype 4, a MessagePack bin, the text in JSON, TOML, YAML and ZON, and `[16]u8` in a wire layout.
+- The choice `.uuid` of the serde option `bytes`: JSON carries a `[16]u8` as the text of a UUID.
+- The serde option `deny_byte_lists`, of a type or a call: a list of integers for a `[N]u8` or a `ByteString` is `error.UnexpectedType`, where a read takes it as the bytes.
 - The serde option `deny_null_lists`, of a type or a call: a `null` for a list, a `SortedMap` or a `ByteString` that is not optional is `error.UnexpectedType`, where a read takes it as empty.
 - `bson.ObjectId`, `bson.Decimal128`, `bson.Element`, `msgpack.Ext` and `toml.Local`, field types for the items of one format, and `msgpack.writeExt`. `reflect.Kind` gets `.native`.
 - `zerde.Timestamp`, an instant in nanoseconds, in every format: CBOR tag 0 (the text without a tag in a deterministic write) and tag 1 on a read, the MessagePack timestamp extension, the BSON datetime, the TOML offset date-time, RFC 3339 text elsewhere, and `wire.Timestamp` in a wire layout. `reflect.Kind` gets `.timestamp`.
@@ -234,6 +241,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 ### Fixed
 
 - `wire.sizes`, `wire.encodeArenaSize`, `wire.Resumable`, `wire.StreamResumable` and `resumable.Writer` compile for a type that recurses through more than one member, or holds another type twice at many levels; they exceeded the compiler's branch quota. A size charges strings, declared defaults and the literals of a `check`'s rebuild for no more than `max_items` allows, and the strings of a resumable or stream read for no more than its `max_input_bytes`, the default included. So a type whose lists recurse with a `max_len`, which multiplies past any integer, has a size, and other sizes are smaller where the fields' bounds multiply to more than the items allow. A product that neither limit bounds is a compile error.
+- `wire.decode` of a `[N]u8` needs no room in `output` for a base64 text, an escaped JSON string or a chunked CBOR string. `wire.sizes` did not count that room, so a long array was `error.OutOfMemory` in buffers of the stated size. A typed read of such an array allocates nothing either.
 - A TOML write of a field of the type `[0]T` with a struct `T` writes `[]`; it gave `error.EmptyTomlArrayOfTables`.
 - `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - A resumable write of an integer of more than 64 digits, such as a `u256`, failed near the end of a window with `error.WriteFailed`. `Writer.min_window` holds the widest integer of the schema.

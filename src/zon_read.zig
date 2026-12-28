@@ -328,12 +328,11 @@ pub fn ZonDeserializer(comptime Config: type) type {
 
         /// The head of a byte field (`typed.ByteItem`): a string literal, whose bytes the field takes as they are (`"\xff"` is
         /// one byte), a tuple of integers or `null`.
-        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
-            _ = allocator;
+        pub inline fn readByteItem(self: *Self, memory: anytype, comptime max: usize) !typed.ByteItem {
             _ = max;
             try self.ensureParsed();
             return switch (self.currentItem()) {
-                .string => .{ .bytes = try self.parseStringToken(self.currentNode()) },
+                .string => .{ .bytes = try self.buildBytes(memory, self.currentNode()) },
                 .name => .{ .bytes = .{ .bytes = self.currentName(), .allocated = false } },
                 .array, .empty, .null => switch (try self.beginList()) {
                     .items => |len| .{ .list = len },
@@ -341,6 +340,18 @@ pub fn ZonDeserializer(comptime Config: type) type {
                 },
                 else => self.failCurrent(error.UnexpectedType),
             };
+        }
+
+        /// The bytes of a string literal, measured first and then written into their exact number from `memory`, an `Allocator` or
+        /// a `typed.FixedPlace`.
+        fn buildBytes(self: *Self, memory: anytype, ast_node: Ast.Node.Index) !StringToken {
+            const ast = self.ast.?;
+            var measure: std.Io.Writer.Discarding = .init(&.{});
+            try self.checkLiteral(ast, ast_node, ZonGen.parseStrLit(&ast, ast_node, &measure.writer) catch unreachable);
+            const bytes = try memory.alloc(u8, @intCast(measure.fullCount()));
+            var out: std.Io.Writer = .fixed(bytes);
+            _ = ZonGen.parseStrLit(&ast, ast_node, &out) catch unreachable;
+            return .{ .bytes = bytes, .allocated = true };
         }
 
         /// The bytes of a string literal or of a name, on a parsed document.

@@ -13,6 +13,7 @@ const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const untagged = @import("untagged.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const diagnostic = @import("diagnostic.zig");
 
 /// What a type is on the wire, at the level a generator branches on.
@@ -35,6 +36,8 @@ pub const Kind = enum {
     native,
     /// `zerde.Timestamp`: an instant, in the format's form for a time or as RFC 3339 text.
     timestamp,
+    /// `zerde.Uuid`: 16 bytes, in the format's form for a UUID or as its text.
+    uuid,
     /// `?T`, and `??T` as a struct field (see `FieldInfo.nested_optional`).
     optional,
     /// `[N]T`.
@@ -77,7 +80,7 @@ pub fn kindOf(comptime T: type) Kind {
             .one => if (typed.isTextLiteral(info.child)) .text else .pointer,
             else => .pointer,
         },
-        .@"struct" => if (typed.isNativeItem(T)) .native else if (T == Timestamp) .timestamp else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else if (typed.isSortedMap(T)) .sorted_map else .@"struct",
+        .@"struct" => if (typed.isNativeItem(T)) .native else if (T == Timestamp) .timestamp else if (T == Uuid) .uuid else if (T == typed.ByteString) .byte_string else if (typed.isRaw(T)) .raw else if (meta.isPacked(T)) .@"packed" else if (typed.isSortedMap(T)) .sorted_map else .@"struct",
         else => @compileError("zerde has no wire form for " ++ @typeName(T)),
     };
 }
@@ -106,7 +109,7 @@ pub const Inner = struct {
 };
 
 /// The type and the role of each value inside a value of `T`. A value that the walks treat as one (a text, bytes, a packed
-/// struct, a `Raw`, a `Timestamp`, a format's own item) holds none, and so does a type with a hook that `hooks` names. A
+/// struct, a `Raw`, a `Timestamp`, a `Uuid`, a format's own item) holds none, and so does a type with a hook that `hooks` names. A
 /// variant without payload holds none. It takes no config.
 pub fn inside(comptime T: type, comptime hooks: Hooks) []const Inner {
     comptime {

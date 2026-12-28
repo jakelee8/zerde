@@ -7,6 +7,7 @@ const std = @import("std");
 const typed = @import("typed.zig");
 const reflect = @import("reflect.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 
 /// Global rename strategies understood by the typed layer.
 pub const FieldCase = enum {
@@ -303,7 +304,7 @@ pub const FieldOrderPolicy = struct {
 };
 
 /// How a byte string (`[N]u8`, `ByteString`) is written where the format has no byte type, which is JSON. There is no default.
-/// A read with an encoding takes a list of integers too; a read with `.list` takes a list only.
+/// A read with an encoding takes a list of integers too, unless `deny_byte_lists` is stated; a read with `.list` takes a list only.
 pub const BytesEncoding = enum {
     /// A string holding the raw bytes. A write refuses bytes that are not UTF-8.
     string,
@@ -314,7 +315,23 @@ pub const BytesEncoding = enum {
     base64url,
     /// An array of integers.
     list,
+    /// The text of a UUID, for a `[16]u8` alone: lowercase in a write, digits of either case in a read (`Uuid.parse`).
+    uuid,
 };
+
+/// `choice`, which reaches the bytes in a `T`. The compile error of one that does not fit them names `what`, which holds them.
+pub fn fittingBytes(comptime choice: BytesEncoding, comptime T: type, comptime what: []const u8) BytesEncoding {
+    const Bytes = optionPlace(.bytes, T, .{}).?.type;
+    if (choice == .uuid and (@typeInfo(Bytes) != .array or @typeInfo(Bytes).array.len != 16)) {
+        @compileError(what ++ " takes `bytes = .uuid`, which fits a `[16]u8` and not a " ++ @typeName(Bytes));
+    }
+    return choice;
+}
+
+/// The compile error of a writer that has bytes of any length and is given `.uuid`.
+pub fn uuidWithoutLength() noreturn {
+    @compileError("`bytes = .uuid` fits a `[16]u8` of a schema, and this writer takes bytes of any length: choose .string, .base64, .base64url or .list");
+}
 
 /// The choice of `bytes` that the call states.
 pub fn callBytes(comptime cfg: anytype) ?BytesEncoding {
@@ -402,23 +419,32 @@ fn elemOption(comptime option: Option, comptime options: anytype, comptime depth
     return elemOption(option, options.elem, depth - 1);
 }
 
-/// How many lists and sorted maps lie between a value of type `T` and the values that `option` applies to, through optionals and
-/// pointers, which is how many `elem` deep the option of a field goes: null when `T` holds none before the next struct or union.
-/// The pointer of a string literal is text (`typed.isTextLiteral`).
+/// How many lists and sorted maps lie between a value of type `T` and the values that `option` applies to, which is how many
+/// `elem` deep the option of a field goes: null when `T` holds none before the next struct or union.
 pub fn optionDepth(comptime option: Option, comptime T: type, comptime cfg: anytype) ?usize {
-    if (takesOption(option, T, cfg)) return 0;
+    return if (optionPlace(option, T, cfg)) |found| found.depth else null;
+}
+
+/// The values in a `T` that an option applies to: their type, and the lists and sorted maps around them.
+const OptionPlace = struct { type: type, depth: usize };
+
+/// The place of the values that `option` applies to in a `T`, through optionals and pointers. The pointer of a string literal is
+/// text (`typed.isTextLiteral`).
+fn optionPlace(comptime option: Option, comptime T: type, comptime cfg: anytype) ?OptionPlace {
+    if (takesOption(option, T, cfg)) return .{ .type = T, .depth = 0 };
     const Inner = switch (@typeInfo(T)) {
-        .optional => |info| return optionDepth(option, info.child, cfg),
+        .optional => |info| return optionPlace(option, info.child, cfg),
         .array => |info| if (info.child == u8) return null else info.child,
         .pointer => |info| switch (info.size) {
-            .one => return if (typed.isTextLiteral(info.child)) null else optionDepth(option, info.child, cfg),
+            .one => return if (typed.isTextLiteral(info.child)) null else optionPlace(option, info.child, cfg),
             .slice => if (info.child == u8) return null else info.child,
             else => return null,
         },
         .@"struct" => if (typed.isSortedMap(T)) T.Value else return null,
         else => return null,
     };
-    return if (optionDepth(option, Inner, cfg)) |depth| depth + 1 else null;
+    const found = optionPlace(option, Inner, cfg) orelse return null;
+    return .{ .type = found.type, .depth = found.depth + 1 };
 }
 
 /// Cross-format serde policy. Individual formats can add their own config on top.
@@ -438,6 +464,9 @@ pub const SerdeConfig = struct {
     /// it as empty. A type states it for its fields or payloads, through optionals, arrays, lists and sorted maps, up to the
     /// next struct or union; a call states it for every type it reads.
     deny_null_lists: bool = false,
+    /// A list of integers for a byte field (`[N]u8`, `ByteString`) is `error.UnexpectedType`, where a read takes it as the bytes.
+    /// It reaches as far as `deny_null_lists` does. A read of a field whose choice of `bytes` is `.list` is then a compile error.
+    deny_byte_lists: bool = false,
 };
 
 pub const JsonConfig = SerdeConfig;
@@ -459,15 +488,15 @@ pub fn hasField(comptime T: type, comptime name: []const u8) bool {
 
 /// The options of a type's `serde`. A call takes them too, except those of a type only (`type_only`), as a policy for whatever
 /// it reaches, used or not; what its `fields` names, it has to find.
-const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
+const serde_options = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "deny_byte_lists", "field_order", "declared_in_order", "enum_repr", "union_repr", "struct_repr", "bytes", "fields", "extras" };
 
 /// The options that say what one type is, which no call states.
 const type_only = [_][]const u8{ "union_repr", "struct_repr", "extras" };
 
 /// Which options each kind of type has. A type states no other, and a packed struct, which is one integer, states none.
 const kind_options = .{
-    .@"struct" = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "field_order", "declared_in_order", "struct_repr", "bytes", "fields", "extras" },
-    .@"union" = [_][]const u8{ "rename_all", "deny_null_lists", "union_repr", "bytes", "fields" },
+    .@"struct" = [_][]const u8{ "rename_all", "omit_null_fields", "deny_unknown_fields", "deny_null_lists", "deny_byte_lists", "field_order", "declared_in_order", "struct_repr", "bytes", "fields", "extras" },
+    .@"union" = [_][]const u8{ "rename_all", "deny_null_lists", "deny_byte_lists", "union_repr", "bytes", "fields" },
     .@"enum" = [_][]const u8{"enum_repr"},
 };
 
@@ -516,7 +545,7 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: 
                     @compileError("serde.fields names `" ++ name ++ "`, which is no field of: " ++ @typeName(Reached));
                 const options = @TypeOf(@field(Reached.serde.fields, name));
                 checkFieldOptions(Reached, options);
-                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, options, cfg);
+                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, @field(Reached.serde.fields, name), cfg);
                 if (hasField(options, "optional") and @typeInfo(FieldOf) != .optional) {
                     @compileError("`optional` applies to an optional field: " ++ @typeName(Reached));
                 }
@@ -534,7 +563,7 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: 
                 const FieldOf = memberType(Reached, name) orelse continue;
                 found = true;
                 if (@typeInfo(FieldOf) == .optional) found_optional = true;
-                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, @TypeOf(@field(cfg.fields, name)), cfg);
+                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, @field(cfg.fields, name), cfg);
             }
             if (!found) @compileError("serde.fields of this call names `" ++ name ++ "`, which no type it reaches has: " ++ @typeName(T));
             const options = @TypeOf(@field(cfg.fields, name));
@@ -544,9 +573,9 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: 
     }
 }
 
-/// An option of the field `name` of `T` is where the values it applies to are, `elem`s down.
-fn checkOption(comptime option: Option, comptime T: type, comptime name: []const u8, comptime Member: type, comptime Options: type, comptime cfg: anytype) void {
-    var Level = Options;
+/// An option of the field `name` of `T` is where the values it applies to are, `elem`s down, and a choice of `bytes` fits them.
+fn checkOption(comptime option: Option, comptime T: type, comptime name: []const u8, comptime Member: type, comptime options: anytype, comptime cfg: anytype) void {
+    var Level = @TypeOf(options);
     var depth: usize = 0;
     while (true) {
         if (hasField(Level, @tagName(option)) and optionDepth(option, Member, cfg) != depth) {
@@ -557,10 +586,13 @@ fn checkOption(comptime option: Option, comptime T: type, comptime name: []const
             @compileError(places ++ ", and goes in `.elem` for the items of a list and the values of a sorted map: " ++
                 @typeName(T) ++ "." ++ name);
         }
-        if (!hasField(Level, "elem")) return;
+        if (!hasField(Level, "elem")) break;
         Level = @FieldType(Level, "elem");
         depth += 1;
     }
+    if (option != .bytes) return;
+    const place = optionDepth(option, Member, cfg) orelse return;
+    if (elemOption(option, options, place)) |choice| _ = fittingBytes(choice, Member, "`" ++ name ++ "` of " ++ @typeName(T));
 }
 
 /// The options of one field, down through its `elem`.
@@ -663,9 +695,9 @@ pub fn Held(comptime Config: type, comptime name: []const u8) type {
 }
 
 /// Whether the walk treats the struct `T` as one value and not by its fields: a packed struct, a `Raw`, a `ByteString`, a
-/// `Timestamp` or a format's own item.
+/// `Timestamp`, a `Uuid` or a format's own item.
 pub fn isOneValue(comptime T: type) bool {
-    return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp or typed.isNativeItem(T);
+    return isPacked(T) or typed.isRaw(T) or T == typed.ByteString or T == Timestamp or T == Uuid or typed.isNativeItem(T);
 }
 
 /// Every type a walk of `T` in the direction of `hooks` can come to, `T` first (`reflect.inside`).
@@ -770,6 +802,17 @@ pub fn effectiveDenyNullLists(comptime T: type, comptime cfg: anytype) bool {
 /// `effectiveDenyNullLists` of a value that no struct or union holds: the call's.
 pub fn callDenyNullLists(comptime cfg: anytype) bool {
     if (comptime cfgHasField(cfg, "deny_null_lists")) return cfg.deny_null_lists;
+    return false;
+}
+
+/// Whether a read refuses a list of integers for a byte field that the struct or union `T` holds.
+pub fn effectiveDenyByteLists(comptime T: type, comptime cfg: anytype) bool {
+    return callSiteFirst(bool, T, cfg, "deny_byte_lists", false);
+}
+
+/// `effectiveDenyByteLists` of a value that no struct or union holds: the call's.
+pub fn callDenyByteLists(comptime cfg: anytype) bool {
+    if (comptime cfgHasField(cfg, "deny_byte_lists")) return cfg.deny_byte_lists;
     return false;
 }
 

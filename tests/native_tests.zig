@@ -69,9 +69,11 @@ test "a document with every BSON element type comes back with the same types and
         try std.testing.expect(member(value, "date") == .timestamp);
         try std.testing.expectEqual(@as(i96, 1_798_140_380_500) * std.time.ns_per_ms, member(value, "date").timestamp.nanoseconds);
         try std.testing.expectEqualStrings("\x01\x02", member(value, "old").bytes.bytes);
+        try std.testing.expectEqualSlices(u8, &hex("000102030405060708090a0b0c0d0e0f"), &member(value, "uuid").uuid.bytes);
         inline for (.{
-            .{ "uuid", 0x05 },   .{ "user", 0x05 },      .{ "oid", 0x07 },     .{ "regex", 0x0b }, .{ "code", 0x0d },
-            .{ "scoped", 0x0f }, .{ "timestamp", 0x11 }, .{ "decimal", 0x13 }, .{ "min", 0xff },   .{ "max", 0x7f },
+            .{ "user", 0x05 },   .{ "oid", 0x07 },       .{ "regex", 0x0b },   .{ "code", 0x0d },
+            .{ "scoped", 0x0f }, .{ "timestamp", 0x11 }, .{ "decimal", 0x13 }, .{ "min", 0xff },
+            .{ "max", 0x7f },
         }) |expected| try std.testing.expectEqual(@as(u8, expected[1]), member(value, expected[0]).native.kind.bson);
     }
 }
@@ -274,7 +276,8 @@ test "the tagged items that cbor2 writes" {
     var value = try zerde.value.parseSlice(zerde.cbor, allocator, &cbor2);
     defer value.deinit(allocator);
     try std.testing.expectEqualSlices(u8, &hex("c249010000000000000000"), member(value, "big").native.bytes);
-    try std.testing.expect(member(value, "u") == .native and member(value, "set") == .native and member(value, "neg") == .native);
+    try std.testing.expect(member(value, "set") == .native and member(value, "neg") == .native);
+    try std.testing.expectEqualSlices(u8, &hex("00000000000000000000000000000001"), &member(value, "u").uuid.bytes);
     try std.testing.expectEqual(@as(i96, 1_798_140_380) * std.time.ns_per_s, member(value, "when").timestamp.nanoseconds);
     try expectWrite(zerde.cbor, &cbor2, value);
 
@@ -311,6 +314,7 @@ test "a native CBOR item is one tagged item that a Value has no variant for" {
         "\x62ab",
         "\xc0\x61a",
         "\xc1\x00",
+        "\xd8\x25\x50" ++ "0123456789abcdef",
         "\xd9\xd9\xf7\xc2\x40",
         "\xc2",
         "\xc2\x40\x00",

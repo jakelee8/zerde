@@ -19,6 +19,7 @@ const resume_read = @import("typed_resume.zig");
 const untagged = @import("untagged.zig");
 const sizing = @import("sizing.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 
 pub const Error = Allocator.Error || error{
     UnexpectedType,
@@ -157,9 +158,32 @@ pub const StringToken = struct {
     bytes: []const u8,
     allocated: bool,
 
-    pub fn deinit(self: StringToken, allocator: Allocator) void {
-        if (self.allocated) allocator.free(@constCast(self.bytes));
+    /// `memory` is what the token was read with: an `Allocator` or a `FixedPlace`.
+    pub fn deinit(self: StringToken, memory: anytype) void {
+        if (self.allocated) memory.free(@constCast(self.bytes));
     }
+};
+
+/// The memory of a byte string whose length the type states: a reader that builds one (from base64, escapes or chunks) measures it
+/// and then allocates its exact length one time, and gets the bytes of the array here. So a fixed array is read without an
+/// allocation, and one of another length is refused before anything is written.
+pub const FixedPlace = struct {
+    dest: []u8,
+
+    pub const Error = error{LengthMismatch};
+
+    pub fn alloc(self: FixedPlace, comptime T: type, len: usize) error{LengthMismatch}![]T {
+        if (len != self.dest.len) return error.LengthMismatch;
+        return self.dest;
+    }
+
+    pub fn dupe(self: FixedPlace, comptime T: type, bytes: []const T) error{LengthMismatch}![]T {
+        const place = try self.alloc(T, bytes.len);
+        @memcpy(place, bytes);
+        return place;
+    }
+
+    pub fn free(_: FixedPlace, _: []u8) void {}
 };
 
 /// Frees a value that an owning read made, with the allocator of the read. A value of an aliased read must not come here: its
@@ -221,7 +245,7 @@ fn neverTable(comptime T: type, comptime direction: reflect.Hooks, comptime seen
             if (table) break false;
         } else true,
         // A struct by position is written as an array, and read from a map too.
-        .@"struct" => T == Timestamp or T == ByteString or isNativeItem(T) or (direction == .write and isByPosition(T)),
+        .@"struct" => T == Timestamp or T == Uuid or T == ByteString or isNativeItem(T) or (direction == .write and isByPosition(T)),
         else => false,
     };
 }
@@ -246,7 +270,7 @@ fn assertDeclared(comptime F: type, comptime T: type, comptime cfg: anytype, com
         @setEvalBranchQuota(100_000);
         switch (@typeInfo(T)) {
             .@"struct" => |info| {
-                if (T == Timestamp or T == ByteString or info.is_tuple or isNativeItem(T) or isRaw(T) or isSortedMap(T)) return;
+                if (T == Timestamp or T == Uuid or T == ByteString or info.is_tuple or isNativeItem(T) or isRaw(T) or isSortedMap(T)) return;
                 // A struct by position is written without its members' names, and a read takes it as an array too, so no
                 // name of one is refused.
                 const by_position = isByPosition(T);
@@ -319,7 +343,7 @@ pub fn wideFloat(comptime T: type) noreturn {
 /// The compile error of bytes that no choice reaches in a format that needs one.
 pub fn missingBytes(comptime what: []const u8) noreturn {
     @compileError(what ++ " holds bytes, and this format has no byte type: choose how they are written with the serde option " ++
-        "`bytes` (.string, .base64, .base64url or .list) of the type or the call");
+        "`bytes` (.string, .base64, .base64url or .list, or .uuid for a [16]u8) of the type or the call");
 }
 
 /// The choice of `bytes` of a value of type `T` that no struct or union holds, for a serializer or deserializer type `F`: the
@@ -327,7 +351,7 @@ pub fn missingBytes(comptime what: []const u8) noreturn {
 fn rootChoice(comptime F: type, comptime T: type, comptime cfg: anytype) ?meta.BytesEncoding {
     comptime {
         if (!takesChoice(F, T)) return null;
-        return meta.callBytes(cfg) orelse missingBytes("a " ++ @typeName(T));
+        return meta.fittingBytes(meta.callBytes(cfg) orelse missingBytes("a " ++ @typeName(T)), T, "a " ++ @typeName(T));
     }
 }
 
@@ -340,6 +364,8 @@ pub const Reach = struct {
     int_text: bool = false,
     /// A null is not read as an empty list, `SortedMap` or `ByteString` (`deny_null_lists`).
     deny_null_lists: bool = false,
+    /// A list of integers is not read as the bytes of a byte field (`deny_byte_lists`).
+    deny_byte_lists: bool = false,
 };
 
 // A `Reach` has what a write and a read share, how values are carried (`rootCarried`, `memberCarried`), and what only a read
@@ -355,7 +381,16 @@ fn rootCarried(comptime F: type, comptime T: type, comptime cfg: anytype) Reach 
 fn rootReach(comptime F: type, comptime T: type, comptime cfg: anytype) Reach {
     var reach = rootCarried(F, T, cfg);
     reach.deny_null_lists = meta.callDenyNullLists(cfg);
+    reach.deny_byte_lists = meta.callDenyByteLists(cfg);
+    comptime assertNoListChoice(reach, "a " ++ @typeName(T));
     return reach;
+}
+
+/// The compile error of bytes that a read takes from a list alone, by their choice of `bytes`, and that may not come from one.
+fn assertNoListChoice(comptime reach: Reach, comptime what: []const u8) void {
+    if (reach.deny_byte_lists and reach.bytes == .list) {
+        @compileError(what ++ " is read from a list alone (`bytes = .list`), which `deny_byte_lists` refuses");
+    }
 }
 
 /// How the struct or union `T` carries its field or variant `name`, whose type is `Member`.
@@ -363,7 +398,8 @@ fn memberCarried(comptime F: type, comptime T: type, comptime name: []const u8, 
     comptime {
         var reach: Reach = .{};
         if (takesChoice(F, Member)) {
-            reach.bytes = meta.memberOption(.bytes, T, name, Member, cfg) orelse missingBytes("`" ++ name ++ "` of " ++ @typeName(T));
+            const what = "`" ++ name ++ "` of " ++ @typeName(T);
+            reach.bytes = meta.fittingBytes(meta.memberOption(.bytes, T, name, Member, cfg) orelse missingBytes(what), Member, what);
         }
         if (untagged.formOf(F).int_text_choice) reach.int_text = meta.memberIntText(T, name, Member, cfg);
         return reach;
@@ -374,6 +410,8 @@ fn memberCarried(comptime F: type, comptime T: type, comptime name: []const u8, 
 fn memberReach(comptime F: type, comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) Reach {
     var reach = memberCarried(F, T, name, Member, cfg);
     reach.deny_null_lists = meta.effectiveDenyNullLists(T, cfg);
+    reach.deny_byte_lists = meta.effectiveDenyByteLists(T, cfg);
+    comptime assertNoListChoice(reach, "`" ++ name ++ "` of " ++ @typeName(T));
     return reach;
 }
 
@@ -661,6 +699,12 @@ fn emitText(serializer: anytype, rc: anytype, comptime kind: enum { string, byte
     rc.leaf = .{};
 }
 
+/// A UUID as its text, whole in a window of any size: with its quotes it is below `atomic_room`.
+fn emitUuidText(serializer: anytype, rc: anytype, value: Uuid) !void {
+    try reserveRoom(rc, atomic_room);
+    try serializer.emitString(&value.text());
+}
+
 /// An integer, as a number or, where the option `int_text` reaches it, as text.
 fn emitInt(serializer: anytype, comptime reach: Reach, value: anytype) !void {
     if (comptime reach.int_text) return serializer.emitIntegerText(value);
@@ -801,6 +845,7 @@ fn serializeValue(
         },
         .array => |info| {
             if (info.child == u8) {
+                if (comptime reach.bytes == .uuid) return emitUuidText(serializer, rc, .{ .bytes = value[0..16].* });
                 try emitText(serializer, rc, .bytes_inline, value[0..], reach.bytes);
                 return;
             }
@@ -839,6 +884,12 @@ fn serializeValue(
                     var buffer: [Timestamp.max_text]u8 = undefined;
                     try serializer.emitString(try value.format(&buffer));
                 }
+                return;
+            }
+            if (T == Uuid) {
+                if (comptime !@hasDecl(SerializerType, "emitUuid")) return emitUuidText(serializer, rc, value);
+                try reserveRoom(rc, atomic_room);
+                try serializer.emitUuid(value);
                 return;
             }
             if (comptime isNativeItem(T)) {
@@ -1583,6 +1634,10 @@ pub fn deserializeValue(
         .@"struct" => |info| {
             if (T == Timestamp) {
                 try s.timestamp(dest, try readTimestamp(allocator, deserializer, rc));
+            } else if (T == Uuid) {
+                // Its bytes are all of it, in a `Uuid` and in a layout.
+                if (comptime @TypeOf(rc) != NoRead) return resume_read.uuid(std.mem.asBytes(dest), deserializer, rc);
+                dest.* = try s.scalar(T, try readUuid(allocator, deserializer));
             } else if (comptime isNativeItem(T)) {
                 if (!@hasDecl(DeserializerType, "native_format") or DeserializerType.native_format != T.zerde_native) {
                     @compileError("format " ++ @typeName(DeserializerType) ++ " cannot read a " ++ @typeName(T) ++ ", an item of " ++ @tagName(T.zerde_native));
@@ -1951,9 +2006,28 @@ pub fn readTimestampText(allocator: Allocator, deserializer: anytype) anyerror!T
     return Timestamp.parse(token.bytes);
 }
 
+fn readUuid(allocator: Allocator, deserializer: anytype) anyerror!Uuid {
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "readUuid")) return deserializer.readUuid(allocator);
+    return readUuidText(allocator, deserializer);
+}
+
+/// A UUID written as its text (`Uuid.parse`).
+pub fn readUuidText(allocator: Allocator, deserializer: anytype) anyerror!Uuid {
+    if (comptime @hasDecl(@TypeOf(deserializer.*), "readStringShort")) {
+        var buffer: [Uuid.text_len]u8 = undefined;
+        return switch (try deserializer.readStringShort(buffer.len, &buffer)) {
+            .text => |bytes| Uuid.parse(bytes),
+            .long => error.InvalidUuid,
+        };
+    }
+    const token = try deserializer.readString(allocator);
+    defer token.deinit(allocator);
+    return Uuid.parse(token.bytes);
+}
+
 /// Whether a format may hold a `T` as an item of its own, which `peekKind` does not name.
 fn isNative(comptime T: type) bool {
-    return T == Timestamp or isRaw(T) or isNativeItem(T);
+    return T == Timestamp or T == Uuid or isRaw(T) or isNativeItem(T);
 }
 
 /// `readIntOf`, from text or a number where the option `int_text` reaches the integer.
@@ -2103,16 +2177,16 @@ fn deserializeArray(
     if (comptime @TypeOf(s).Of(T) == T) setSentinel(T, dest);
 
     if (info.child == u8) {
+        const place: FixedPlace = .{ .dest = dest[0..info.len] };
+        if (comptime reach.bytes == .uuid) if (try deserializer.peekKind() == .string) {
+            _ = try place.dupe(u8, &(try readUuidText(allocator, deserializer)).bytes);
+            return;
+        };
         // A byte array is read from the format's byte-string token, never from a text string, or from a list of integers.
-        switch (try readByteItem(deserializer, allocator, std.math.maxInt(usize), reach.bytes)) {
-            .bytes => |token| {
-                defer token.deinit(allocator);
-
-                if (token.bytes.len != info.len) return error.LengthMismatch;
-                var result: T = undefined;
-                @memcpy(result[0..], token.bytes);
-                setSentinel(T, &result);
-                dest.* = try s.scalar(T, result);
+        switch (try readByteItem(deserializer, place, std.math.maxInt(usize), reach)) {
+            // One that the reader had to build is in place.
+            .bytes => |token| if (!token.allocated) {
+                _ = try place.dupe(u8, token.bytes);
             },
             .none => return error.UnexpectedType,
             .list => |len| {
@@ -2361,10 +2435,15 @@ fn beginArrayWithKnownLen(deserializer: anytype) anyerror!?usize {
     return null;
 }
 
-/// The head of a byte field (`ByteItem`), with the choice of `bytes` for a format that takes one.
-inline fn readByteItem(deserializer: anytype, allocator: Allocator, comptime max: usize, comptime choice: ?meta.BytesEncoding) anyerror!ByteItem {
-    if (comptime untagged.formOf(@TypeOf(deserializer.*)).bytes_choice) return deserializer.readByteItem(allocator, max, choice);
-    return deserializer.readByteItem(allocator, max);
+/// The head of a byte field (`ByteItem`), with the choice of `bytes` for a format that takes one. A byte string that the reader has
+/// to build is in `memory`, an `Allocator` or a `FixedPlace`.
+inline fn readByteItem(deserializer: anytype, memory: anytype, comptime max: usize, comptime reach: Reach) anyerror!ByteItem {
+    const item: ByteItem = if (comptime untagged.formOf(@TypeOf(deserializer.*)).bytes_choice)
+        try deserializer.readByteItem(memory, max, reach.bytes)
+    else
+        try deserializer.readByteItem(memory, max);
+    if (comptime reach.deny_byte_lists) if (item == .list) return error.UnexpectedType;
+    return item;
 }
 
 /// The reader's `max_string_len`, which a format without one does not bound.
@@ -2403,7 +2482,7 @@ fn readByteSlice(
     comptime track_diagnostics: bool,
     comptime bounds: meta.Bounds,
 ) anyerror![]const u8 {
-    switch (try readByteItem(deserializer, allocator, bounds.max_len, reach.bytes)) {
+    switch (try readByteItem(deserializer, allocator, bounds.max_len, reach)) {
         .bytes => |token| {
             errdefer token.deinit(allocator);
             try checkLength(bounds, token.bytes.len);
@@ -3246,6 +3325,9 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comp
         .@"struct" => |info| if (T == Timestamp)
             // A text, or a tag where the format has items of its own.
             Set.initMany(if (@hasDecl(D, "atNative")) &.{ .string, .tag } else &.{.string})
+        else if (T == Uuid)
+            // A text, or bytes with a tag or without one.
+            Set.initMany(if (untagged.formOf(D).byte_strings) &.{ .string, .bytes, .tag } else &.{.string})
         else if (T == ByteString)
             bytesKinds(D, reach.bytes)
         else if (isRaw(T) or info.is_tuple)

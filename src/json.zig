@@ -550,8 +550,8 @@ pub fn JsonDeserializer(comptime Config: type) type {
 
         /// The head of a byte field (`typed.ByteItem`): a list of integers or a null, and unless `bytes` is `.list` a string in
         /// that encoding. `max` is the field's `max_len`, to which the string is held as it is read: the text that `max` bytes
-        /// take in the encoding.
-        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize, comptime choice: ?BytesEncoding) !typed.ByteItem {
+        /// take in the encoding. The text of a UUID is no byte string: the typed walk reads it.
+        pub inline fn readByteItem(self: *Self, memory: anytype, comptime max: usize, comptime choice: ?BytesEncoding) !typed.ByteItem {
             self.parser.skipWhitespace();
             const next = self.parser.peek() orelse 0;
             if (next == '[') return .{ .list = (try self.beginList()).items };
@@ -562,7 +562,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
             const text_max = switch (choice.?) {
                 .string => max,
                 .base64, .base64url => if (max == std.math.maxInt(usize)) max else (max / 3) *| 4 +| 8,
-                .list => {
+                .list, .uuid => {
                     // The kind of what is there, for its own error at the end of the input or at a byte that starts no value.
                     _ = try self.peekKind();
                     return error.UnexpectedType;
@@ -570,18 +570,18 @@ pub fn JsonDeserializer(comptime Config: type) type {
             };
             try self.count();
             const parse = if (choice.? == .string) parseText else parseBase64;
-            if (comptime max == std.math.maxInt(usize)) return .{ .bytes = try parse(self, allocator) };
-            return .{ .bytes = try self.readWithin(allocator, text_max, parse) };
+            if (comptime max == std.math.maxInt(usize)) return .{ .bytes = try parse(self, memory) };
+            return .{ .bytes = try self.readWithin(memory, text_max, parse) };
         }
 
-        fn parseText(self: *Self, allocator: Allocator) !StringToken {
-            return self.parser.parseStringToken(allocator);
+        fn parseText(self: *Self, memory: anytype) !StringToken {
+            return self.parser.parseStringToken(memory);
         }
 
         /// The string at the cursor, decoded as base64 of either alphabet, with or without padding.
-        fn parseBase64(self: *Self, allocator: Allocator) !StringToken {
+        fn parseBase64(self: *Self, memory: anytype) !StringToken {
             const codec = &base64_decoder;
-            return self.parser.parseBytesToken(allocator, codec);
+            return self.parser.parseBytesToken(memory, codec);
         }
 
         pub fn maxStringLen(self: *const Self) usize {
@@ -683,11 +683,11 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return self.readWithin(allocator, max, readString);
         }
 
-        fn readWithin(self: *Self, allocator: Allocator, max: usize, comptime read: anytype) !StringToken {
+        fn readWithin(self: *Self, memory: anytype, max: usize, comptime read: anytype) !StringToken {
             const saved = self.parser.max_string_len;
             defer self.parser.max_string_len = saved;
             if (max < saved) self.parser.max_string_len = max;
-            return read(self, allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
+            return read(self, memory) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
         }
 
         pub fn beginArray(self: *Self) !void {
@@ -1547,6 +1547,7 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
                 .string => try self.roomText(value, 1),
                 .base64, .base64url => try self.room(base64Encoder(encoding).calcSize(value.len) + 3),
                 .list => if (self.max_container_bytes != std.math.maxInt(usize)) try self.room(byteArrayLen(value) + 1),
+                .uuid => meta.uuidWithoutLength(),
             }
             const out = self.sink();
             writeBytesText(out, encoding, value) catch |err| return self.failed(out, err);
@@ -2201,7 +2202,7 @@ fn base64Encoder(comptime encoding: BytesEncoding) std.base64.Base64Encoder {
     return switch (encoding) {
         .base64 => std.base64.standard.Encoder,
         .base64url => std.base64.url_safe_no_pad.Encoder,
-        .string, .list => @compileError("not base64: " ++ @tagName(encoding)),
+        .string, .list, .uuid => @compileError("not base64: " ++ @tagName(encoding)),
     };
 }
 
@@ -2272,6 +2273,7 @@ pub fn writeBytesText(writer: *std.Io.Writer, comptime encoding: BytesEncoding, 
             try writer.writeByte('"');
         },
         .list => try writeByteArray(writer, value, ","),
+        .uuid => meta.uuidWithoutLength(),
     }
 }
 
@@ -2315,6 +2317,7 @@ pub fn writeBytesPart(w: *std.Io.Writer, comptime encoding: BytesEncoding, value
         .string => return writeEscapedPart(w, value, state, trusted),
         .base64, .base64url => {},
         .list => return writeByteArrayPart(w, value, state),
+        .uuid => meta.uuidWithoutLength(),
     }
     if (!state.started) {
         if (w.buffer.len == w.end) return error.WindowFull;
@@ -2737,12 +2740,12 @@ const Parser = struct {
         self.index = bulk.findStringSpecialNotingHigh(self.input, self.index, high);
     }
 
-    // Plain strings borrow from the input; an escaped string is measured first and written once into an
-    // exact allocation: the walk below runs twice over it, to count (and check) and to write.
-    fn parseStringToken(self: *Parser, allocator: Allocator) Error!StringToken {
-        const token = try self.parseStringTokenUnbounded(allocator);
+    // Plain strings borrow from the input; an escaped string is measured first and written once into an exact allocation from
+    // `memory`, an `Allocator` or a `typed.FixedPlace`: the walk below runs twice over it, to count (and check) and to write.
+    fn parseStringToken(self: *Parser, memory: anytype) (Error || @TypeOf(memory).Error)!StringToken {
+        const token = try self.parseStringTokenUnbounded(memory);
         if (token.bytes.len > self.max_string_len) {
-            token.deinit(allocator);
+            token.deinit(memory);
             return error.StringTooLong;
         }
         return token;
@@ -2768,7 +2771,7 @@ const Parser = struct {
         }
     }
 
-    fn parseStringTokenUnbounded(self: *Parser, allocator: Allocator) Error!StringToken {
+    fn parseStringTokenUnbounded(self: *Parser, memory: anytype) (Error || @TypeOf(memory).Error)!StringToken {
         if (self.consume() != '"') return error.UnexpectedToken;
         if (try self.plainString()) |plain| return .{ .bytes = plain, .allocated = false };
 
@@ -2777,8 +2780,8 @@ const Parser = struct {
         try self.walkString(&measure);
         const end = self.index;
         self.index = start;
-        const buffer = try allocator.alloc(u8, measure.len);
-        errdefer allocator.free(buffer);
+        const buffer = try memory.alloc(u8, measure.len);
+        errdefer memory.free(buffer);
         var write: Write = .{ .dest = buffer };
         try self.walkString(&write);
         std.debug.assert(self.index == end);
@@ -2845,14 +2848,14 @@ const Parser = struct {
     /// A string that holds base64 without padding or with it, decoded into an exact allocation. One with no
     /// escape is decoded from the input itself; one with escapes is measured, then unescaped through a
     /// small buffer into the decoder, so the token is never built.
-    fn parseBytesToken(self: *Parser, allocator: Allocator, codec: *const std.base64.Base64Decoder) BytesError!StringToken {
+    fn parseBytesToken(self: *Parser, memory: anytype, codec: *const std.base64.Base64Decoder) (BytesError || @TypeOf(memory).Error)!StringToken {
         if (self.consume() != '"') return error.UnexpectedToken;
         if (try self.plainString()) |plain| {
             if (plain.len > self.max_string_len) return error.StringTooLong;
             const data = try unpadded(plain);
             const length = codec.calcSizeForSlice(data) catch return error.InvalidBytes;
-            const buffer = try allocator.alloc(u8, length);
-            errdefer allocator.free(buffer);
+            const buffer = try memory.alloc(u8, length);
+            errdefer memory.free(buffer);
             codec.decode(buffer, data) catch return error.InvalidBytes;
             return .{ .bytes = buffer, .allocated = true };
         }
@@ -2864,8 +2867,8 @@ const Parser = struct {
         self.index = start;
         const data_len = measure.len - try paddingOf(measure.len, measure.tail);
         const length = codec.calcSizeUpperBound(data_len) catch return error.InvalidBytes;
-        const buffer = try allocator.alloc(u8, length);
-        errdefer allocator.free(buffer);
+        const buffer = try memory.alloc(u8, length);
+        errdefer memory.free(buffer);
         var write: DecodeBase64 = .{ .codec = codec, .dest = buffer, .left = data_len };
         try self.walkString(&write);
         try write.finish();
@@ -3278,6 +3281,11 @@ test "a base64 field that does not decode is refused" {
     const Example = struct { digest: [4]u8 };
     try std.testing.expectError(
         error.InvalidBytes,
+        parseSliceWith(Example, std.testing.allocator, "{\"digest\":\"AAAA!A\"}", .{ .bytes = .base64 }, .{}),
+    );
+    // The length is known before the text is decoded.
+    try std.testing.expectError(
+        error.LengthMismatch,
         parseSliceWith(Example, std.testing.allocator, "{\"digest\":\"not base64!\"}", .{ .bytes = .base64 }, .{}),
     );
 }
