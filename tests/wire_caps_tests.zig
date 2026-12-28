@@ -78,6 +78,28 @@ fn expectChunked(comptime mode: wire.SizeMode, comptime T: type, comptime cfg: a
     _ = try read.finish();
 }
 
+/// `value` in its wire layout is written through an arena of exactly `bound` bytes, to what a write of `value` gives.
+fn expectWritten(comptime T: type, value: T, comptime bound: usize, comptime read_cfg: anytype) !void {
+    var state = std.heap.ArenaAllocator.init(allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const region = try allocator.alignedAlloc(u8, .@"16", 64 * 1024);
+    defer allocator.free(region);
+    var held = std.heap.FixedBufferAllocator.init(region);
+    const regions = [_][]const u8{region};
+    const memory: wire.Memory = .{ .base = @intFromPtr(region.ptr), .regions = &regions };
+    var made: wire.Wire(T) = undefined;
+    try wire.toWire(T, held.allocator(), memory, value, &made);
+
+    const bytes = try allocator.alignedAlloc(u8, .@"16", bound);
+    defer allocator.free(bytes);
+    var rebuild = std.heap.FixedBufferAllocator.init(bytes);
+    var written: std.Io.Writer.Allocating = .init(allocator);
+    defer written.deinit();
+    try wire.encode(zerde.cbor, T, &rebuild, memory, made, &written.writer, .{}, .{ .deterministic = true }, read_cfg);
+    try std.testing.expectEqualSlices(u8, try encoded(zerde.cbor, arena, value), written.written());
+}
+
 test "the defaults and the texts of a recursive type are charged for no more structs and strings than there are items" {
     var state = std.heap.ArenaAllocator.init(allocator);
     defer state.deinit();
@@ -155,19 +177,23 @@ test "the arena of a write of a recursive type is charged by the items it rebuil
 
     // `encode` counts the items of the lists it rebuilds: 100 of them below the root.
     const value = try tree(Tagged, arena, 101, .{ .id = "abc", .flags = &.{}, .kids = &.{} });
-    const region = try allocator.alignedAlloc(u8, .@"16", 64 * 1024);
-    defer allocator.free(region);
-    var held = std.heap.FixedBufferAllocator.init(region);
-    const regions = [_][]const u8{region};
-    const memory: wire.Memory = .{ .base = @intFromPtr(region.ptr), .regions = &regions };
-    var made: wire.Wire(Tagged) = undefined;
-    try wire.toWire(Tagged, held.allocator(), memory, value, &made);
+    try expectWritten(Tagged, value, bound, read_cfg);
+}
 
-    const bytes = try allocator.alignedAlloc(u8, .@"16", bound);
-    defer allocator.free(bytes);
-    var rebuild = std.heap.FixedBufferAllocator.init(bytes);
-    var written: std.Io.Writer.Allocating = .init(allocator);
-    defer written.deinit();
-    try wire.encode(zerde.cbor, Tagged, &rebuild, memory, made, &written.writer, .{}, .{ .deterministic = true }, read_cfg);
-    try std.testing.expectEqualSlices(u8, try encoded(zerde.cbor, arena, value), written.written());
+test "the literals that a node holds by value are those of its fields, of each item of an array and of its largest variant" {
+    const Named = struct {
+        a: *const [3:0]u8,
+        b: [2]*const [1:0]u8,
+        c: union(enum) { short: *const [1:0]u8, long: *const [9:0]u8 },
+        kids: []const @This(),
+        pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .kids = .{ .max_len = 4 } } };
+    };
+    var state = std.heap.ArenaAllocator.init(allocator);
+    defer state.deinit();
+    const read_cfg = .{ .limits = .{ .max_items = 100 } };
+    const bound = comptime wire.encodeArenaSize(zerde.cbor, Named, .{}, read_cfg);
+    // With their zero bytes: 4, twice 2, and the 10 of the longer variant.
+    try std.testing.expectEqual(@as(usize, (@sizeOf(Named) + @alignOf(Named)) * 100 + (4 + 2 * 2 + 10) * 101), bound);
+    const leaf: Named = .{ .a = "abc", .b = .{ "x", "y" }, .c = .{ .long = "123456789" }, .kids = &.{} };
+    try expectWritten(Named, try tree(Named, state.allocator(), 101, leaf), bound, read_cfg);
 }
