@@ -302,7 +302,9 @@ test "the default config reads every key kind, simple value and tag that a read 
         try expectProfile(ProfileBool, cfg, null, &.{ 0xa1, 0x61, 'b', 0xf5 });
     }
     // A config that states no list as `null`, which `expectProfile` would turn into a `ReadConfig`.
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x41, 0x00, 0x01 }, .{}, .{ .allowed_tags = null, .allowed_key_kinds = null, .allowed_simple_values = null });
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xc1, 0x00 }, .{}, .{ .allowed_tags = null, .allowed_key_kinds = null, .allowed_simple_values = null });
+    // And one whose lists are literals, of which every kind counts.
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x00, 0x00 }, .{}, .{ .allowed_key_kinds = &.{ .unsigned, .text } });
     // A `ReadConfig` with lists reads as an anonymous one does.
     const kinds: zerde.cbor.ReadConfig = .{ .allowed_key_kinds = &[_]zerde.cbor.MapKeyKind{.text}, .allowed_simple_values = &[_]zerde.cbor.SimpleKind{.boolean} };
     try expectProfile(Probe, kinds, error.UnexpectedType, &.{ 0xa1, 0x00, 0x0a });
