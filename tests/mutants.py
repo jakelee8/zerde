@@ -2221,7 +2221,10 @@ MUTANTS = [
     ('typed.zig', 'if (stated < std.math.minInt(i128) or stated > std.math.maxInt(i128)) return', 'if (stated < std.math.minInt(i128)) return'),
     ('typed.zig', '.min = if (min) |limit| limit else null, .max', '.min = null, .max'),
     # A TOML array takes the room of one item, or at once that of several, and a CBOR peek goes behind a tag out of line.
-    ('toml_read.zig', 'try self.storage.appendItem(array, item, self.peek() != \']\');', 'try self.storage.appendItem(array, item, true);'),
+    ('toml_read.zig', "']', '[', '{' => false,", "']', '{' => false,"),
+    ('toml_read.zig', "']', '[', '{' => false,", "']', '[' => false,"),
+    ('toml_read.zig', "self.peek() orelse ']'", "self.peek() orelse '1'"),
+    ('toml_read.zig', 'else => true,\n            };\n            try self.storage.appendItem', 'else => false,\n            };\n            try self.storage.appendItem'),
     ('document.zig', 'if (more) std.ArrayList', 'if (more and false) std.ArrayList'),
     ('cbor.zig', 'if (header.major != 6) return header;\n            return self.peekTagged(header, cursor);', 'return header;'),
     ('cbor.zig', 'while (header.major == 6) {\n                if (header.value != self_described_tag) return self.taggedBytes(header, cursor);', 'while (header.major == 6) {\n                if (header.value != self_described_tag) return header;'),

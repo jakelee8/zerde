@@ -224,7 +224,8 @@ pub const Storage = struct {
         if (self.max_string_len != std.math.maxInt(usize)) try self.checkStringLen(item);
     }
 
-    /// Appends an admitted item to an array of this document. `more` says that the parser saw another item behind it.
+    /// Appends an admitted item to an array of this document. `more` says that the parser saw another item behind it, one
+    /// under which the array does not stay open.
     ///
     /// Most arrays of a deep nest have one item, so the first takes the room of one. With `more` it takes at once the room to
     /// which the second would grow it: the capacity is the same, without the step between, which costs a read cycles for
