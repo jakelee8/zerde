@@ -376,3 +376,17 @@ test "BSON writes a variant without a payload as text, which may hold a NUL byte
     const again = try zerde.parseSlice(zerde.bson, Doc, allocator, bytes);
     try std.testing.expectEqual(Doc{ .c = .a }, again);
 }
+
+test "a name that a write does not put out may be one that the format cannot spell" {
+    // The binary format has no names, and a struct by position is written without them.
+    const bytes = try written(zerde.bin, struct { @"\xff": u8 }{ .@"\xff" = 1 });
+    defer allocator.free(bytes);
+    try std.testing.expectEqualSlices(u8, &.{1}, bytes);
+    const Pair = struct {
+        a: u8,
+        pub const serde = .{ .struct_repr = .array, .fields = .{ .a = .{ .rename = "" } } };
+    };
+    const text = try written(zerde.zon, struct { p: Pair }{ .p = .{ .a = 1 } });
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(".{.p=.{1}}", text);
+}
