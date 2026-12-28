@@ -98,7 +98,7 @@ test "a head that claims more items than the input holds takes no memory for the
         var peak: PeakAllocator = .init(allocator);
         var arena_state = std.heap.ArenaAllocator.init(peak.allocator());
         defer arena_state.deinit();
-        var decoder = zerde.resumable.Decoder([]const Item, .{}, .{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
+        var decoder = zerde.resumable.Decoder([]const Item, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
         try std.testing.expectError(error.UnexpectedType, decoder.feed("\x9a\x00\xff\xff\x00\x00"));
         try std.testing.expect(peak.largest <= most);
     }
@@ -131,7 +131,7 @@ test "a list that grows as it is read has every item, whole and in chunks" {
         if (Format != zerde.cbor) continue;
         var arena_state = std.heap.ArenaAllocator.init(allocator);
         defer arena_state.deinit();
-        var decoder = zerde.resumable.Decoder([]const Item, .{}, .{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
+        var decoder = zerde.resumable.Decoder([]const Item, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
         var prng = std.Random.DefaultPrng.init(7);
         var at: usize = 0;
         while (at < out.written().len) {
@@ -157,7 +157,7 @@ test "a list that grows as it is read has every item, whole and in chunks" {
     defer arena_state.deinit();
     const whole = try zerde.parseSlice(zerde.cbor, Map, arena_state.allocator(), out.written());
     try std.testing.expectEqualDeep(map_items.items, whole.entries);
-    var decoder = zerde.resumable.Decoder(Map, .{}, .{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
+    var decoder = zerde.resumable.Decoder(Map, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
     _ = try decoder.feed(out.written()[0..70_001]);
     _ = try decoder.feed(out.written()[70_001..]);
     try std.testing.expectEqualDeep(map_items.items, (try decoder.finish()).entries);
@@ -172,7 +172,7 @@ test "a resumable wire read allocates a long list once, so a region of the docum
         items: []const Item,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .items = .{ .max_len = 10_000 } } };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 40_000, .max_string_len = 8, .max_input_bytes = 200_000 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 40_000, .max_string_len = 8, .max_input_bytes = 200_000 } };
     const sizes = comptime wire.sizes(.resumable, T, .{}, read);
     // 10,000 spans take 80 KB, more than the first allocation of a list that grows.
     const items: [10_000]Item = @splat(.{ .s = "x" });

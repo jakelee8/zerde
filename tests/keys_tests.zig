@@ -29,7 +29,7 @@ test "a union's key is not allocated: eight nested unions fit the bound of a sch
         pub const serde = .{ .deny_unknown_fields = true };
     };
     inline for (.{ .lenient, .strict }) |mode| {
-        const cfg = .{ .mode = if (mode == .strict) zerde.cbor.Mode.strict else zerde.cbor.Mode.lenient };
+        const cfg: zerde.cbor.ReadConfig = .{ .mode = if (mode == .strict) zerde.cbor.Mode.strict else zerde.cbor.Mode.lenient };
         const bound = comptime wire.sizes(.{ .whole = zerde.cbor }, Root, .{}, cfg);
         var input: std.ArrayList(u8) = .empty;
         defer input.deinit(allocator);

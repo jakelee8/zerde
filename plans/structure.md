@@ -42,20 +42,3 @@ patterns are still in the source.
 with three workers.
 
 **Acceptance.** The jobs run green on the tip. A deliberately surviving mutant fails the scheduled run.
-
-## (f) Fewer tests
-
-**Problem.** Some of the 1,000 tests check what another test or a corpus fixture checks too. Each type that only such a test uses costs compile time
-and memory in every mode.
-
-**Proposed design.** A test goes, or becomes a row in the table of another test, when it is trivial (it checks a constant, or a copy of the code's
-own rule) or redundant (another test runs the same branch with inputs of the same class and checks as much). A test stays when it holds a premise on
-std (`tests/std_premises.zig`), a limit, an error path, a law of ownership or memory, a defect that was found, or a promise of the documents that no
-other test holds.
-
-`kcov` finds the candidates: one run for each test, with a test runner that takes the index of a test, shows which lines of `src/` only that test
-runs. It reads the debug info of the LLVM backend (`zig test -fllvm`) and not that of Zig's own backend. Equal lines are a reason to look and no
-proof, because one line can hold more than one case.
-
-**Acceptance.** For each deleted test that is not trivial, an edit of `src/` that a remaining test catches. Every mutant is killed, no line of `src/`
-loses its coverage, and the four modes pass. The largest and the total compile memory of each mode are lower than before.

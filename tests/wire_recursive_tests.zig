@@ -32,7 +32,7 @@ test "a recursive type whose lists have a max_len of their own has sizes, though
         r: []const @This(),
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .l = .{ .max_len = 4 }, .r = .{ .max_len = 4 } } };
     };
-    const limits = .{ .max_items = 500 };
+    const limits: zerde.Limits = .{ .max_items = 500 };
     var state = std.heap.ArenaAllocator.init(allocator);
     defer state.deinit();
     const arena = state.allocator();

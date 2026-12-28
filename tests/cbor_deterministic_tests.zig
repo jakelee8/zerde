@@ -273,7 +273,7 @@ test "a deterministic write of a Raw or of extras is deterministic, or refused" 
             defer allocator.free(canonical);
             var det = try writeCbor(Framed{ .id = 1, .meta = .{ .bytes = canonical } }, .{}, .{ .deterministic = true });
             defer det.deinit();
-            const again = try zerde.cbor.parseSliceWith(Framed, allocator, det.written(), .{}, .{ .mode = .strict });
+            const again = try zerde.cbor.parseSliceWith(Framed, allocator, det.written(), .{}, zerde.cbor.ReadConfig{ .mode = .strict });
             defer zerde.free(allocator, again);
             try std.testing.expectEqualSlices(u8, canonical, again.meta.bytes);
         } else |err| try std.testing.expectEqual(error.UnexpectedTag, err);
@@ -289,7 +289,7 @@ test "a deterministic write of a Raw or of extras is deterministic, or refused" 
     defer allocator.free(canonical);
     var det = try writeCbor(WithExtras{ .id = 1, .name = "n", .rest = .{ .bytes = canonical } }, .{}, .{ .deterministic = true });
     defer det.deinit();
-    const strict_read = try zerde.cbor.parseSliceWith(WithExtras, allocator, det.written(), .{}, .{ .mode = .strict });
+    const strict_read = try zerde.cbor.parseSliceWith(WithExtras, allocator, det.written(), .{}, zerde.cbor.ReadConfig{ .mode = .strict });
     defer zerde.free(allocator, strict_read);
     try std.testing.expectEqual(@as(u8, 1), strict_read.id);
 }
@@ -313,7 +313,7 @@ test "canonicalize gives the deterministic form, and refuses what has none" {
         defer allocator.free(got);
         try std.testing.expectEqualSlices(u8, case.out, got);
         // Strict mode accepts what it gives.
-        var d = try zerde.cbor.pullReader(allocator, got, .{ .mode = .strict });
+        var d = try zerde.cbor.pullReader(allocator, got, zerde.cbor.ReadConfig{ .mode = .strict });
         defer d.deinit();
         while (try d.next()) |_| {}
     }

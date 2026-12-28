@@ -17,7 +17,7 @@ const long_key = support.long_key;
 
 /// The JSON of the stored CBOR `stored` by reading it (strict) into the value writer: the whole-buffer render.
 fn renderWhole(stored: []const u8, comptime json_cfg: anytype) ![]u8 {
-    var reader = try zerde.cbor.pullReader(allocator, stored, .{ .mode = zerde.cbor.Mode.strict });
+    var reader = try zerde.cbor.pullReader(allocator, stored, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict });
     defer reader.deinit();
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
@@ -236,7 +236,7 @@ const StreamMsg = struct {
     } };
 };
 
-const stream_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 6000, .max_items = 100, .max_input_bytes = 20000 } };
+const stream_read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 6000, .max_items = 100, .max_input_bytes = 20000 } };
 
 /// The decode of `input` that is cut at `cuts` in a region of exactly the stream size: every text and byte string is a span of
 /// `input` itself (its position in the stream), and the arrays, the `Raw` and the sorted map's keys are spans of the region.
@@ -346,7 +346,7 @@ const StreamKeyed = struct {
 };
 
 test "a resumable decode that leaves strings in the stream keeps a sorted map's keys, and they are compared, at every cut" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 50, .max_input_bytes = 1000 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 50, .max_input_bytes = 1000 } };
     const Entry = zerde.SortedMap(zerde.ByteString).Entry;
     const entries = [_]Entry{ .{ .key = "a", .value = .{ .bytes = "one" } }, .{ .key = "bb", .value = .{ .bytes = "two" } }, .{ .key = "ccc", .value = .{ .bytes = "" } } };
     const expected: StreamKeyed = .{ .name = "named", .labels = .{ .entries = &entries } };
@@ -379,7 +379,7 @@ test "a resumable decode holds a Raw that fills the input in a region of exactly
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .raw = .{ .max_len = 20000 } } };
     };
     // The Raw's own bound and the string bound are far above what the input allows, which is what clamps the charge.
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 20000, .max_input_bytes = 6000 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 20000, .max_input_bytes = 6000 } };
     const sizes = comptime wire.sizes(.resumable, BigRaw, .{}, read);
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
@@ -411,7 +411,7 @@ test "a resumable decode that leaves strings in the stream holds a text to its l
         name: []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .name = .{ .min_len = 2, .max_len = 10 } } };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_input_bytes = 100 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_input_bytes = 100 } };
     const sizes = comptime wire.sizes(.stream, Short, .{}, read);
     var region: Region = .{};
     const too_short = [_]u8{ 0xa1, 0x64, 'n', 'a', 'm', 'e', 0x61, 'x' };

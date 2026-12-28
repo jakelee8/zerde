@@ -231,6 +231,16 @@ test "toWire takes 128 open containers of every kind and no more" {
     try expectDepth(struct { a: u8 }, .{ .a = 1 });
     try expectDepth(SortedMap(u8), .{ .entries = &.{} });
     try expectDepth(Choice, .{ .number = 1 });
+    // An untagged union opens no level of its own: 99 lists inside one another, each in a union, are 99 containers.
+    const Nest = union(enum) {
+        number: u8,
+        list: []const @This(),
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    var nest: [100]Nest = undefined;
+    nest[0] = .{ .number = 1 };
+    for (nest[1..], nest[0..99]) |*outer, *inner| outer.* = .{ .list = inner[0..1] };
+    try expectWritten(Nest, nest[99]);
 
     // A Raw item counts the containers around it.
     const Held = struct { raw: cbor.Raw };
@@ -299,20 +309,20 @@ test "the largest value that each limit allows, with nothing of it in a region, 
     const raw: cbor.Raw = .{ .bytes = "\x78\x3e" ++ @as([62]u8, @splat('r')) };
     const entry: Entry = .{ .name = &word, .data = .{ .bytes = &word }, .numbers = &numbers, .raw = raw };
     // max_string_len, under the bounds of the type.
-    try expectFits(Entries, .{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } }, .{
+    try expectFits(Entries, zerde.cbor.ReadConfig{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 64 } }, .{
         .entries = &.{ entry, entry },
         .labels = .{ .entries = &.{ .{ .key = word[0..63], .value = &word }, .{ .key = &word, .value = &word } } },
     });
     // max_items: the map, its key and the array are three of the eleven.
     const eight: [8][]const u8 = @splat(&word);
-    try expectFits(Words, .{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 11 } }, .{ .words = &eight });
+    try expectFits(Words, zerde.cbor.ReadConfig{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 11 } }, .{ .words = &eight });
     // max_input_bytes, under a max_string_len that no input reaches: the frame is 200 bytes.
     const long: [190]u8 = @splat('t');
-    try expectFits(Texts, .{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = 100_000, .max_input_bytes = 200 } }, .{ .a = &long, .b = long[0..1] });
+    try expectFits(Texts, zerde.cbor.ReadConfig{ .mode = cbor.Mode.strict, .limits = .{ .max_string_len = 100_000, .max_input_bytes = 200 } }, .{ .a = &long, .b = long[0..1] });
     // max_depth: a tree of as many open containers as the read allows.
     const leaf: Tree = .{ .leaf = &word };
     const low: Tree = .{ .node = &.{ leaf, leaf } };
-    try expectFits(Tree, .{ .mode = cbor.Mode.strict, .limits = .{ .max_depth = 5, .max_string_len = 64, .max_items = 64 } }, .{ .node = &.{ low, low } });
+    try expectFits(Tree, zerde.cbor.ReadConfig{ .mode = cbor.Mode.strict, .limits = .{ .max_depth = 5, .max_string_len = 64, .max_items = 64 } }, .{ .node = &.{ low, low } });
 }
 
 test "toWire zeroes the padding of a sorted map's entries" {
@@ -446,7 +456,7 @@ const Syntax = union(enum) {
 };
 
 test "a type that recurses through more than one member is read, also resumably" {
-    const strict = .{ .mode = cbor.Mode.strict };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = cbor.Mode.strict };
     // The input and the output of a decode lie in one region, which the spans are offsets into.
     var memory: [2048]u8 align(16) = undefined;
     const base = @intFromPtr(&memory);

@@ -1314,51 +1314,6 @@ fn effectiveTrustedText(cfg: anytype) bool {
     return false;
 }
 
-test "serialize and parse struct to msgpack" {
-    const Example = struct {
-        firstName: []const u8,
-        active: bool,
-        kind: enum {
-            admin,
-            member,
-        },
-        note: ?[]const u8,
-        samples: [3]u16,
-        metadata: struct {
-            accountId: u64,
-        },
-
-        pub const serde = .{
-            .rename_all = .snake_case,
-        };
-    };
-
-    const expected = Example{
-        .firstName = "Ada",
-        .active = true,
-        .kind = .admin,
-        .note = null,
-        .samples = .{ 3, 5, 8 },
-        .metadata = .{
-            .accountId = 42,
-        },
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    try serializeWith(&out.writer, expected, .{
-        .rename_all = .snake_case,
-    }, .{});
-
-    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{
-        .rename_all = .snake_case,
-    }, .{});
-    defer typed.free(std.testing.allocator, decoded);
-
-    try std.testing.expectEqualDeep(expected, decoded);
-}
-
 test "parseSliceAliased reuses msgpack string bytes from input" {
     const Example = struct {
         message: []const u8,
@@ -1416,32 +1371,6 @@ test "parseSlice keeps msgpack strings owned at the typed edge" {
     const end = begin + input.len;
     const ptr = @intFromPtr(decoded.message.ptr);
     try std.testing.expect(ptr < begin or ptr >= end);
-}
-
-test "parse msgpack bin into fixed byte array" {
-    const Example = struct {
-        payload: [3]u8,
-    };
-
-    const input = [_]u8{
-        0x81,
-        0xa7,
-        'p',
-        'a',
-        'y',
-        'l',
-        'o',
-        'a',
-        'd',
-        0xc4,
-        0x03,
-        0x01,
-        0x02,
-        0x03,
-    };
-
-    const decoded = try parseSlice(Example, std.testing.allocator, &input);
-    try std.testing.expectEqualDeep([_]u8{ 0x01, 0x02, 0x03 }, decoded.payload);
 }
 
 test "reader deserialize reads from fixed msgpack input" {

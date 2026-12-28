@@ -419,7 +419,7 @@ test "a sorted map is a list of its pairs one level below it: its figure, at the
         m: zerde.SortedMap([]const u8),
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .m = .{ .max_len = 64 } } };
     };
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_depth = 2 } };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_depth = 2 } };
     // By hand: 64 pairs of two 8-byte spans, allocated once (64 * 16 + 3), and 64 keys and 64 values of 64 bytes each.
     try std.testing.expectEqual(@as(usize, 1027 + 8192 + 256), (comptime wire.sizes(.resumable, Held, .{}, cfg)).output);
     // The keys are copied into the output of a stream decode, the values are left in the stream.
@@ -442,7 +442,7 @@ test "a Raw item is as long as its read allows: max_string_len bounds it as it a
     try std.testing.expectEqual(@as(usize, 187419), wire.sizes(.{ .whole = zerde.cbor }, Bounded, .{}, .{ .limits = .{ .max_input_bytes = 1000 } }).total());
     try std.testing.expectEqual(@as(usize, 187419), wire.sizes(.{ .whole = zerde.cbor }, Free, .{}, .{ .limits = .{ .max_input_bytes = 400 } }).total());
     // A resumable read copies the item into the output, and holds it to `max_string_len` as it does a string.
-    const resumed = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64 } };
+    const resumed: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64 } };
     try std.testing.expectEqual(@as(usize, 64 + 256), (comptime wire.sizes(.resumable, Bounded, .{}, resumed)).output);
 
     // 2,000 short keys in an item of 12,004 bytes, above `max_string_len`, which both reads whole take.
@@ -638,7 +638,7 @@ test "figures for a strict read, and for a union variant that holds a bounded li
         b: zerde.ByteString,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .b = .{ .max_len = 90 } } };
     };
-    const strict_cfg = .{ .mode = zerde.cbor.Mode.strict };
+    const strict_cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     // Nothing is rewritten and each list is allocated once, at its exact size: 10 * 8 + 3, the wire array 10 * 8 + 16.
     try std.testing.expectEqual(@as(usize, 256), wire.sizes(.{ .whole = zerde.cbor }, Text, .{}, strict_cfg).total());
     // A raw item of a strict read keeps no key record: it costs nothing, and a lenient one is charged for them.
@@ -662,7 +662,7 @@ test "figures for a strict read, and for a union variant that holds a bounded li
         xs: []const []const u8,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    try std.testing.expectEqual(@as(usize, (8 + 4) * 10 + 256), wire.sizes(.{ .whole = zerde.cbor }, Drawn, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 10 } }).total());
+    try std.testing.expectEqual(@as(usize, (8 + 4) * 10 + 256), wire.sizes(.{ .whole = zerde.cbor }, Drawn, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 10 } }).total());
     // A variant with a list of its own bound: typed 139 + 35, wire 4 * 8 + 16, with no budget needed.
     const Pick = union(enum) {
         rows: []const Row,
@@ -775,7 +775,7 @@ test "the shared budget of a list is charged at the size and alignment of the la
     inline for (.{ 4, 16, 100 }) |n| {
         try std.testing.expectEqual(@as(usize, (520 + 8) * n), comptime wire.encodeArenaSize(zerde.json, BudgetTop, .{}, .{ .limits = .{ .max_items = n } }));
         // And a decode, whose lists are charged the same, with the slack of the output on top.
-        try std.testing.expectEqual(@as(usize, 528 * n + 256), (comptime wire.sizes(.{ .whole = zerde.cbor }, BudgetTop, .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 600, .max_items = n } })).output);
+        try std.testing.expectEqual(@as(usize, 528 * n + 256), (comptime wire.sizes(.{ .whole = zerde.cbor }, BudgetTop, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 600, .max_items = n } })).output);
     }
 }
 
@@ -810,6 +810,6 @@ test "lists that share the budget are charged by the most, not the sum, of what 
         big: []const Big,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .big = .{ .max_len = 1 } } };
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100 } };
     try std.testing.expectEqual(comptime wire.sizes(.{ .whole = zerde.cbor }, One, .{}, read), comptime wire.sizes(.{ .whole = zerde.cbor }, Two, .{}, read));
 }

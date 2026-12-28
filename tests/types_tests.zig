@@ -285,7 +285,7 @@ test "an integer field refuses a float in CBOR, MessagePack, YAML and TOML, whol
     try expectCborError(u8, error.UnexpectedType, &.{ 0xfa, 0x40, 0x00, 0x00, 0x00 }); // 2.0 as single
     try expectCborError(u64, error.UnexpectedType, &.{ 0xfb, 0x43, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }); // 2^64 as double
     // Strict CBOR, the same: its encoding of 2.0 is the shortest float, which is still a float.
-    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(u8, allocator, &.{ 0xf9, 0x40, 0x00 }, .{}, .{ .mode = .strict }));
+    try std.testing.expectError(error.UnexpectedType, zerde.cbor.parseSliceWith(u8, allocator, &.{ 0xf9, 0x40, 0x00 }, .{}, zerde.cbor.ReadConfig{ .mode = .strict }));
     const Count = struct { count: u8 };
     try std.testing.expectError(error.UnexpectedType, zerde.yaml.parseSlice(Count, allocator, "count: 2.0\n"));
     try std.testing.expectError(error.UnexpectedType, zerde.toml.parseSlice(Count, allocator, "count = 2.0\n"));

@@ -35,7 +35,7 @@ const WdMsg = struct {
 
 const wd_serde = .{ .deny_unknown_fields = true };
 
-const wd_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 20, .max_string_len = 16, .max_input_bytes = 64 } };
+const wd_read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 20, .max_string_len = 16, .max_input_bytes = 64 } };
 
 const wd_json_read = .{ .limits = .{ .max_items = 20, .max_string_len = 16, .max_input_bytes = 128 } };
 
@@ -168,7 +168,7 @@ test "no padding of a wire read keeps what the region held" {
     const value = try zerde.json.parseSliceWith(WdPads, typed_arena.allocator(), json_input, wd_serde, .{});
     var cbor_out = try writeCbor(value, wd_serde, .{ .deterministic = true });
     defer cbor_out.deinit();
-    const wd_strict = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 16 } };
+    const wd_strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 16 } };
 
     var region: [16 * 1024]u8 align(16) = undefined;
     const base = @intFromPtr(&region);
@@ -196,7 +196,7 @@ test "the root of a wire read keeps no padding" {
     const decoded = try support.decodeArena(zerde.json, WdPad, &arena, @intFromPtr(&region), region[0..input.len], .{}, .{});
     try std.testing.expectEqualSlices(u8, &zero, std.mem.asBytes(&decoded)[1..4]);
 
-    const wd_strict = .{ .mode = zerde.cbor.Mode.strict };
+    const wd_strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     const serde = .{ .deny_unknown_fields = true };
     var decoder: zerde.wire.Resumable(WdPad, serde, wd_strict) = .init(&region, @intFromPtr(&region));
     _ = try decoder.feed("\xa2\x61a\x01\x61b\x02");
@@ -293,7 +293,7 @@ test "a resumable wire read allocates a list once, however large, so every item 
     @memset(rows, .{ .a = 1, .b = 2 });
     var out = try writeCbor(WdPadList{ .rows = rows }, .{}, .{ .deterministic = true });
     defer out.deinit();
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 50_003 } };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 50_003 } };
     const sizes = comptime zerde.wire.sizes(.resumable, WdPadList, wd_serde, cfg);
     const output = try allocator.alignedAlloc(u8, .@"16", sizes.output);
     defer allocator.free(output);

@@ -47,6 +47,13 @@ shows no stack trace. Add `-Dstrip=false` and the filter of the test to see it.
 The parts run in parallel, and the tests of one part in sequence. Put a test that takes more than a second in Debug into one of the `tests/slow_*.zig`
 files. Put a helper that two files use into `tests/support.zig`.
 
+A test goes, or becomes a row of another test, when it checks a constant or a copy of the code's own rule, or when another test runs the same branch with
+inputs of the same class and checks as much, which an edit of `src/` that the other test catches shows. It stays when it holds a premise on std, a
+limit, an error path, a law of ownership or memory, a defect that was found, or a promise of the documents that no other test holds.
+
+Pass a read config as the format's `ReadConfig`, because each literal with a value of its own compiles a reader of its own, in every mode. A
+`ReadConfig` names every limit, so a test of a limit that a config does not name passes a literal.
+
 Compile the wasm examples:
 
 ```sh

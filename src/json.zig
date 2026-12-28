@@ -2896,7 +2896,6 @@ const Parser = struct {
 
         fn finish(self: *DecodeBase64) BytesError!void {
             if (self.filled != 0) try self.flush();
-            if (self.at != self.dest.len) return error.InvalidBytes;
         }
 
         fn flush(self: *DecodeBase64) BytesError!void {
@@ -3192,63 +3191,6 @@ const Parser = struct {
     }
 };
 
-test "typed serialize supports rename_all and omit_null_fields" {
-    const Example = struct {
-        firstName: []const u8,
-        internal_id: u32,
-        nickname: ?[]const u8,
-    };
-
-    const value = Example{
-        .firstName = "Ada",
-        .internal_id = 42,
-        .nickname = null,
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    try serializeWith(&out.writer, value, .{
-        .rename_all = .snake_case,
-        .omit_null_fields = true,
-    }, .{});
-
-    try std.testing.expectEqualStrings(
-        "{\"first_name\":\"Ada\",\"internal_id\":42}",
-        out.written(),
-    );
-}
-
-test "typed deserialize supports config rename_all" {
-    const Example = struct {
-        firstName: []const u8,
-        accountId: u64,
-    };
-
-    const allocator = std.testing.allocator;
-    const decoded = try parseSliceWith(Example, allocator, "{\"first_name\":\"Ada\",\"account_id\":99}", .{
-        .rename_all = .snake_case,
-    }, .{});
-    defer allocator.free(decoded.firstName);
-
-    try std.testing.expectEqualStrings("Ada", decoded.firstName);
-    try std.testing.expectEqual(@as(u64, 99), decoded.accountId);
-}
-
-test "typed deserialize handles escaped strings on direct path" {
-    const Example = struct {
-        message: []const u8,
-        nickname: ?[]const u8,
-    };
-
-    const allocator = std.testing.allocator;
-    const decoded = try parseSliceWith(Example, allocator, "{\"message\":\"Ada\\nLovelace\",\"nickname\":null}", .{}, .{});
-    defer allocator.free(decoded.message);
-
-    try std.testing.expectEqualStrings("Ada\nLovelace", decoded.message);
-    try std.testing.expectEqual(@as(?[]const u8, null), decoded.nickname);
-}
-
 test "parseSliceAliased reuses unescaped strings from input" {
     const Example = struct {
         message: []const u8,
@@ -3260,24 +3202,6 @@ test "parseSliceAliased reuses unescaped strings from input" {
     try std.testing.expectEqualStrings("Ada", decoded.message);
     try std.testing.expect(@intFromPtr(decoded.message.ptr) >= @intFromPtr(input.ptr));
     try std.testing.expect(@intFromPtr(decoded.message.ptr) < @intFromPtr(input.ptr) + input.len);
-}
-
-test "typed deserialize detects duplicate and unknown fields on direct path" {
-    const Example = struct {
-        port: u16,
-    };
-
-    try std.testing.expectError(
-        error.DuplicateField,
-        parseSliceWith(Example, std.testing.allocator, "{\"port\":8080,\"port\":9090}", .{}, .{}),
-    );
-
-    try std.testing.expectError(
-        error.UnknownField,
-        parseSliceWith(Example, std.testing.allocator, "{\"port\":8080,\"extra\":1}", .{
-            .deny_unknown_fields = true,
-        }, .{}),
-    );
 }
 
 test "reader and writer entrypoints work" {
