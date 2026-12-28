@@ -18,6 +18,8 @@ Why zerde reads, writes and refuses what it does, for a reader who wants to chan
 | `null` for a list or map | Read as empty, unless `deny_null_lists` is stated | Go writes null for each nil slice and map |
 | Bytes in JSON | No default encoding | Encoders disagree (base64, base64url, a list of numbers), and a wrong guess gives wrong data without an error |
 | `bytes` of a call | Fills in for the types that state none | Replacing the choice of a type would make that type's format wrong without an error |
+| An integer as text in JSON | The field option `int_text`, and no option of a type or a call as a whole | A JavaScript reader holds every number as a binary64. An option over every integer would turn counts and versions into strings that no reader expects |
+| The text of such an integer | Read by the grammar and the conversion of a JSON number, and a number is read too | Each has one meaning in the field. A stricter grammar would be a second rule |
 | Times and native items in `Value` | Two variants, `timestamp` and `native` | A time has a meaning in every format. An ObjectId has none outside BSON |
 | `Timestamp` | One integer of nanoseconds | No value of it is invalid |
 | A float wider than 64 bits in CBOR, MessagePack, BSON and the binary format | A compile error in reads and in writes | No `f64` keeps every value, so no write can take the type, and a type that is written is the type that is read |
@@ -37,6 +39,8 @@ Why zerde reads, writes and refuses what it does, for a reader who wants to chan
 - **TOML tables for unions.** The pass that writes a member would depend on its value. The reader takes both forms.
 - **A field's default in place of a null.** The input stated a value, and Go means the empty list.
 - **Base64 as the JSON default.** A program whose peer writes another form would read wrong data without an error.
+- **An enum of text forms for an integer, as `bytes` has.** One form is in use.
+- **A string for each 64-bit integer, as ProtoJSON writes.** The form would depend on the width of the type, and a program could not see it in the schema.
 - **`Timestamp` with seconds and nanoseconds.** The two fields allow a value with more than a second of nanoseconds, which every use would have to check.
 - **A `native` variant alone in `Value`.** A program could not write a time without choosing a format.
 - **A tag 0 in the deterministic encoding.** Every strict check would have to know one tag, and a strict reader without the field would refuse the item.

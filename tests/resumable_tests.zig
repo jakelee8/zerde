@@ -459,3 +459,21 @@ test "a decoder that moves in memory between two calls reads what one that stays
         }
     }
 }
+
+test "a resumable write has room at the end of a window for an integer of any width" {
+    // Wider than every name and key of the types below, so that the integer alone sets their smallest window.
+    const Big = enum(u512) {
+        top = std.math.maxInt(u512),
+        _,
+        pub const serde = .{ .enum_repr = .integer };
+    };
+    const Bits = packed struct(u512) { all: u512 };
+    const Wide = struct { u: u256, i: i256, list: []const u256, e: Big, p: Bits, o: ?u256 };
+    const top = std.math.maxInt(u256);
+    const value: Wide = .{ .u = top, .i = std.math.minInt(i256), .list = &.{ top, top, top }, .e = .top, .p = .{ .all = std.math.maxInt(u512) }, .o = top };
+    try expectWindows(zerde.json, Wide, value, .{}, .{});
+    // An integer that is longer than every other token sets the smallest window.
+    try expectWindows(zerde.json, u512, std.math.maxInt(u512), .{}, .{});
+    try expectWindows(zerde.json, []const Big, &.{ .top, .top }, .{}, .{});
+    try expectWindows(zerde.json, struct { a: Bits }, .{ .a = .{ .all = std.math.maxInt(u512) } }, .{}, .{});
+}

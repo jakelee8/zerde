@@ -594,3 +594,15 @@ test "a packed struct that its hook writes is no integer on the wire, so the rul
     try zerde.serialize(zerde.json, &writer, Hooked{ .n = 1 });
     try std.testing.expectEqualStrings("\"aw==\"", writer.buffered());
 }
+
+test "reflect holds every value of an integer type and of an enum, however wide" {
+    const Wide = enum(i256) { low = std.math.minInt(i256), high = std.math.maxInt(i256) };
+    const values = comptime zerde.reflect.enumInfo(Wide, .{}).values;
+    comptime {
+        check(values[0].value == std.math.minInt(i256), @src().line);
+        check(values[1].value == std.math.maxInt(i256), @src().line);
+        check(zerde.reflect.intRange(u256).max == std.math.maxInt(u256), @src().line);
+        check(zerde.reflect.intRange(u256).min == 0, @src().line);
+        check(zerde.reflect.intRange(i256).min == std.math.minInt(i256), @src().line);
+    }
+}

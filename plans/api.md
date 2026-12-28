@@ -3,29 +3,6 @@
 Design notes for deferred changes to the public interface. Each item states the problem with evidence in `src/`, a
 proposed design, the open questions, and the test that accepts it.
 
-## (a) An integer as decimal text, per field
-
-**Problem.** A JSON reader in another language may hold every number as a binary64, so an integer beyond 2^53 is not safe
-to send as a JSON number. Hosts that pass 64-bit identifiers or amounts through such readers send them as strings. zerde
-cannot read or write an integer field as a string.
-
-**Proposed design.** A per-field option, `serde.fields.<f> = .{ .int_text = true }`. The field is written as a JSON string
-of JSON-integer digits (an optional `-`, no `+`, no leading zero). It is read from such a string or from a number, as ProtoJSON
-reads an `int64`, because the type leaves only one meaning for either. A reader accepts text only on fields that ask for it. The
-option is not global, because a global flag would change every integer of a frame.
-
-CBOR and the other formats with exact integers ignore the option: it sits on the type, and one type is read in more than one
-format. `zerde.value` needs nothing for it: a `Value` has no schema, so the string stays a string.
-
-**JCS.** A canonical write (RFC 8785, `json.WriteConfig.canonical`) refuses an integer that an `f64` does not hold exactly,
-or whose canonical text names another integer, with `error.InexactNumber`. This option is how such an integer is carried in
-canonical JSON: as a string, as RFC 8785 Appendix D recommends.
-
-**Open questions.** None.
-
-**Acceptance.** Round-trip tests at the edges (`0`, `-1`, `maxInt(u64)`, `minInt(i64)`). A number is read too. Refusals of `"+1"`,
-`"01"`, `"1.0"` and `"1e2"`. A mutant for each refusal.
-
 ## (d) `typed_resume.zig` and CBOR
 
 **Problem.** The resumable typed walk imports `cbor` directly (`src/typed_resume.zig`). Its module doc says the reader

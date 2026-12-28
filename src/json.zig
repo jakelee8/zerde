@@ -20,8 +20,9 @@ const StringToken = typed.StringToken;
 const ValueKind = typed.ValueKind;
 const BytesEncoding = meta.BytesEncoding;
 
-/// JSON has no byte type, so the serde option `bytes` says how bytes are written and read.
-const format_form: untagged.Form = .{ .bytes_choice = true };
+/// JSON has no byte type, so the serde option `bytes` says how bytes are written and read. A reader in another language may
+/// hold a number as a binary64, so the serde option `int_text` carries an integer as a string.
+const format_form: untagged.Form = .{ .bytes_choice = true, .int_text_choice = true };
 pub const form = format_form;
 
 pub const FieldCase = meta.FieldCase;
@@ -194,6 +195,11 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         pub fn emitInteger(self: *Self, value: anytype) !void {
             if (comptime canonical) return writeCanonicalInteger(self.writer, value);
             try self.writer.print("{}", .{value});
+        }
+
+        /// An integer under the serde option `int_text`: a string of its digits, which is canonical for every value.
+        pub fn emitIntegerText(self: *Self, value: anytype) !void {
+            try self.writer.print("\"{}\"", .{value});
         }
 
         /// JSON has no NaN or infinity (RFC 8259 §6), so a float that is neither finite is
@@ -636,6 +642,22 @@ pub fn JsonDeserializer(comptime Config: type) type {
             self.parser.skipWhitespace();
             const parsed = try self.parser.parseNumberSlice();
             return intFromNumberText(T, parsed.is_float, parsed.slice);
+        }
+
+        /// An integer under the serde option `int_text`: a string that holds a JSON number, read as `readInt` reads that number,
+        /// or a number. A text of more than `max` bytes, its escapes decoded, is `error.InvalidNumber`, so it needs no memory.
+        pub fn readIntText(self: *Self, comptime T: type, comptime max: usize) !T {
+            self.parser.skipWhitespace();
+            if (self.parser.peek() != '"') return self.readInt(T);
+            try self.count();
+            var buffer: [max]u8 = undefined;
+            const text = switch (try self.parser.parseStringShort(max, &buffer)) {
+                .text => |bytes| bytes,
+                .long => return error.InvalidNumber,
+            };
+            // A text without escapes is the input's own bytes, of any length.
+            if (text.len > max) return error.InvalidNumber;
+            return intFromText(T, text);
         }
 
         /// A float field takes any number literal. One too large for `T` is `error.FloatOutOfRange`:
@@ -2160,6 +2182,14 @@ fn intFromNumberText(comptime T: type, is_float: bool, text: []const u8) !T {
         },
         else => unreachable,
     };
+}
+
+/// The integer of a text that holds one JSON number (RFC 8259 §6) and nothing else, as `intFromNumberText` reads that number.
+fn intFromText(comptime T: type, text: []const u8) !T {
+    var parser: Parser = .{ .input = text };
+    const parsed = parser.parseNumberSlice() catch return error.InvalidNumber;
+    if (parser.index != text.len) return error.InvalidNumber;
+    return intFromNumberText(T, parsed.is_float, parsed.slice);
 }
 
 /// The base64 encoder of a bytes encoding that is one.

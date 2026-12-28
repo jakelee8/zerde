@@ -38,6 +38,8 @@ pub const Form = struct {
     byte_strings: bool = false,
     /// The format has no byte type and no one form for bytes, so the serde option `bytes` chooses it.
     bytes_choice: bool = false,
+    /// The format can carry an integer as the text of its digits, so the serde option `int_text` applies to it.
+    int_text_choice: bool = false,
     /// An empty list and an empty object are one text.
     empty_list_is_empty_object: bool = false,
     /// An enum in name form is written as its number all the same.
@@ -82,6 +84,10 @@ pub fn plan(comptime T: type, comptime cfg: anytype, comptime form: Form) Plan {
         var taken = KindSet.empty;
         for (info.field_names, info.field_types, 0..) |name, Payload, index| {
             kinds[index] = payloadKinds(T, name, Payload, cfg, form);
+            // An integer that may be text takes a string too.
+            if (form.int_text_choice and meta.optionDepth(.int_text, Payload, cfg) == 0 and meta.memberIntText(T, name, Payload, cfg)) {
+                kinds[index].insert(.string);
+            }
             var it = kinds[index].iterator();
             while (it.next()) |kind| {
                 if (owner[@backingInt(kind)]) |first| {
@@ -168,7 +174,7 @@ fn takesBytes(comptime Payload: type) bool {
 fn bytesKind(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime form: Form) Kind {
     if (form.byte_strings) return .bytes;
     if (!form.bytes_choice) return .string;
-    const choice = meta.memberBytes(Union, variant, Payload, cfg) orelse typed.missingBytes("`" ++ variant ++ "` of " ++ @typeName(Union));
+    const choice = meta.memberOption(.bytes, Union, variant, Payload, cfg) orelse typed.missingBytes("`" ++ variant ++ "` of " ++ @typeName(Union));
     return if (choice == .list) .array else .string;
 }
 

@@ -61,8 +61,8 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
         const Self = @This();
 
         /// The smallest window `fill` can make progress in: the largest token the schema writes, which is a
-        /// number or a head and the longest field name, escaped.
-        pub const min_window: usize = typed.atomic_room + 6 * longestKey(T, serde_cfg, .write) + 7;
+        /// head and the longest field name, escaped, or an integer of the widest type.
+        pub const min_window: usize = @max(typed.atomic_room + 6 * longestKey(T, serde_cfg, .write) + 7, widestInteger(T));
 
         pub fn init() Self {
             return .{ .serializer = Format.serializer(@as(*std.Io.Writer, undefined), format_cfg) };
@@ -118,6 +118,27 @@ fn ownKey(comptime T: type, comptime cfg: anytype) usize {
         else => {},
     }
     return longest;
+}
+
+/// The most room that an integer a write of a `T` can meet takes (`typed.integerRoom`), looking through every type it reaches:
+/// an integer, the backing integer of a packed struct and the number of an enum.
+fn widestInteger(comptime T: type) usize {
+    comptime {
+        @setEvalBranchQuota(10_000_000);
+        var widest: usize = 0;
+        for (meta.reachable(T, .write)) |Reached| widest = @max(widest, ownRoom(Reached));
+        return widest;
+    }
+}
+
+/// The room of the integer that a value of `T` itself is written as, and 0 where it is none.
+fn ownRoom(comptime T: type) usize {
+    if (meta.isPacked(T)) return typed.integerRoom(meta.PackedInt(T));
+    return switch (@typeInfo(T)) {
+        .int, .comptime_int => typed.integerRoom(T),
+        .@"enum" => |info| typed.integerRoom(info.tag_type),
+        else => 0,
+    };
 }
 
 /// The deepest nesting a read of `cfg` allows, which fixes the size of its state.

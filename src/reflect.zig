@@ -192,6 +192,9 @@ pub const FieldInfo = struct {
     type: type,
     kind: Kind,
     bounds: meta.Bounds,
+    /// The integers of the field are carried as text in a format that takes the choice (`int_text`), at the depth of `.elem`
+    /// where the type holds them.
+    int_text: bool,
     /// How an optional field treats an absent member and an explicit null.
     optional: meta.OptionalPolicy,
     /// `??T`: absent and null are different values.
@@ -219,6 +222,7 @@ pub fn fields(comptime T: type, comptime cfg: anytype) []const FieldInfo {
                 .type = FieldType,
                 .kind = kindOf(FieldType),
                 .bounds = meta.effectiveBounds(T, name, cfg),
+                .int_text = meta.memberIntText(T, name, FieldType, cfg),
                 .optional = meta.effectiveOptionalPolicy(T, name, cfg),
                 .nested_optional = typed.isNestedOptional(FieldType),
                 .has_default = attrs.defaultValue(FieldType) != null,
@@ -302,6 +306,8 @@ pub const VariantInfo = struct {
     kind: Kind,
     /// The bounds of the payload (`serde.fields.<variant>`), applied as a field's are.
     bounds: meta.Bounds,
+    /// As `FieldInfo.int_text`, of the payload.
+    int_text: bool,
 };
 
 /// The variants of tagged union `T`.
@@ -319,6 +325,7 @@ pub fn variants(comptime T: type, comptime cfg: anytype) []const VariantInfo {
                 .type = PayloadType,
                 .kind = kindOf(PayloadType),
                 .bounds = meta.effectiveBounds(T, name, cfg),
+                .int_text = meta.memberIntText(T, name, PayloadType, cfg),
             };
         }
         const final = out;
@@ -326,8 +333,8 @@ pub fn variants(comptime T: type, comptime cfg: anytype) []const VariantInfo {
     }
 }
 
-/// One value of an enum.
-pub const EnumValue = struct { name: []const u8, value: i128 };
+/// One value of an enum. Its number is a `comptime_int`, which holds that of any tag type.
+pub const EnumValue = struct { name: []const u8, value: comptime_int };
 
 pub const EnumInfo = struct {
     /// How a write carries it: the name, or the number (`enum_repr`).
@@ -351,7 +358,7 @@ pub fn enumInfo(comptime T: type, comptime cfg: anytype) EnumInfo {
 }
 
 /// The smallest and largest value of integer type `T`.
-pub fn intRange(comptime T: type) struct { min: i128, max: i128 } {
+pub fn intRange(comptime T: type) struct { min: comptime_int, max: comptime_int } {
     return .{ .min = std.math.minInt(T), .max = std.math.maxInt(T) };
 }
 
