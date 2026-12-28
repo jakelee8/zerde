@@ -214,14 +214,31 @@ pub const Storage = struct {
 
     /// Adds an item to an array of this document.
     pub fn addItem(self: *Storage, array: *Array, item: Node) error{ TooManyItems, StringTooLong, OutOfMemory }!void {
+        try self.admitItem(item);
+        try self.appendItem(array, item, false);
+    }
+
+    /// Holds an item of an array to the limits, ahead of `appendItem`.
+    pub fn admitItem(self: *Storage, item: Node) error{ TooManyItems, StringTooLong }!void {
         try self.count(1);
         if (self.max_string_len != std.math.maxInt(usize)) try self.checkStringLen(item);
-        if (array.items.capacity == 0) try array.items.ensureTotalCapacityPrecise(self.allocator, 1);
+    }
+
+    /// Appends an admitted item to an array of this document. `more` says that the parser saw another item behind it, one
+    /// under which the array does not stay open.
+    ///
+    /// Most arrays of a deep nest have one item, so the first takes the room of one. With `more` it takes at once the room to
+    /// which the second would grow it: the capacity is the same, without the step between, which costs a read cycles for
+    /// every short array.
+    pub fn appendItem(self: *Storage, array: *Array, item: Node, more: bool) Allocator.Error!void {
+        if (array.items.capacity == 0) {
+            try array.items.ensureTotalCapacityPrecise(self.allocator, if (more) std.ArrayList(Node).growCapacity(2) else 1);
+        }
         try array.items.append(self.allocator, item);
     }
 
     /// Refuses a node that is a text, a byte string or a local time, which a read keeps as its text, past `max_string_len`.
-    /// A string of the document comes into the tree by `addEntry`, `addItem` or as its root, and nowhere else is one checked:
+    /// A string of the document comes into the tree by `addEntry`, `admitItem` or as its root, and nowhere else is one checked:
     /// the text a byte string is decoded from is none.
     pub noinline fn checkStringLen(self: *const Storage, node: Node) error{StringTooLong}!void {
         const len = switch (node) {
