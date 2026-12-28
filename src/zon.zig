@@ -71,7 +71,7 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn emitBool(self: *Self, value: bool) !void {
-            try self.low.writer.print("{}", .{value});
+            if (value) try bulk.writeConstant(self.low.writer, "true") else try bulk.writeConstant(self.low.writer, "false");
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -233,7 +233,7 @@ fn writeLiteral(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!v
     var start: usize = 0;
     var at: usize = 0;
     while (true) {
-        const special = bulk.findLiteralSpecial(value, at);
+        const special = bulk.findStop(.literal, value, at);
         at = keptSequencesEnd(value, special);
         if (at != special) continue;
         if (at == value.len) break;

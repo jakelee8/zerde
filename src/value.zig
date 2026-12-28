@@ -11,6 +11,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const bulk = @import("bulk.zig");
+const number_text = @import("number_text.zig");
 const document = @import("document.zig");
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
@@ -380,7 +381,7 @@ fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize, comptime encodi
     switch (value) {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
+        .integer => |n| try number_text.writeDecimal(writer, n),
         .float => |n| {
             // With a point or an exponent, so that it reads back as a float.
             if (!std.math.isFinite(n)) return error.NonFiniteFloat;
@@ -467,7 +468,7 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize, comptime w
     switch (value) {
         .null => try writer.writeAll("null"),
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
+        .integer => |n| try number_text.writeDecimal(writer, n),
         .float => |n| try yaml_format.writeFloat(writer, n),
         .string => |s| try yaml_format.writeQuotedString(writer, s.bytes),
         .timestamp => |time| {
@@ -600,7 +601,7 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
     switch (value) {
         .null => return error.TomlNullUnsupported,
         .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
+        .integer => |n| try number_text.writeDecimal(writer, n),
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
         .timestamp => |time| try toml_format.writeTimestamp(writer, time),
@@ -718,7 +719,7 @@ fn writeZon(writer: *std.Io.Writer, value: Value) !void {
 fn writeZonValue(serializer: *std.zon.Serializer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try serializer.writer.writeAll("null"),
-        .bool => |bool_value| try serializer.writer.print("{}", .{bool_value}),
+        .bool => |bool_value| if (bool_value) try bulk.writeConstant(serializer.writer, "true") else try bulk.writeConstant(serializer.writer, "false"),
         .integer => |integer_value| try serializer.int(integer_value),
         .float => |float_value| if (std.math.isFinite(float_value)) {
             // With a point or an exponent, so that it reads back as a float.

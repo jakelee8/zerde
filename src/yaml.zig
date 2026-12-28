@@ -12,6 +12,7 @@ const meta = @import("meta.zig");
 const read_impl = @import("yaml_read.zig");
 const json_format = @import("json.zig");
 const bulk = @import("bulk.zig");
+const number_text = @import("number_text.zig");
 const document = @import("document.zig");
 const float_text = @import("float_text.zig");
 const root = @import("root.zig");
@@ -159,7 +160,7 @@ pub fn YamlSerializer(comptime Config: type) type {
             frame.first_field_written = true;
 
             if (comptime isPlainName(name)) {
-                try self.writer.writeAll(name ++ ":");
+                try bulk.writeConstant(self.writer, name ++ ":");
             } else {
                 try writeKey(self.writer, name);
                 try self.writer.writeByte(':');
@@ -295,7 +296,7 @@ const InlineSerializer = struct {
     }
 
     pub fn emitBool(self: *Self, value: bool) !void {
-        try self.writer.writeAll(if (value) "true" else "false");
+        if (value) try bulk.writeConstant(self.writer, "true") else try bulk.writeConstant(self.writer, "false");
     }
 
     pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -318,7 +319,7 @@ const InlineSerializer = struct {
 
     pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
         _ = Child;
-        if (index != 0) try self.writer.writeAll(", ");
+        if (index != 0) try bulk.writeConstant(self.writer, ", ");
     }
 
     pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
@@ -384,7 +385,7 @@ fn isInlineSequenceElementType(comptime T: type) bool {
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     // Checked, not converted: the text of a 128-bit integer takes several times as long to make.
     _ = std.math.cast(i128, value) orelse return error.IntegerOverflow;
-    try writer.print("{d}", .{value});
+    try number_text.writeDecimal(writer, value);
 }
 
 /// A float as a YAML 1.2 float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits
@@ -399,7 +400,13 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
         try writer.writeAll(if (held < 0) "-.inf" else ".inf");
         return;
     }
-    var buffer: [json_format.float_text_pointed_max]u8 = undefined;
+    const max = json_format.float_text_pointed_max;
+    // Straight into the writer's buffer where the longest text has room.
+    if (writer.buffer.len - writer.end >= max) {
+        writer.end += json_format.floatTextPointed(writer.buffer[writer.end..][0..max], held).len;
+        return;
+    }
+    var buffer: [max]u8 = undefined;
     try writer.writeAll(json_format.floatTextPointed(&buffer, held));
 }
 
@@ -418,18 +425,21 @@ pub fn writeQuotedString(writer: *std.Io.Writer, value: []const u8) !void {
     try writer.writeByte('"');
     var start: usize = 0;
     var index: usize = 0;
-    while (index < value.len) {
+    while (true) {
+        index = bulk.findStop(.yaml, value, index);
+        if (index == value.len) break;
+        // A byte that starts a sequence the scalar holds as it is, or a character that it escapes.
         const escape = escapeAt(value, index) orelse {
             index += 1;
             continue;
         };
         try writer.writeAll(value[start..index]);
         switch (escape.codepoint) {
-            '\\' => try writer.writeAll("\\\\"),
-            '"' => try writer.writeAll("\\\""),
-            '\n' => try writer.writeAll("\\n"),
-            '\r' => try writer.writeAll("\\r"),
-            '\t' => try writer.writeAll("\\t"),
+            '\\' => try bulk.writeConstant(writer, "\\\\"),
+            '"' => try bulk.writeConstant(writer, "\\\""),
+            '\n' => try bulk.writeConstant(writer, "\\n"),
+            '\r' => try bulk.writeConstant(writer, "\\r"),
+            '\t' => try bulk.writeConstant(writer, "\\t"),
             0...8, 11, 12, 14...31, 127 => try writer.print("\\x{x:0>2}", .{escape.codepoint}),
             else => try writer.print("\\u{x:0>4}", .{escape.codepoint}),
         }
@@ -517,15 +527,15 @@ fn isPlainScalarString(value: []const u8) bool {
     // The merge key of YAML 1.1.
     if (std.mem.eql(u8, value, "<<")) return false;
 
-    for (value, 0..) |char, index| {
-        switch (char) {
-            'a'...'z', 'A'...'Z', '0'...'9', ' ', '-', '_', '.', '/' => {},
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        index = bulk.findStop(.yaml_plain, value, index);
+        if (index == value.len) return true;
+        switch (value[index]) {
             ',', '[', ']', '{', '}', '#', ':' => return false,
             else => if (escapeAt(value, index) != null) return false,
         }
     }
-
-    return true;
 }
 
 test "serialize and parse struct to yaml" {

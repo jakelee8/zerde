@@ -338,6 +338,37 @@ test "a whole write puts out a ZON literal the same through a writer of every bu
     try expectThroughBuffers(zerde.zon, @as([]const u8, value), "\"" ++ text ++ "\"", .{});
 }
 
+test "a whole write puts out TOML, YAML and JSON numbers the same through a writer of every buffer size" {
+    const Kind = enum { plain, @"two \"words\"" };
+    const Doc = struct {
+        name: []const u8,
+        on: bool,
+        off: bool,
+        kind: Kind,
+        other: Kind,
+        counts: []const i64,
+        ratio: f64,
+        @"odd key": u8,
+    };
+    const value: Doc = .{
+        .name = "a \"b\"\x7f, then text that runs on past a small buffer \u{2028}",
+        .on = true,
+        .off = false,
+        .kind = .plain,
+        .other = .@"two \"words\"",
+        .counts = &.{ 0, 7, 10, -10, 100, 1234567, std.math.minInt(i64) },
+        .ratio = -0.000125,
+        .@"odd key" = 200,
+    };
+    try expectThroughBuffers(zerde.toml, value, "name = \"a \\\"b\\\"\\u007f, then text that runs on past a small buffer \u{2028}\"\n" ++
+        "on = true\noff = false\nkind = \"plain\"\nother = \"two \\\"words\\\"\"\n" ++
+        "counts = [0, 7, 10, -10, 100, 1234567, -9223372036854775808]\nratio = -0.000125\n\"odd key\" = 200\n", .{});
+    try expectThroughBuffers(zerde.yaml, value, "name: \"a \\\"b\\\"\\x7f, then text that runs on past a small buffer \\u2028\"\n" ++
+        "\"on\": true\n\"off\": false\nkind: plain\nother: \"two \\\"words\\\"\"\n" ++
+        "counts: [ 0, 7, 10, -10, 100, 1234567, -9223372036854775808 ]\nratio: -0.000125\n\"odd key\": 200", .{});
+    try expectThroughBuffers(zerde.json, blob(&.{ 0, 9, 10, 99, 100, 101, 255 }), "[0,9,10,99,100,101,255]", .{ .bytes = .list });
+}
+
 // ---- hooks and value writers ------------------------------------------------------------------------------------------
 
 const Hooked = struct {

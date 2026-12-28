@@ -181,25 +181,27 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
 
         pub fn emitNull(self: *Self) !void {
             _ = self.cfg;
-            try self.writer.writeAll("null");
+            try bulk.writeConstant(self.writer, "null");
         }
 
         pub fn emitBool(self: *Self, value: bool) !void {
             if (value) {
-                try self.writer.writeAll("true");
+                try bulk.writeConstant(self.writer, "true");
             } else {
-                try self.writer.writeAll("false");
+                try bulk.writeConstant(self.writer, "false");
             }
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
             if (comptime canonical) return writeCanonicalInteger(self.writer, value);
-            try self.writer.print("{}", .{value});
+            try number_text.writeDecimal(self.writer, value);
         }
 
         /// An integer under the serde option `int_text`: a string of its digits, which is canonical for every value.
         pub fn emitIntegerText(self: *Self, value: anytype) !void {
-            try self.writer.print("\"{}\"", .{value});
+            try self.writer.writeByte('"');
+            try number_text.writeDecimal(self.writer, value);
+            try self.writer.writeByte('"');
         }
 
         /// JSON has no NaN or infinity (RFC 8259 §6), so a float that is neither finite is
@@ -230,7 +232,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             if (comptime @typeInfo(E).@"enum".mode == .nonexhaustive) {
                 try writeEscapedString(self.writer, @tagName(value));
             } else switch (value) {
-                inline else => |tag| try self.writer.writeAll(comptime quotedName(@tagName(tag))),
+                inline else => |tag| try bulk.writeConstant(self.writer, comptime quotedName(@tagName(tag))),
             }
         }
 
@@ -368,7 +370,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             _ = Parent;
             _ = FieldType;
             try self.separate(.object);
-            try self.writer.writeAll(comptime quotedName(name) ++ ":");
+            try bulk.writeConstant(self.writer, comptime quotedName(name) ++ ":");
             return true;
         }
 
@@ -1234,7 +1236,7 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
             } else if (self.canonical) {
                 try writeCanonicalInteger(self.writer, value);
             } else {
-                try self.writer.print("{}", .{value});
+                try number_text.writeDecimal(self.writer, value);
             }
             self.afterValue();
         }
@@ -1497,7 +1499,7 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
             } else {
                 try self.room(std.fmt.count("{}", .{value}) + 1);
                 const out = self.sink();
-                out.print("{}", .{value}) catch |err| return self.failed(out, err);
+                number_text.writeDecimal(out, value) catch |err| return self.failed(out, err);
             }
             try self.afterValue();
         }
@@ -1918,23 +1920,20 @@ pub const float_text_max = 64;
 /// written as `-0`, which reads back as negative zero, where ECMAScript writes `0`. The text is in `buffer`; a value that is
 /// not finite is Zig's `nan`/`inf`, which callers refuse before.
 pub fn floatText(buffer: *[float_text_max]u8, value: anytype) []const u8 {
-    var scientific: [std.fmt.float.min_buffer_size]u8 = undefined;
-    const rendered = std.fmt.float.render(&scientific, value, .{}) catch unreachable;
-    if (!std.math.isFinite(value)) {
-        @memcpy(buffer[0..rendered.len], rendered);
-        return buffer[0..rendered.len];
-    }
+    const held = if (@TypeOf(value) == comptime_float) @as(f128, value) else value;
+    const T = @TypeOf(held);
+    if (!std.math.isFinite(held)) return std.fmt.float.render(buffer, held, .{}) catch unreachable;
+    // The shortest digits and the exponent that `std.fmt.float.render` lays out as scientific text, taken as they are.
+    const Wide = if (@bitSizeOf(T) <= 64) u64 else u128;
+    const tables = if (Wide == u128) &std.fmt.float.Backend128_Tables else if (builtin.mode == .small) &std.fmt.float.Backend64_TablesSmall else &std.fmt.float.Backend64_TablesFull;
+    const bits: @Int(.unsigned, @bitSizeOf(T)) = @bitCast(held);
+    const explicit_leading_bit = std.math.floatMantissaBits(T) != std.math.floatFractionalBits(T);
+    const decimal = std.fmt.float.binaryToDecimal(Wide, bits, std.math.floatMantissaBits(T), std.math.floatExponentBits(T), explicit_leading_bit, tables);
     var digits: [48]u8 = undefined;
-    var count: usize = 0;
-    var at: usize = 0;
-    const negative = rendered[0] == '-';
-    if (negative) at = 1;
-    while (rendered[at] != 'e') : (at += 1) {
-        if (rendered[at] == '.') continue;
-        digits[count] = rendered[at];
-        count += 1;
-    }
-    const exponent = std.fmt.parseInt(i32, rendered[at + 1 ..], 10) catch unreachable;
+    const count: usize = if (decimal.mantissa == 0) 1 else @as(usize, std.math.log10_int(decimal.mantissa)) + 1;
+    number_text.fillDigits(digits[0..count], decimal.mantissa);
+    const negative = decimal.sign;
+    const exponent: i32 = decimal.exponent + @as(i32, @intCast(count)) - 1;
     // `point` digits come before the decimal point.
     const point: i32 = exponent + 1;
     const k: i32 = @intCast(count);
@@ -2062,7 +2061,7 @@ fn canonicalIntegerText(buffer: *[float_text_max]u8, value: anytype) error{Inexa
 /// An integer as a canonical write puts it out; see `canonicalIntegerText`.
 fn writeCanonicalInteger(writer: *std.Io.Writer, value: anytype) !void {
     var buffer: [float_text_max]u8 = undefined;
-    if (try canonicalIntegerText(&buffer, value)) |text| try writer.writeAll(text) else try writer.print("{}", .{value});
+    if (try canonicalIntegerText(&buffer, value)) |text| try writer.writeAll(text) else try number_text.writeDecimal(writer, value);
 }
 
 /// Checks that `bytes` is one JSON text in canonical form (RFC 8785): exactly the bytes that a canonical write puts out. It
@@ -2232,8 +2231,8 @@ fn unpadded(text: []const u8) error{InvalidBytes}![]const u8 {
 pub fn writeByteArray(writer: *std.Io.Writer, value: []const u8, comptime separator: []const u8) !void {
     try writer.writeByte('[');
     for (value, 0..) |byte, index| {
-        if (index != 0) try writer.writeAll(separator);
-        try writer.print("{}", .{byte});
+        if (index != 0) try bulk.writeConstant(writer, separator);
+        try number_text.writeDecimal(writer, byte);
     }
     try writer.writeByte(']');
 }
@@ -2298,7 +2297,7 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
         w.end += 1;
         state.started = true;
     }
-    bulk.escapeSome(w, value, &state.at);
+    bulk.escapeSome(.string, w, value, &state.at);
     if (state.at < value.len or w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
     w.end += 1;
@@ -2336,7 +2335,9 @@ fn writeByteArrayPart(w: *std.Io.Writer, value: []const u8, state: *typed.TextSt
         var item: [4]u8 = undefined;
         const comma: usize = @intFromBool(state.at != 0);
         item[0] = ',';
-        const len = comma + std.fmt.printInt(item[comma..], value[state.at], 10, .lower, .{});
+        const byte = value[state.at];
+        const len: usize = comma + @as(usize, if (byte >= 100) 3 else if (byte >= 10) 2 else 1);
+        number_text.fillDigits(item[comma..len], byte);
         if (w.buffer.len - w.end < len) return error.WindowFull;
         @memcpy(w.buffer[w.end..][0..len], item[0..len]);
         w.end += len;
@@ -2382,7 +2383,7 @@ fn escapedLen(value: []const u8) usize {
 /// A string literal for text already known to be UTF-8.
 fn writeQuoted(writer: *std.Io.Writer, bytes: []const u8) !void {
     try writer.writeByte('"');
-    try bulk.writeEscaped(writer, bytes);
+    try bulk.writeEscaped(.string, writer, bytes);
     try writer.writeByte('"');
 }
 

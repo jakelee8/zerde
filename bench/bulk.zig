@@ -169,7 +169,7 @@ fn validateStd(bytes: []const u8, _: *std.Io.Writer) anyerror!usize {
 }
 
 fn escapeBulk(bytes: []const u8, sink: *std.Io.Writer) anyerror!usize {
-    try zerde.bulk.writeEscaped(sink, bytes);
+    try zerde.bulk.writeEscaped(.string, sink, bytes);
     return sink.end;
 }
 

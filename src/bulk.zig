@@ -1,4 +1,4 @@
-//! Scans over runs of bytes for the string paths of the JSON, CBOR and ZON backends.
+//! Scans over runs of bytes for the string paths of the JSON, CBOR, TOML, YAML and ZON backends.
 //!
 //! The word versions use 64-bit integer operations only, so they behave the same on every target and
 //! need no SIMD: a WebAssembly build without `simd128` gets their speedup. Where the target has
@@ -26,19 +26,46 @@ fn hasBelow(word: u64, comptime limit: u8) bool {
 /// is: `"`, `\` or a control character below 0x20. `bytes.len` when there is none. It looks at a
 /// vector of bytes at a time where the target has vectors, and a word at a time elsewhere.
 pub fn findStringSpecial(bytes: []const u8, from: usize) usize {
-    var unused = false;
-    return findSpecial(false, .string, bytes, from, &unused);
+    return findStop(.string, bytes, from);
 }
 
-/// `findStringSpecial` for a ZON literal, which also escapes 0x7f and decodes what is not ASCII: the first byte at or
-/// after `from` that is not printable ASCII, or is `"` or `\`.
-pub fn findLiteralSpecial(bytes: []const u8, from: usize) usize {
+/// `findStringSpecial` with the stops of another kind of string.
+pub fn findStop(comptime stops: Stops, bytes: []const u8, from: usize) usize {
     var unused = false;
-    return findSpecial(false, .literal, bytes, from, &unused);
+    return findSpecial(false, stops, bytes, from, &unused);
 }
 
-/// Which bytes a scan stops at: `"`, `\` and those below 0x20 in both; 0x7f and above too in a ZON literal.
-pub const Stops = enum { string, literal };
+/// Which bytes a scan stops at. Each kind stops at `"`, `\` and the bytes below 0x20.
+pub const Stops = enum {
+    /// A JSON string.
+    string,
+    /// A ZON literal, which also escapes 0x7f and decodes what is not ASCII: 0x7f and all above.
+    literal,
+    /// A TOML basic string, which also escapes 0x7f.
+    toml,
+    /// A YAML double-quoted scalar, which also escapes 0x7f and some code points whose UTF-8 starts 0xc2, 0xe2 or 0xef.
+    yaml,
+    /// What a YAML plain scalar cannot hold without a look: the stops of `yaml` and `,`, `[`, `]`, `{`, `}`, `#` and `:`.
+    yaml_plain,
+
+    /// The single bytes a kind stops at beside the common ones.
+    fn more(comptime stops: Stops) []const u8 {
+        return switch (stops) {
+            .string, .literal => "",
+            .toml => "\x7f",
+            .yaml => "\x7f\xc2\xe2\xef",
+            .yaml_plain => "\x7f\xc2\xe2\xef,[]{}#:",
+        };
+    }
+
+    /// Whether a scan of this kind stops at `c`.
+    inline fn at(comptime stops: Stops, c: u8) bool {
+        if (c == '"' or c == '\\' or c < 0x20) return true;
+        if (stops == .literal) return c >= 0x7f;
+        inline for (comptime stops.more()) |byte| if (c == byte) return true;
+        return false;
+    }
+};
 
 /// `findStringSpecial` that also sets `high` when a byte from `from` to the one it returns is 0x80 or above: a run
 /// with none is ASCII, which needs no UTF-8 check. It may set `high` for a byte a little past the one it returns,
@@ -91,7 +118,9 @@ inline fn vectorStep(comptime width: usize, comptime note_high: bool, comptime s
     const chunk: Vector = bytes[i..][0..width].*;
     if (note_high and @reduce(.Or, chunk >= @as(Vector, @splat(0x80)))) high.* = true;
     const special = (chunk == @as(Vector, @splat('"'))) | (chunk == @as(Vector, @splat('\\'))) | (chunk < @as(Vector, @splat(0x20)));
-    const stop = if (stops == .literal) special | (chunk >= @as(Vector, @splat(0x7f))) else special;
+    var stop = special;
+    if (stops == .literal) stop |= chunk >= @as(Vector, @splat(0x7f));
+    inline for (comptime stops.more()) |byte| stop |= chunk == @as(Vector, @splat(byte));
     if (comptime builtin.cpu.arch.endian() == .little) {
         // The lanes as the bits of one integer, the first lane lowest: `std.simd.firstTrue` takes a horizontal
         // minimum instead, which at 64 lanes (AVX-512) costs more than the scan.
@@ -109,9 +138,24 @@ pub fn findStringSpecialWords(comptime note_high: bool, comptime stops: Stops, b
         if (hasZero(word ^ (ones * '"')) or hasZero(word ^ (ones * '\\')) or hasBelow(word, 0x20)) break;
         // A byte of 0x7f or above has its high bit set, or gets it from the one added.
         if (stops == .literal and (word | (word +% ones)) & highs != 0) break;
+        var more = false;
+        inline for (comptime stops.more()) |byte| more = more or hasZero(word ^ (ones * byte));
+        if (more) break;
         if (note_high and word & highs != 0) high.* = true;
     }
     return findSpecialBytes(note_high, stops, bytes, i, high);
+}
+
+/// Whether a scan of a kind stops at each byte.
+fn StopTable(comptime stops: Stops) type {
+    return struct {
+        const at: [256]bool = blk: {
+            @setEvalBranchQuota(10_000);
+            var table: [256]bool = undefined;
+            for (&table, 0..) |*stop, byte| stop.* = stops.at(byte);
+            break :blk table;
+        };
+    };
 }
 
 /// The scan a byte at a time, for what is left after the wide steps.
@@ -120,8 +164,7 @@ fn findSpecialBytes(comptime note_high: bool, comptime stops: Stops, bytes: []co
     while (i < bytes.len) : (i += 1) {
         const c = bytes[i];
         if (note_high and c >= 0x80) high.* = true;
-        if (c == '"' or c == '\\' or c < 0x20) return i;
-        if (stops == .literal and c >= 0x7f) return i;
+        if (StopTable(stops).at[c]) return i;
     }
     return bytes.len;
 }
@@ -212,20 +255,29 @@ pub fn validUtf8Words(bytes: []const u8) bool {
     }
 }
 
-/// Writes `bytes` as the characters of a JSON string (no quotes): runs that need no escape go out as they
+/// `writeAll` of a text that is known when the code is compiled: with room it is a store, where `writeAll` calls
+/// `memcpy` for it.
+pub inline fn writeConstant(writer: *std.Io.Writer, comptime text: []const u8) std.Io.Writer.Error!void {
+    if (writer.buffer.len - writer.end < text.len) return writer.writeAll(text);
+    writer.buffer[writer.end..][0..text.len].* = text[0..text.len].*;
+    writer.end += text.len;
+}
+
+/// Writes `bytes` as the characters of a JSON string, or with `stops` `.toml` of a TOML basic string, which also
+/// escapes 0x7f (no quotes): runs that need no escape go out as they
 /// are, and the rest as `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t` or `\u00xx`. The output is
 /// what `std.json.Stringify.encodeJsonStringChars` writes. The text goes straight into the writer's spare
 /// buffer (`escapeSome`). The first run, and what finds less than six bytes of room there, goes through
 /// `writeAll`, which drains the writer.
-pub fn writeEscaped(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
+pub fn writeEscaped(comptime stops: Stops, writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
     // Most text needs no escape: it is one run, and `writeAll` takes it with no step of the loop.
-    var at = findStringSpecial(bytes, 0);
+    var at = findStop(stops, bytes, 0);
     try writer.writeAll(bytes[0..at]);
     while (at < bytes.len) {
-        escapeSome(writer, bytes, &at);
+        escapeSome(stops, writer, bytes, &at);
         if (at == bytes.len) return;
         // Less than six bytes of room: the next run or escape goes through `writeAll`.
-        const special = findStringSpecial(bytes, at);
+        const special = findStop(stops, bytes, at);
         if (special > at) {
             try writer.writeAll(bytes[at..special]);
             at = special;
@@ -241,13 +293,13 @@ pub fn writeEscaped(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Err
 /// takes a step only while six bytes are left, which hold any escape. A step is the plain bytes up to the next
 /// special one, cut where the buffer ends, and that byte's escape. It moves `at` past what went in. A whole write
 /// and a write in windows both put text out through this.
-pub fn escapeSome(w: *std.Io.Writer, value: []const u8, at: *usize) void {
+pub fn escapeSome(comptime stops: Stops, w: *std.Io.Writer, value: []const u8, at: *usize) void {
     while (at.* < value.len) {
         const room = w.buffer.len - w.end;
         if (room < 6) return;
         // The scan stops where the buffer does, so a window costs its own size.
         const scanned = @min(value.len, at.* + room);
-        const special = findStringSpecial(value[0..scanned], at.*);
+        const special = findStop(stops, value[0..scanned], at.*);
         if (special > at.*) {
             @memcpy(w.buffer[w.end..][0 .. special - at.*], value[at.*..special]);
             w.end += special - at.*;
@@ -259,7 +311,7 @@ pub fn escapeSome(w: *std.Io.Writer, value: []const u8, at: *usize) void {
     }
 }
 
-/// The escape of byte `c` (a `"`, a `\` or a control character) as the characters of a JSON string,
+/// The escape of byte `c` (a `"`, a `\`, a control character or 0x7f) as the characters of a JSON string,
 /// written to the start of `out`; how many bytes it is.
 pub fn escapeInto(out: *[6]u8, c: u8) usize {
     const hex = "0123456789abcdef";
@@ -285,8 +337,14 @@ pub fn escapeInto(out: *[6]u8, c: u8) usize {
 }
 
 fn referenceSpecial(comptime stops: Stops, bytes: []const u8, from: usize) usize {
+    const also = switch (stops) {
+        .string, .literal => "",
+        .toml => "\x7f",
+        .yaml => "\x7f\xc2\xe2\xef",
+        .yaml_plain => "\x7f\xc2\xe2\xef,[]{}#:",
+    };
     for (bytes[from..], from..) |c, i| {
-        if (c == '"' or c == '\\' or c < 0x20 or (stops == .literal and c >= 0x7f)) return i;
+        if (c == '"' or c == '\\' or c < 0x20 or (stops == .literal and c >= 0x7f) or std.mem.indexOfScalar(u8, also, c) != null) return i;
     }
     return bytes.len;
 }
@@ -372,7 +430,7 @@ test "findStringSpecial matches the byte-wise scan at every position and length,
     try expectFinder(TwoStage(64, false).find, false, two_stage_len);
 }
 
-test "findLiteralSpecial matches the byte-wise scan for every byte at every position, whichever way it scans" {
+test "findStop matches the byte-wise scan for each kind of string and every byte at every position, whichever way it scans" {
     var buffer: [two_stage_len]u8 = @splat('a');
     var unused = false;
     for (0..256) |byte| {
@@ -380,11 +438,13 @@ test "findLiteralSpecial matches the byte-wise scan for every byte at every posi
             buffer[position] = @intCast(byte);
             defer buffer[position] = 'a';
             for ([_]usize{ 0, 1, position, position + 1 }) |from| {
-                const expected = referenceSpecial(.literal, &buffer, from);
-                try std.testing.expectEqual(expected, findLiteralSpecial(&buffer, from));
-                try std.testing.expectEqual(expected, findStringSpecialWords(false, .literal, &buffer, from, &unused));
-                try std.testing.expectEqual(expected, findStringSpecialVector(16, false, .literal, &buffer, from, &unused));
-                try std.testing.expectEqual(expected, findStringSpecialTwoStage(64, false, .literal, &buffer, from, &unused));
+                inline for (std.enums.values(Stops)) |stops| {
+                    const expected = referenceSpecial(stops, &buffer, from);
+                    try std.testing.expectEqual(expected, findStop(stops, &buffer, from));
+                    try std.testing.expectEqual(expected, findStringSpecialWords(false, stops, &buffer, from, &unused));
+                    try std.testing.expectEqual(expected, findStringSpecialVector(16, false, stops, &buffer, from, &unused));
+                    try std.testing.expectEqual(expected, findStringSpecialTwoStage(64, false, stops, &buffer, from, &unused));
+                }
             }
         }
     }
@@ -487,7 +547,7 @@ test "writeEscaped writes what the standard library writes" {
         out.clearRetainingCapacity();
         expected.clearRetainingCapacity();
         const text = [_]u8{ 'a', byte, 'b' };
-        try writeEscaped(&out.writer, &text);
+        try writeEscaped(.string, &out.writer, &text);
         try std.json.Stringify.encodeJsonStringChars(&text, .{}, &expected.writer);
         try std.testing.expectEqualStrings(expected.written(), out.written());
     }
@@ -495,12 +555,12 @@ test "writeEscaped writes what the standard library writes" {
     const text = "A \"quoted\" word, a back\\slash,\nnew line\ttab\x01\x1f\x7f and h\xc3\xa9llo \xe2\x82\xac, then plain text for a while ......................\"\"\"\\\\\n\n";
     out.clearRetainingCapacity();
     expected.clearRetainingCapacity();
-    try writeEscaped(&out.writer, text);
+    try writeEscaped(.string, &out.writer, text);
     try std.json.Stringify.encodeJsonStringChars(text, .{}, &expected.writer);
     try std.testing.expectEqualStrings(expected.written(), out.written());
     // And empty.
     out.clearRetainingCapacity();
-    try writeEscaped(&out.writer, "");
+    try writeEscaped(.string, &out.writer, "");
     try std.testing.expectEqualStrings("", out.written());
 }
 
@@ -512,21 +572,21 @@ test "writeEscaped fills the spare room of the writer exactly, and falls back wh
     // A buffer of exactly the output: the last escapes do not have six bytes of room and must not overrun.
     var exact: [64]u8 = undefined;
     var writer = std.Io.Writer.fixed(exact[0..expected.written().len]);
-    try writeEscaped(&writer, text);
+    try writeEscaped(.string, &writer, text);
     try std.testing.expectEqualStrings(expected.written(), writer.buffered());
     // One byte less is an error, not a write past the buffer.
     var short = std.Io.Writer.fixed(exact[0 .. expected.written().len - 1]);
-    try std.testing.expectError(error.WriteFailed, writeEscaped(&short, text));
+    try std.testing.expectError(error.WriteFailed, writeEscaped(.string, &short, text));
     // A buffer too small to hold an escape at all drains as it goes.
     var sink: [3]u8 = undefined;
     var counting = std.Io.Writer.Discarding.init(&sink);
-    try writeEscaped(&counting.writer, text);
+    try writeEscaped(.string, &counting.writer, text);
     try std.testing.expectEqual(@as(u64, expected.written().len), counting.fullCount() + counting.writer.end);
     // Output already in the buffer is kept in front of the escape.
     var prefixed: [64]u8 = undefined;
     var after = std.Io.Writer.fixed(&prefixed);
     try after.writeAll("pre:");
-    try writeEscaped(&after, "\"x\n");
+    try writeEscaped(.string, &after, "\"x\n");
     try std.testing.expectEqualStrings("pre:\\\"x\\n", after.buffered());
 }
 
