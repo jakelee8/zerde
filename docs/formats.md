@@ -17,6 +17,17 @@ try zerde.serializeWith(zerde.cbor, &out.writer, spec, .{}, zerde.cbor.WriteConf
 try zerde.serializeWith(zerde.json, &out.writer, record, .{ .bytes = .base64 }, .{});
 ```
 
+## What a format cannot hold
+
+Where the declared type shows that a format can never write or read a value, the call is a compile error:
+
+- A TOML or BSON document is a table at its root. A root type that is never one is refused: a scalar, a list, an array, a `Timestamp`, a `ByteString`, an item of a format such as `bson.ObjectId`, a union without a payload, and an optional of any of these. A struct by position is written as an array, so only its read takes it at the root, from a table.
+- CBOR, MessagePack, BSON and the binary format hold no float wider than 64 bits, so a read and a write of an `f80`, an `f128`, or a `c_longdouble` of that width are refused. Convert it to `f64`, or keep it as text.
+- A struct field name that is not UTF-8 is refused by every format with names. BSON refuses a name that holds a NUL byte, and ZON one that does or is empty.
+- In TOML, which has no null, a field of an untagged union whose only variant takes null is refused in a write, as is a field of the type `[0]T` with a struct `T`, which would be an empty array of tables.
+
+A type whose value decides keeps the run-time error: a `zerde.Value`, a tagged union with variants with and without payloads, an untagged union with a variant that is a table, and an optional of a table. The write is then `error.TomlInvalidTopLevelType` or `error.BsonRootMustBeDocument`, and `error.TomlNullUnsupported` for a null in TOML.
+
 ## What the CBOR and JSON readers accept
 
 Both readers accept the well-formed forms of their format that a typed value can hold, whatever encoding the encoder chose. For CBOR (RFC 8949 §5.3) these are non-minimal heads, any float width, unsorted maps, and indefinite-length arrays, maps and strings. Reading does not change what a value writes as, so output stays deterministic. The readers do **not** accept every well-formed input. They refuse:
