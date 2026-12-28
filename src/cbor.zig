@@ -1233,11 +1233,21 @@ pub fn CborDeserializer(comptime Config: type) type {
 
         fn peekHeaderAt(self: *Self, offset: usize) !Header {
             var cursor = offset;
-            while (true) {
-                const header = try parseHeader(self.input, &cursor);
-                if (header.major != 6) return header;
+            const header = try parseHeader(self.input, &cursor);
+            if (header.major != 6) return header;
+            return self.peekTagged(header, cursor);
+        }
+
+        /// `peekHeaderAt` behind `tag`, whose end is `after`. Not inline: with this loop and the call of `taggedBytes` in it, the
+        /// peek is not inlined into the typed read, which then takes more cycles for each optional field.
+        noinline fn peekTagged(self: *Self, tag: Header, after: usize) !Header {
+            var header = tag;
+            var cursor = after;
+            while (header.major == 6) {
                 if (header.value != self_described_tag) return self.taggedBytes(header, cursor);
+                header = try parseHeader(self.input, &cursor);
             }
+            return header;
         }
 
         /// The byte string that tag 64 at `cursor` is around, which is a byte string to a byte field, except in a strict read;

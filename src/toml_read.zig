@@ -383,8 +383,17 @@ const Parser = struct {
         const array = try self.storage.newArray();
         const inner = try self.open(depth);
         while (!self.take(']')) {
-            try self.storage.addItem(array, try self.parseValue(inner));
+            const item = try self.parseValue(inner);
+            // Out of line: with the limit checks in this loop, the compiler makes a read of short arrays take more cycles.
+            try @call(.never_inline, document.Storage.admitItem, .{ self.storage, item });
             try self.endItem(']');
+            // `endItem` stops at the next item or at the `]`. An array stays open under another one only at an item that is a
+            // container, so with room taken ahead of other items alone, a nest that breaks off holds the room of one in each.
+            const more = switch (self.peek() orelse ']') {
+                ']', '[', '{' => false,
+                else => true,
+            };
+            try self.storage.appendItem(array, item, more);
         }
         return array;
     }
@@ -704,6 +713,41 @@ const Parser = struct {
         return self.index >= self.input.len;
     }
 };
+
+test "a toml array takes the room of one item, or at once the room of several" {
+    // With `resize_fail_index` 0 a list that grows is moved, and what it held is freed.
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    var several = try sliceDeserializer(failing.allocator(), "a = [1, 2]\n", .{});
+    defer several.deinit(failing.allocator());
+    try std.testing.expectEqual(0, failing.deallocations);
+
+    var one = try sliceDeserializer(std.testing.allocator, "a = [1]\nb = [1, # the last\n]\n", .{});
+    defer one.deinit(std.testing.allocator);
+    for (one.root.table.entries.items) |entry| try std.testing.expectEqual(1, entry.value.array.items.capacity);
+}
+
+test "a toml nest that breaks off holds the room of one item in each array" {
+    inline for (.{ "[1, ", "[1, {b = " }) |level| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .resize_fail_index = 0 });
+        const text = comptime nest: {
+            var text: []const u8 = "a = ";
+            for (0..40) |_| text = text ++ level;
+            break :nest text;
+        };
+        try std.testing.expectError(error.UnexpectedEndOfInput, sliceDeserializer(failing.allocator(), text, .{}));
+        // A list, its one item and, for an inline table, the table and its member.
+        const each = @sizeOf(Array) + @sizeOf(Node) + if (level.len > 4) @sizeOf(Table) + @sizeOf(document.Entry) else 0;
+        try std.testing.expect(failing.allocated_bytes < 40 * each + 4 * each);
+    }
+    // At the end of the input no item follows the comma, so the array takes what it takes where `]` does.
+    var whole: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    var closed = try sliceDeserializer(whole.allocator(), "a = [1, ]", .{});
+    defer closed.deinit(whole.allocator());
+    var cut: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .resize_fail_index = 0 });
+    try std.testing.expectError(error.UnexpectedEndOfInput, sliceDeserializer(cut.allocator(), "a = [1, ", .{}));
+    // The whole document holds one thing more, the member `a`.
+    try std.testing.expectEqual(whole.allocated_bytes, cut.allocated_bytes + @sizeOf(document.Entry));
+}
 
 test "parseSliceAliased reuses toml string bytes from input" {
     const Example = struct {

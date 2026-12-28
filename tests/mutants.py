@@ -1874,7 +1874,7 @@ MUTANTS = [
     ('zon_read.zig', 'if (braces > max_depth or foreign > max_nesting) {', 'if (braces > max_nesting or foreign > max_nesting) {'),
     ('document.zig', 'if (key.bytes.len > self.max_string_len) return error.StringTooLong;', ''),
     ('document.zig', 'try self.checkStringLen(value);', ''),
-    ('document.zig', 'if (self.max_string_len != std.math.maxInt(usize)) try self.checkStringLen(item);', ''),
+    ('document.zig', 'if (self.max_string_len != std.math.maxInt(usize)) try self.checkStringLen(item);', '_ = item;'),
     ('document.zig', '.bool_word => |word| word.text.len,', '.bool_word => return,'),
     ('document.zig', '.datetime => |time| if (time.offset) return else time.text.len,', '.datetime => return,'),
     ('document.zig', '.datetime => |time| if (time.offset) return else time.text.len,', '.datetime => |time| time.text.len,'),
@@ -2217,6 +2217,15 @@ MUTANTS = [
     ('typed.zig', 'if (stated < std.math.minInt(i128) or stated > std.math.maxInt(i128)) return', 'if (stated > std.math.maxInt(i128)) return'),
     ('typed.zig', 'if (stated < std.math.minInt(i128) or stated > std.math.maxInt(i128)) return', 'if (stated < std.math.minInt(i128)) return'),
     ('typed.zig', '.min = if (min) |limit| limit else null, .max', '.min = null, .max'),
+    # A TOML array takes the room of one item, or at once that of several, and a CBOR peek goes behind a tag out of line.
+    ('toml_read.zig', "']', '[', '{' => false,", "']', '{' => false,"),
+    ('toml_read.zig', "']', '[', '{' => false,", "']', '[' => false,"),
+    ('toml_read.zig', "self.peek() orelse ']'", "self.peek() orelse '1'"),
+    ('toml_read.zig', 'else => true,\n            };\n            try self.storage.appendItem', 'else => false,\n            };\n            try self.storage.appendItem'),
+    ('document.zig', 'if (more) std.ArrayList', 'if (more and false) std.ArrayList'),
+    ('cbor.zig', 'if (header.major != 6) return header;\n            return self.peekTagged(header, cursor);', 'return header;'),
+    ('cbor.zig', 'while (header.major == 6) {\n                if (header.value != self_described_tag) return self.taggedBytes(header, cursor);', 'while (header.major == 6) {\n                if (header.value != self_described_tag) return header;'),
+    ('cbor.zig', 'header = try parseHeader(self.input, &cursor);\n            }\n            return header;', 'header = try parseHeader(self.input, &cursor);\n                break;\n            }\n            return header;'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the reset of `high` after an escape in the
