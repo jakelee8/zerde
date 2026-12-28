@@ -6,6 +6,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 
 ### Breaking
 
+- `wire.decode`, `wire.encode`, `wire.sizes`, `wire.encodeArenaSize` and `wire.Limited` take `zerde.cbor` or `zerde.json` only, and another format is a compile error that says so. MessagePack, BSON and the binary format compiled, with nothing said about what they did.
 - A read or write that a format can never do, where the declared type shows it, is a compile error (see [What a format cannot hold](docs/formats.md#what-a-format-cannot-hold)). Each compiled before and failed at run time, or wrote text that no read takes:
   - a root of a TOML or BSON document that is never a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`, `error.UnexpectedType`);
   - an `f80` or `f128` in CBOR, MessagePack, BSON or the binary format, in a write (`error.UnsupportedType`) and in a read, which in CBOR, MessagePack and BSON took a narrower number;
@@ -232,8 +233,8 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 
 ### Fixed
 
+- `wire.sizes`, `wire.encodeArenaSize`, `wire.Resumable`, `wire.StreamResumable` and `resumable.Writer` compile for a type that recurses through more than one member, or holds another type twice at many levels; they exceeded the compiler's branch quota. A size charges strings, declared defaults and the literals of a `check`'s rebuild for no more than `max_items` allows, and the strings of a resumable or stream read for no more than its `max_input_bytes`, the default included. So a type whose lists recurse with a `max_len`, which multiplies past any integer, has a size, and other sizes are smaller where the fields' bounds multiply to more than the items allow. A product that neither limit bounds is a compile error.
 - A TOML write of a field of the type `[0]T` with a struct `T` writes `[]`; it gave `error.EmptyTomlArrayOfTables`.
-- `wire.sizes`, `wire.encodeArenaSize`, `wire.Resumable`, `wire.StreamResumable` and `resumable.Writer` compile for a type that recurses through more than one member, or holds another type twice at many levels; they exceeded the compiler's branch quota. Where the `max_len` of a recursive list, multiplied once for each level, is past any integer, a size is what `max_items` and `max_input_bytes` leave, and a compile error where they leave no bound.
 - `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - A resumable write of an integer of more than 64 digits, such as a `u256`, failed near the end of a window with `error.WriteFailed`. `Writer.min_window` holds the widest integer of the schema.
 - An enum with a tag wider than `i128` could not be read back from a number above the largest `i128` (`error.IntegerOverflow`).
