@@ -101,6 +101,10 @@ test "CBOR refuses what is not well-formed" {
     try expectCborError(Probe, error.UnexpectedEndOfInput, &.{ 0xa1, 0x61, 'x' });
     try expectCborError(Probe, error.UnexpectedEndOfInput, &.{ 0xbf, 0x61, 'x', 0x01 });
     try expectCborError(u8, error.TrailingCharacters, &.{ 0x01, 0x02 });
+    // A deserializer asked for a byte string refuses a text string.
+    var text = try zerde.cbor.sliceDeserializer(allocator, &.{ 0x61, 'a' }, .{});
+    defer text.deinit(allocator);
+    try std.testing.expectError(error.UnexpectedType, text.readBytes(allocator));
     // A simple value of 32 or more is well-formed, and skipped.
     _ = try zerde.cbor.parseSlice(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xf8, 0x20 });
 }

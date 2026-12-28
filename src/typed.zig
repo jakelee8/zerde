@@ -2010,10 +2010,9 @@ fn borrowsStrings(deserializer: anytype) bool {
     return @hasDecl(@TypeOf(deserializer.*), "borrowStrings") and deserializer.borrowStrings();
 }
 
-/// The integer of the next number, read as an integer field of type `i128` is: where the format's integer field takes a
-/// whole number in any spelling (JSON, ZON), so does this.
+/// The integer key of a union that the next number is, which CBOR alone carries: a float names no key.
 pub fn readIntegerToken(deserializer: anytype) anyerror!i128 {
-    return readIntOf(i128, deserializer);
+    return decodeIntNumber(i128, try deserializer.readNumber());
 }
 
 /// The integer that the number of an enum `T` is read as: `i128`, so that a number that its tag type does not hold names no

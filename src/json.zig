@@ -2896,7 +2896,6 @@ const Parser = struct {
 
         fn finish(self: *DecodeBase64) BytesError!void {
             if (self.filled != 0) try self.flush();
-            if (self.at != self.dest.len) return error.InvalidBytes;
         }
 
         fn flush(self: *DecodeBase64) BytesError!void {
