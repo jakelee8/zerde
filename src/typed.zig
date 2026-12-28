@@ -193,35 +193,42 @@ pub fn serializeWithin(serializer: anytype, value: anytype, comptime serde_cfg: 
 /// The compile error of a root that is never a table, for a serializer or deserializer type `F` whose documents are one
 /// (`root_is_table`). `direction` is `.read` or `.write`.
 fn assertRoot(comptime F: type, comptime T: type, comptime direction: reflect.Hooks) void {
-    if (@hasDecl(F, "root_is_table") and F.root_is_table and neverTable(T, direction)) {
+    if (@hasDecl(F, "root_is_table") and F.root_is_table and neverTable(T, direction, &.{})) {
         @compileError("the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a " ++ @typeName(T));
     }
 }
 
 /// Whether the declared type alone says that no value of `T` is a table in `direction`. A type whose value decides is not one of
 /// these: an optional of a table, a tagged union with a payload, and `Value`. A type with the hook of the direction is left to
-/// the check of hooks.
-fn neverTable(comptime T: type, comptime direction: reflect.Hooks) bool {
+/// the check of hooks. `seen` has the unions on the way to `T`; one that is met again is left to the walk, which says why no
+/// pointer in an untagged union is followed.
+fn neverTable(comptime T: type, comptime direction: reflect.Hooks, comptime seen: []const type) bool {
     if (hasHook(T, if (direction == .read) "zerdeDecode" else "zerdeEncode")) return false;
     if (meta.isPacked(T)) return true;
     return switch (@typeInfo(T)) {
         .bool, .int, .comptime_int, .float, .comptime_float, .@"enum", .array => true,
-        .optional => |info| neverTable(info.child, direction),
+        .optional => |info| neverTable(info.child, direction, seen),
         .pointer => |info| switch (info.size) {
             .slice => true,
-            .one => neverTable(info.child, direction),
+            .one => neverTable(info.child, direction, seen),
             else => false,
         },
         // A tagged union with a payload is a map of one entry for that variant, and an untagged one is its payload, where a
         // struct by position takes an array alone.
-        .@"union" => |info| info.tag_type != null and for (info.field_types) |Payload| {
-            const table = Payload != void and (meta.unionRepr(T) != .untagged or !(isByPosition(Payload) or neverTable(Payload, direction)));
+        .@"union" => |info| info.tag_type != null and !contains(seen, T) and for (info.field_types) |Payload| {
+            const table = Payload != void and
+                (meta.unionRepr(T) != .untagged or !(isByPosition(Payload) or neverTable(Payload, direction, seen ++ .{T})));
             if (table) break false;
         } else true,
         // A struct by position is written as an array, and read from a map too.
         .@"struct" => T == Timestamp or T == ByteString or isNativeItem(T) or (direction == .write and isByPosition(T)),
         else => false,
     };
+}
+
+fn contains(comptime types: []const type, comptime T: type) bool {
+    for (types) |one| if (one == T) return true;
+    return false;
 }
 
 fn isByPosition(comptime T: type) bool {
@@ -240,17 +247,18 @@ fn assertDeclared(comptime F: type, comptime T: type, comptime cfg: anytype, com
         switch (@typeInfo(T)) {
             .@"struct" => |info| {
                 if (T == Timestamp or T == ByteString or info.is_tuple or isNativeItem(T) or isRaw(T) or isSortedMap(T)) return;
-                // A struct by position is written without its members' names, and a read takes it as an array too.
+                // A struct by position is written without its members' names, and a read takes it as an array too, so no
+                // name of one is refused.
                 const by_position = isByPosition(T);
                 if (by_position and direction == .write) return;
                 for (info.field_names, info.field_types, info.field_attrs) |name, FieldType, attrs| {
                     if (meta.isExtrasField(T, name)) continue;
                     switch (meta.effectiveFieldKey(T, name, cfg)) {
-                        .text => |key| assertName(F, T, key, !by_position),
+                        .text => |key| if (!by_position) assertName(F, T, key, true),
                         .integer => {},
                     }
                     // A read takes the default of an absent member.
-                    if (@hasDecl(F, "has_no_null") and F.has_no_null and takesOnlyNull(FieldType) and (direction == .write or attrs.default_value_ptr == null)) {
+                    if (@hasDecl(F, "has_no_null") and F.has_no_null and takesOnlyNull(FieldType, direction, &.{}) and (direction == .write or attrs.default_value_ptr == null)) {
                         @compileError("TOML has no null, and `" ++ name ++ "` takes nothing else: " ++ @typeName(T));
                     }
                 }
@@ -266,7 +274,8 @@ fn assertDeclared(comptime F: type, comptime T: type, comptime cfg: anytype, com
                 }
             },
             .@"enum" => |info| {
-                if (meta.effectiveEnumRepr(T, cfg) == .integer) return;
+                // A format that writes every enum as its number writes no tag name.
+                if (meta.effectiveEnumRepr(T, cfg) == .integer or untagged.formOf(F).enums_are_numbers) return;
                 for (info.field_names) |name| assertName(F, T, name, false);
             },
             else => {},
@@ -283,18 +292,20 @@ fn assertName(comptime F: type, comptime T: type, comptime name: []const u8, com
     if (@hasDecl(F, "c_string_keys") and is_key and has_nul) @compileError("a BSON key cannot hold a NUL byte: " ++ @typeName(T));
 }
 
-/// Whether the declared type alone says that every value of `T` is written with a null in it, and that a read needs one.
-fn takesOnlyNull(comptime T: type) bool {
+/// Whether the declared type alone says that every value of `T` is written with a null in it, and that a read in
+/// `direction` `.read` needs one. `seen` has the types on the way to `T`; one that is met again is left to the walk.
+fn takesOnlyNull(comptime T: type, comptime direction: reflect.Hooks, comptime seen: []const type) bool {
+    if (contains(seen, T)) return false;
     return switch (@typeInfo(T)) {
-        .pointer => |info| info.size == .one and takesOnlyNull(info.child),
-        .array => |info| info.len != 0 and takesOnlyNull(info.child),
+        .pointer => |info| info.size == .one and takesOnlyNull(info.child, direction, seen ++ .{T}),
+        .array => |info| info.len != 0 and takesOnlyNull(info.child, direction, seen ++ .{T}),
         // An untagged union whose variants take nothing but null.
         .@"union" => |info| info.tag_type != null and meta.unionRepr(T) == .untagged and for (info.field_types) |Payload| {
-            if (Payload != void and !takesOnlyNull(Payload)) break false;
+            if (Payload != void and !takesOnlyNull(Payload, direction, seen ++ .{T})) break false;
         } else true,
-        // Every item of a struct by position is there.
-        .@"struct" => |info| isByPosition(T) and for (info.field_types) |Field| {
-            if (takesOnlyNull(Field)) break true;
+        // Every item of a struct by position is written. A read takes a map too, where a default stands for an absent one.
+        .@"struct" => |info| isByPosition(T) and for (info.field_types, info.field_attrs) |Field, attrs| {
+            if ((direction == .write or attrs.default_value_ptr == null) and takesOnlyNull(Field, direction, seen ++ .{T})) break true;
         } else false,
         else => false,
     };
@@ -3463,21 +3474,21 @@ test "the declared type alone says whether a value is never a table" {
         bool,                         u8,    f64,     enum { a }, Bits, [2]Table, []const Table, *const u8, ?u8, ?*const [1]Table, Timestamp, ByteString,
         @import("bson.zig").ObjectId, Units, Scalars, Positions,
     }) |T| {
-        try std.testing.expect(comptime neverTable(T, .write));
-        try std.testing.expect(comptime neverTable(T, .read));
+        try std.testing.expect(comptime neverTable(T, .write, &.{}));
+        try std.testing.expect(comptime neverTable(T, .read, &.{}));
     }
     inline for (.{
         Table,                   *const Table,  ?Table, Mixed, Either, ?Either, @import("sorted.zig").SortedMap(u8), @import("value.zig").Value,
         @import("cbor.zig").Raw, struct { u8 },
     }) |T| {
-        try std.testing.expect(!comptime neverTable(T, .write));
-        try std.testing.expect(!comptime neverTable(T, .read));
+        try std.testing.expect(!comptime neverTable(T, .write, &.{}));
+        try std.testing.expect(!comptime neverTable(T, .read, &.{}));
     }
-    try std.testing.expect(comptime neverTable(Pair, .write));
-    try std.testing.expect(!comptime neverTable(?*const Pair, .read));
+    try std.testing.expect(comptime neverTable(Pair, .write, &.{}));
+    try std.testing.expect(!comptime neverTable(?*const Pair, .read, &.{}));
     // The hook of the other direction leaves the walk as it is.
-    try std.testing.expect(!comptime neverTable(Hooked, .write));
-    try std.testing.expect(comptime neverTable(Hooked, .read));
+    try std.testing.expect(!comptime neverTable(Hooked, .write, &.{}));
+    try std.testing.expect(comptime neverTable(Hooked, .read, &.{}));
 }
 
 test "the declared type alone says whether every value is written with a null" {
@@ -3499,8 +3510,15 @@ test "the declared type alone says whether every value is written with a null" {
         b: Nothing,
         pub const serde = .{ .struct_repr = .array };
     };
-    inline for (.{ Nothing, Nested, *const Nothing, [2]Nothing, Pair }) |T| try std.testing.expect(comptime takesOnlyNull(T));
+    // A read of a map takes the default of an absent member.
+    const Defaulted = struct {
+        b: Nothing = .nothing,
+        pub const serde = .{ .struct_repr = .array };
+    };
+    inline for (.{ Nothing, Nested, *const Nothing, [2]Nothing, Pair, Defaulted }) |T| try std.testing.expect(comptime takesOnlyNull(T, .write, &.{}));
+    try std.testing.expect(comptime takesOnlyNull(Pair, .read, &.{}));
+    try std.testing.expect(!comptime takesOnlyNull(Defaulted, .read, &.{}));
     inline for (.{ OrNumber, union(enum) { nothing }, *const OrNumber, [0]Nothing, []const Nothing, ?u8, struct { b: Nothing }, u8 }) |T| {
-        try std.testing.expect(!comptime takesOnlyNull(T));
+        try std.testing.expect(!comptime takesOnlyNull(T, .write, &.{}));
     }
 }

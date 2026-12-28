@@ -377,7 +377,12 @@ test "BSON writes a variant without a payload as text, which may hold a NUL byte
     try std.testing.expectEqual(Doc{ .c = .a }, again);
 }
 
-test "a name that a write does not put out may be one that the format cannot spell" {
+test "a name that is not put out may be one that the format cannot spell" {
+    // MessagePack writes an enum as its number.
+    const Held = struct { x: enum { @"\xff" } };
+    const packed_bytes = try written(zerde.msgpack, Held{ .x = .@"\xff" });
+    defer allocator.free(packed_bytes);
+    try std.testing.expectEqual(Held{ .x = .@"\xff" }, try zerde.parseSlice(zerde.msgpack, Held, allocator, packed_bytes));
     // The binary format has no names, and a struct by position is written without them.
     const bytes = try written(zerde.bin, struct { @"\xff": u8 }{ .@"\xff" = 1 });
     defer allocator.free(bytes);
@@ -386,7 +391,9 @@ test "a name that a write does not put out may be one that the format cannot spe
         a: u8,
         pub const serde = .{ .struct_repr = .array, .fields = .{ .a = .{ .rename = "" } } };
     };
-    const text = try written(zerde.zon, struct { p: Pair }{ .p = .{ .a = 1 } });
+    const Doc = struct { p: Pair };
+    const text = try written(zerde.zon, Doc{ .p = .{ .a = 1 } });
     defer allocator.free(text);
     try std.testing.expectEqualStrings(".{.p=.{1}}", text);
+    try std.testing.expectEqual(Doc{ .p = .{ .a = 1 } }, try zerde.parseSlice(zerde.zon, Doc, allocator, text));
 }

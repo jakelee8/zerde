@@ -188,13 +188,15 @@ pub fn MsgpackSerializer(comptime Config: type) type {
         }
 
         pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
+            _ = Parent;
             _ = FieldType;
-            try self.writeFieldName(Parent, name);
+            try self.writeFieldName(name);
             return true;
         }
 
         pub fn beginStructFieldValue(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type, value: FieldType) !bool {
-            try self.writeFieldName(Parent, name);
+            _ = Parent;
+            try self.writeFieldName(name);
 
             if (try self.writeInlineValue(FieldType, value)) return false;
             return true;
@@ -235,7 +237,7 @@ pub fn MsgpackSerializer(comptime Config: type) type {
             _ = len;
         }
 
-        fn writeFieldName(self: *Self, comptime _: type, comptime name: []const u8) !void {
+        fn writeFieldName(self: *Self, comptime name: []const u8) !void {
             const encoded = comptime encodeFieldName(name);
             try self.writer.writeAll(&encoded);
         }

@@ -596,6 +596,8 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/by_position_list_variant.zig", "so an untagged union cannot tell them apart (a tagged union can): by_position_list_variant.Bad" },
         .{ "tests/compile_fail/by_position_unbounded.zig", "set deny_unknown_fields: by_position_unbounded.Bad" },
         .{ "tests/compile_fail/toml_only_null_read.zig", "TOML has no null, and `x` takes nothing else: toml_only_null_read.Doc" },
+        .{ "tests/compile_fail/recursive_by_position.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: recursive_by_position.Expr" },
+        .{ "tests/compile_fail/recursive_root.zig", "a pointer to one value is not followed, so a recursive union goes through a slice or a SortedMap: recursive_root.Chain" },
         .{ "tests/compile_fail/enum_name_utf8_write.zig", "a name is not valid UTF-8, which this format refuses: enum_name_utf8_write.Kind" },
         .{ "tests/compile_fail/variant_name_utf8_write.zig", "a name is not valid UTF-8, which this format refuses: variant_name_utf8_write.Choice" },
         .{ "tests/compile_fail/zon_name_read.zig", "ZON has no name that is empty or holds a NUL byte: zon_name_read.Renamed" },
