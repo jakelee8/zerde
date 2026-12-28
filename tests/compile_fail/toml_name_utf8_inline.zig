@@ -1,4 +1,4 @@
-//! An inline table has a writer of its own.
+//! A struct that is written inline only is refused too.
 const std = @import("std");
 const zerde = @import("zerde");
 const Named = struct { @"\xff": u8 };

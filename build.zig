@@ -622,7 +622,6 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/zon_name_empty.zig", "ZON has no field name that is empty or holds a NUL byte: zon_name_empty.Renamed" },
         .{ "tests/compile_fail/zon_name_nul.zig", "ZON has no field name that is empty or holds a NUL byte: zon_name_nul.Renamed" },
         .{ "tests/compile_fail/toml_only_null.zig", "TOML has no null, and `x` is always one: toml_only_null.Doc" },
-        .{ "tests/compile_fail/toml_only_null_inline.zig", "TOML has no null, and `x` is always one: toml_only_null_inline.Doc" },
         .{ "tests/compile_fail/toml_empty_tables.zig", "an empty array of tables has no form in TOML, and `x` is always one: toml_empty_tables.Doc" },
     }) |case| {
         const name = b.fmt("compile-fail-{s}", .{std.fs.path.stem(case[0])});

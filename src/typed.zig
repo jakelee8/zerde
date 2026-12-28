@@ -3399,14 +3399,14 @@ test "the declared type alone says whether a value is never a table" {
         pub const serde = .{ .union_repr = .untagged };
     };
     inline for (.{
-        bool, u8, f64, enum { a }, Bits, [2]Table, []const Table, *const u8, ?u8, ?*const [1]Table, Timestamp, ByteString,
+        bool,                         u8,    f64,     enum { a }, Bits, [2]Table, []const Table, *const u8, ?u8, ?*const [1]Table, Timestamp, ByteString,
         @import("bson.zig").ObjectId, Units, Scalars, Positions,
     }) |T| {
         try std.testing.expect(comptime neverTable(T, .write));
         try std.testing.expect(comptime neverTable(T, .read));
     }
     inline for (.{
-        Table, *const Table, ?Table, Mixed, Either, ?Either, @import("sorted.zig").SortedMap(u8), @import("value.zig").Value,
+        Table,                   *const Table,  ?Table, Mixed, Either, ?Either, @import("sorted.zig").SortedMap(u8), @import("value.zig").Value,
         @import("cbor.zig").Raw, struct { u8 },
     }) |T| {
         try std.testing.expect(!comptime neverTable(T, .write));

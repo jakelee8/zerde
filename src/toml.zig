@@ -330,7 +330,8 @@ const InlineSerializer = struct {
     }
 
     pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-        comptime assertMember(Parent, name, FieldType);
+        _ = Parent;
+        _ = FieldType;
         try self.writer.writeAll(if (self.first_member) " " else ", ");
         try writeKey(self.writer, name);
         try self.writer.writeAll(" = ");
@@ -391,7 +392,8 @@ pub fn serializeWith(
 }
 
 /// Whether a value of `T` is written as a table. A `ByteString` is text, and a struct by position an array.
-/// The compile errors of a member that no TOML document holds, in a table of either form.
+/// The compile errors of a member that no TOML document holds. The walk compiles `TomlSerializer` for every struct that is
+/// written, one that goes into an inline table too.
 fn assertMember(comptime Parent: type, comptime name: []const u8, comptime FieldType: type) void {
     meta.requireUtf8Name(Parent, name);
     if (writesOnlyNull(FieldType)) @compileError("TOML has no null, and `" ++ name ++ "` is always one: " ++ @typeName(Parent));

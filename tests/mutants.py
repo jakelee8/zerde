@@ -2101,7 +2101,6 @@ MUTANTS = [
     ("yaml.zig", "comptime meta.requireUtf8Name(Parent, name);", "_ = Parent;"),
     ("toml.zig", "meta.requireUtf8Name(Parent, name);\n    if (writesOnlyNull", "if (writesOnlyNull"),
     ("toml.zig", "comptime assertMember(Parent, name, FieldType);\n        if (comptime isEmptyListOfTables", "if (comptime isEmptyListOfTables"),
-    ("toml.zig", "comptime assertMember(Parent, name, FieldType);\n        try self.writer", "_ = .{ Parent, FieldType };\n        try self.writer"),
     ("toml.zig", "if (writesOnlyNull(FieldType)) @compileError", "if (writesOnlyNull(FieldType) and false) @compileError"),
     ("toml.zig", "if (comptime isEmptyListOfTables(FieldType)) {", "if (false) {"),
     ("toml.zig", "// Without a field, the list is the payload of an untagged union at the root.\n        try self.ensureValueContext();", ""),
