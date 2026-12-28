@@ -247,7 +247,7 @@ How many times faster than another Zig library, on the mixed nested documents of
 | YAML | `zig-yaml` | 1.6 to 2.2 | 6.4 to 11.1 | [YAML.md](bench/YAML.md) |
 | BSON | `zig-bson` | 10.4 to 18.3 | 7.5 to 9.5 | [BSON.md](bench/BSON.md) |
 
-Measured on 2026-12-28 at `b097446` on an AMD Ryzen 9 9900X (Linux under WSL2) with Zig 0.17.1. Each figure compares the fastest iteration of three runs of `zerde-bench FORMAT`, by the method of the entry `2026-12-28 - b097446` in [TOML.md](bench/TOML.md). CBOR and BSON have no such entry, because no row of them moved by more than 2% against `75ae4ff`. The rules of the comparison are in [bench/README.md](bench/README.md).
+Measured on 2026-12-28 at `b097446` on an AMD Ryzen 9 9900X (Linux under WSL2) with Zig 0.17.1. Each figure compares the fastest iteration of three runs of `zerde-bench FORMAT`, by the method of the entry `2026-12-28 - b097446` in [TOML.md](bench/TOML.md). CBOR and BSON have no such entry, because no `zerde` row of them moved by more than 2% against `75ae4ff`. The rules of the comparison are in [bench/README.md](bench/README.md).
 
 ## Origin
 

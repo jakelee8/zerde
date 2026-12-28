@@ -31,7 +31,7 @@ Runs before `8a3a0a9` used the older simpler payload, so they are not directly c
 
 ## 2026-12-28 - b097446
 
-Changes since previous run: the writer finds the bytes to escape with a scan over a run of text, and puts integers, base64 and constant texts straight into the buffer of the program's writer. A write takes 16% to 19% less, and the canonical write 18% to 20% less. The control's write takes 3% to 7% less, although its code did not change. The canonical check takes 8% to 11% less. A probe of it counts the same instructions, so its cause is not in the check. Parses are level.
+Changes since previous run: the writer puts integers, floats and constant texts straight into the buffer of the program's writer, and takes the digits of a float without a text that it reads back (`3e19fda`). A write takes 16% to 19% less, and the canonical write 18% to 20% less. The control's write takes 3% to 7% less, although its code did not change. The canonical check takes 8% to 11% less, because it spells each float to compare it, by the same function. Parses are level.
 
 Base is `75ae4ff`; tip is `b097446`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench json`, base and tip in turn, at a load average between 1 and 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `std.json` rows are the control.
 
