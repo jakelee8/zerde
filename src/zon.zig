@@ -71,7 +71,7 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn emitBool(self: *Self, value: bool) !void {
-            try self.low.writer.print("{}", .{value});
+            try bulk.writeBool(self.low.writer, value);
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -98,7 +98,7 @@ pub fn ZonSerializer(comptime Config: type) type {
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
             // ZON has no byte-string syntax of its own, but its strings hold any byte, escaped.
-            try self.low.string(value, .{});
+            try writeLiteral(self.low.writer, value);
         }
 
         pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
@@ -222,7 +222,72 @@ fn writeWideFloat(low: *LowSerializer, value: anytype) !void {
 /// A text as a string literal: `error.InvalidUtf8` when it is not UTF-8.
 pub fn writeText(low: *LowSerializer, value: []const u8) !void {
     if (!bulk.validUtf8(value)) return error.InvalidUtf8;
-    try low.string(value, .{});
+    try writeLiteral(low.writer, value);
+}
+
+/// The string literal of `value`, with the bytes that `low.string` writes. It is spelled here because
+/// `std.zig.stringEscape` gives the writer one byte at a time: a run that the literal holds as it is goes out in
+/// one write, whether it is ASCII or not.
+fn writeLiteral(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!void {
+    try writer.writeByte('"');
+    var start: usize = 0;
+    var at: usize = 0;
+    var finder: bulk.Finder(.literal) = .{};
+    while (true) {
+        const special = finder.next(value, at);
+        at = keptSequencesEnd(value, special);
+        if (at != special) continue;
+        if (at == value.len) break;
+        try bulk.writeRun(writer, value[start..at]);
+        // The ASCII escapes that follow one another, with no scan between them.
+        while (true) {
+            if (writer.buffer.len - writer.end >= 4) {
+                writer.end += escapeByte(writer.buffer[writer.end..][0..4], value[at]);
+            } else {
+                var escape: [4]u8 = undefined;
+                try writer.writeAll(escape[0..escapeByte(&escape, value[at])]);
+            }
+            at += 1;
+            if (at == value.len or value[at] >= 0x80 or isPlain(value[at])) break;
+        }
+        start = at;
+    }
+    try writer.writeAll(value[start..]);
+    try writer.writeByte('"');
+}
+
+/// Whether a literal holds the ASCII byte `byte` as it is.
+fn isPlain(byte: u8) bool {
+    return byte >= 0x20 and byte < 0x7f and byte != '"' and byte != '\\';
+}
+
+/// The end of the sequences of UTF-8 from `from` that are not ASCII and that a literal holds as they are: each valid one
+/// but U+0085, U+2028, U+2029 and U+FEFF. What a literal does not hold is escaped byte by byte.
+fn keptSequencesEnd(value: []const u8, from: usize) usize {
+    var at = from;
+    while (at < value.len and value[at] >= 0x80) {
+        const len = std.unicode.utf8ByteSequenceLength(value[at]) catch break;
+        if (len > value.len - at) break;
+        switch (std.unicode.utf8Decode(value[at..][0..len]) catch break) {
+            0x85, 0x2028, 0x2029, 0xfeff => break,
+            else => at += len,
+        }
+    }
+    return at;
+}
+
+/// The escape of `byte`, which a literal does not hold as it is, written to the start of `out`; how many bytes it is.
+fn escapeByte(out: *[4]u8, byte: u8) usize {
+    const hex = "0123456789abcdef";
+    out.* = .{ '\\', 'x', hex[byte >> 4], hex[byte & 0xf] };
+    out[1] = switch (byte) {
+        '\n' => 'n',
+        '\r' => 'r',
+        '\t' => 't',
+        '"', '\\' => byte,
+        else => return 4,
+    };
+    return 2;
 }
 
 pub fn serialize(writer: *std.Io.Writer, value: anytype) !void {
@@ -242,4 +307,35 @@ pub fn serializeWith(
 fn effectiveWhitespace(cfg: anytype) bool {
     if (@hasField(@TypeOf(cfg), "whitespace")) return cfg.whitespace;
     return false;
+}
+
+test "a ZON string literal has the bytes that std.zon writes, for every byte and for random text" {
+    var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer expected.deinit();
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const check = struct {
+        fn run(want: *std.Io.Writer.Allocating, got: *std.Io.Writer.Allocating, text: []const u8) !void {
+            want.clearRetainingCapacity();
+            got.clearRetainingCapacity();
+            var low: LowSerializer = .{ .writer = &want.writer };
+            try low.string(text, .{});
+            try writeLiteral(&got.writer, text);
+            try std.testing.expectEqualStrings(want.written(), got.written());
+        }
+    }.run;
+    for (0..256) |byte| {
+        const c: u8 = @intCast(byte);
+        for ([_][]const u8{ &.{c}, &.{ 'a', c, 'b' }, &.{ c, c, 'a', 'b', c }, &.{ 0xe2, c, 'a' } }) |text| try check(&expected, &out, text);
+    }
+    // Whole and cut sequences, the code points that are escaped, and plain runs between them.
+    const pieces = [_][]const u8{ "a", "plain text", "plain text that runs on past the widest vector of a scan, and on", " ", "\u{84}", "\u{86}", "\u{2027}", "\u{2029}", "\u{202a}", "\u{fefe}", "\u{65e5}", "\"", "\\", "\n", "\x7f", "\u{e9}", "\u{85}", "\u{2028}", "\u{feff}", "\u{1f600}", "\xe2", "\x80", "\xf4\x90\x80\x80", "\xc0\x80" };
+    var prng = std.Random.DefaultPrng.init(0x20b);
+    const random = prng.random();
+    for (0..2000) |_| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(std.testing.allocator);
+        for (0..random.uintAtMost(usize, 12)) |_| try text.appendSlice(std.testing.allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+        try check(&expected, &out, text.items);
+    }
 }

@@ -1,11 +1,38 @@
 //! The integer that the text of a number has as its exact value, for the formats whose integer fields take a whole number
-//! in any spelling (JSON, ZON).
+//! in any spelling (JSON, ZON); and the decimal digits of an integer as the writers put them out.
 //!
 //! The decision is made on the digits and the exponent of the text and never on a binary value, so no value is rounded:
 //! `1.0000000000000001` has a fraction, `100000000000000000000.0` and `1e50` are exact whatever the width of `T`. A value
 //! with a fraction left is `error.UnexpectedType`, one that does not fit `T` is `error.IntegerOverflow`.
 
 const std = @import("std");
+
+/// Writes the integer `value` in decimal, as `print("{d}", ...)` does. One whose magnitude 64 bits hold goes straight
+/// into the writer's buffer where that has room: `print` reaches it through the format machinery and a `memcpy`.
+pub fn writeDecimal(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
+    const negative = value < 0;
+    const magnitude = std.math.cast(u64, @abs(value)) orelse return writer.print("{d}", .{value});
+    const digits: usize = if (magnitude == 0) 1 else @as(usize, std.math.log10_int(magnitude)) + 1;
+    const len = digits + @intFromBool(negative);
+    if (writer.buffer.len - writer.end < len) return writer.print("{d}", .{value});
+    const out = writer.buffer[writer.end..][0..len];
+    fillDigits(out[len - digits ..], magnitude);
+    if (negative) out[0] = '-';
+    writer.end += len;
+}
+
+/// Writes the decimal digits of `value` to `out`, which is as long as they are.
+pub fn fillDigits(out: []u8, value: anytype) void {
+    var rest = value;
+    var at = out.len;
+    while (rest >= 100) : (rest /= 100) {
+        at -= 2;
+        out[at..][0..2].* = std.fmt.digits2(@intCast(rest % 100));
+    }
+    if (rest >= 10) {
+        out[at - 2 ..][0..2].* = std.fmt.digits2(@intCast(rest));
+    } else out[at - 1] = @intCast('0' + rest);
+}
 
 /// The decimal digits of the widest value `T` holds, plus a margin of one: a text that has more digits (after its trailing
 /// zeros are moved into the exponent) cannot fit, so it is refused before any buffer of that many digits is built. The

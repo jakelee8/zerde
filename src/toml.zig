@@ -13,6 +13,7 @@ const meta = @import("meta.zig");
 const read_impl = @import("toml_read.zig");
 const json_format = @import("json.zig");
 const bulk = @import("bulk.zig");
+const number_text = @import("number_text.zig");
 const document = @import("document.zig");
 
 pub const ReadConfig = read_impl.ReadConfig;
@@ -76,7 +77,7 @@ pub const TomlSerializer = struct {
 
     pub fn emitBool(self: *Self, value: bool) !void {
         try self.ensureValueContext();
-        try writeBool(self.writer, value);
+        try bulk.writeBool(self.writer, value);
     }
 
     pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -96,7 +97,7 @@ pub const TomlSerializer = struct {
 
     pub fn emitEnum(self: *Self, comptime Enum: type, value: Enum) !void {
         try self.ensureValueContext();
-        try writeBasicString(self.writer, @tagName(value));
+        try writeTag(self.writer, Enum, value);
     }
 
     /// A list is written inline, except bytes, which are text, and a list of tables, which is an array of tables. A struct by
@@ -152,8 +153,7 @@ pub const TomlSerializer = struct {
             return true;
         }
 
-        try writeKey(self.writer, name);
-        try self.writer.writeAll(" = ");
+        try writeNameAndEquals(self.writer, name);
         return true;
     }
 
@@ -293,7 +293,7 @@ const InlineSerializer = struct {
     }
 
     pub fn emitBool(self: *Self, value: bool) !void {
-        try writeBool(self.writer, value);
+        try bulk.writeBool(self.writer, value);
     }
 
     pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -331,8 +331,7 @@ const InlineSerializer = struct {
         _ = Parent;
         _ = FieldType;
         try self.writer.writeAll(if (self.first_member) " " else ", ");
-        try writeKey(self.writer, name);
-        try self.writer.writeAll(" = ");
+        try writeNameAndEquals(self.writer, name);
         return true;
     }
 
@@ -358,7 +357,7 @@ const InlineSerializer = struct {
 
     pub fn beginArrayItem(self: *Self, comptime Child: type, index: usize) !void {
         _ = Child;
-        if (index != 0) try self.writer.writeAll(", ");
+        if (index != 0) try bulk.writeConstant(self.writer, ", ");
     }
 
     pub fn endArrayItem(self: *Self, comptime Child: type, index: usize) !void {
@@ -432,22 +431,30 @@ pub fn writeKey(writer: *std.Io.Writer, key: []const u8) !void {
     }
 }
 
+/// `writeKey` of a name that the type states, and the ` = ` after it: one write for a bare one.
+fn writeNameAndEquals(writer: *std.Io.Writer, comptime name: []const u8) !void {
+    if (comptime isBareKey(name)) return bulk.writeConstant(writer, name ++ " = ");
+    try writeKey(writer, name);
+    try bulk.writeConstant(writer, " = ");
+}
+
+/// The basic string of a tag's name, in one write for a name that is bare, which needs no escape.
+fn writeTag(writer: *std.Io.Writer, comptime Enum: type, value: Enum) !void {
+    if (comptime @typeInfo(Enum).@"enum".mode == .nonexhaustive) return writeBasicString(writer, @tagName(value));
+    switch (value) {
+        inline else => |tag| {
+            const name = @tagName(tag);
+            if (comptime isBareKey(name)) return bulk.writeConstant(writer, "\"" ++ name ++ "\"");
+            try writeBasicString(writer, name);
+        },
+    }
+}
+
 /// Writes `bytes` as a basic string. A TOML document is UTF-8, so bytes that are not are `error.InvalidUtf8`.
 pub fn writeBasicString(writer: *std.Io.Writer, bytes: []const u8) !void {
     if (!bulk.validUtf8(bytes)) return error.InvalidUtf8;
     try writer.writeByte('"');
-    var start: usize = 0;
-    for (bytes, 0..) |byte, index| {
-        switch (byte) {
-            0x00...0x1f, '"', '\\', 0x7f => {
-                try writer.writeAll(bytes[start..index]);
-                try writeEscapedTomlByte(writer, byte);
-                start = index + 1;
-            },
-            else => {},
-        }
-    }
-    try writer.writeAll(bytes[start..]);
+    try bulk.writeEscaped(.toml, writer, bytes);
     try writer.writeByte('"');
 }
 
@@ -463,19 +470,11 @@ pub fn writeLocal(writer: *std.Io.Writer, text: []const u8) !void {
     try writer.writeAll(text);
 }
 
-fn writeBool(writer: *std.Io.Writer, value: bool) !void {
-    if (value) {
-        try writer.writeAll("true");
-    } else {
-        try writer.writeAll("false");
-    }
-}
-
 /// An integer that the reader holds: one outside the range of `i128` is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     // Checked, not converted: the text of a 128-bit integer takes several times as long to make.
     _ = std.math.cast(i128, value) orelse return error.IntegerOverflow;
-    try writer.print("{d}", .{value});
+    try number_text.writeDecimal(writer, value);
 }
 
 /// A float as a TOML float, which always has a point or an exponent (`2.0`, `1e+39`: not `2`, an integer, nor the digits of
@@ -490,27 +489,7 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
         try writer.writeAll(if (held < 0) "-inf" else "inf");
         return;
     }
-    var buffer: [json_format.float_text_pointed_max]u8 = undefined;
-    try writer.writeAll(json_format.floatTextPointed(&buffer, held));
-}
-
-fn writeEscapedTomlByte(writer: *std.Io.Writer, byte: u8) !void {
-    switch (byte) {
-        '"' => try writer.writeAll("\\\""),
-        '\\' => try writer.writeAll("\\\\"),
-        '\n' => try writer.writeAll("\\n"),
-        '\r' => try writer.writeAll("\\r"),
-        '\t' => try writer.writeAll("\\t"),
-        0x08 => try writer.writeAll("\\b"),
-        0x0c => try writer.writeAll("\\f"),
-        0x00...0x07, 0x0b, 0x0e...0x1f, 0x7f => {
-            const hex = "0123456789abcdef";
-            try writer.writeAll("\\u00");
-            try writer.writeByte(hex[byte >> 4]);
-            try writer.writeByte(hex[byte & 0x0f]);
-        },
-        else => unreachable,
-    }
+    try json_format.writeFloatPointed(writer, held);
 }
 
 test "serialize TOML string escapes control bytes" {

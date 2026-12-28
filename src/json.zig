@@ -181,25 +181,23 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
 
         pub fn emitNull(self: *Self) !void {
             _ = self.cfg;
-            try self.writer.writeAll("null");
+            try bulk.writeConstant(self.writer, "null");
         }
 
         pub fn emitBool(self: *Self, value: bool) !void {
-            if (value) {
-                try self.writer.writeAll("true");
-            } else {
-                try self.writer.writeAll("false");
-            }
+            try bulk.writeBool(self.writer, value);
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
             if (comptime canonical) return writeCanonicalInteger(self.writer, value);
-            try self.writer.print("{}", .{value});
+            try number_text.writeDecimal(self.writer, value);
         }
 
         /// An integer under the serde option `int_text`: a string of its digits, which is canonical for every value.
         pub fn emitIntegerText(self: *Self, value: anytype) !void {
-            try self.writer.print("\"{}\"", .{value});
+            try self.writer.writeByte('"');
+            try number_text.writeDecimal(self.writer, value);
+            try self.writer.writeByte('"');
         }
 
         /// JSON has no NaN or infinity (RFC 8259 §6), so a float that is neither finite is
@@ -218,8 +216,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             // JCS cannot keep `2` and `2.0` apart, so a canonical write puts out what `emitFloat` does.
             if (comptime canonical) return self.emitFloat(value);
             if (!std.math.isFinite(value)) return error.NonFiniteFloat;
-            var buffer: [float_text_pointed_max]u8 = undefined;
-            try self.writer.writeAll(floatTextPointed(&buffer, value));
+            try writeFloatPointed(self.writer, value);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -230,7 +227,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             if (comptime @typeInfo(E).@"enum".mode == .nonexhaustive) {
                 try writeEscapedString(self.writer, @tagName(value));
             } else switch (value) {
-                inline else => |tag| try self.writer.writeAll(comptime quotedName(@tagName(tag))),
+                inline else => |tag| try bulk.writeConstant(self.writer, comptime quotedName(@tagName(tag))),
             }
         }
 
@@ -368,7 +365,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             _ = Parent;
             _ = FieldType;
             try self.separate(.object);
-            try self.writer.writeAll(comptime quotedName(name) ++ ":");
+            try bulk.writeConstant(self.writer, comptime quotedName(name) ++ ":");
             return true;
         }
 
@@ -1223,7 +1220,7 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
 
         pub fn writeBool(self: *Self, value: bool) !void {
             try self.beforeValue();
-            if (self.buffered) |values| try values.writeBool(value) else try self.writer.writeAll(if (value) "true" else "false");
+            if (self.buffered) |values| try values.writeBool(value) else try bulk.writeBool(self.writer, value);
             self.afterValue();
         }
 
@@ -1234,7 +1231,7 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
             } else if (self.canonical) {
                 try writeCanonicalInteger(self.writer, value);
             } else {
-                try self.writer.print("{}", .{value});
+                try number_text.writeDecimal(self.writer, value);
             }
             self.afterValue();
         }
@@ -1497,7 +1494,7 @@ pub fn ValueWriter(comptime choice: ?BytesEncoding) type {
             } else {
                 try self.room(std.fmt.count("{}", .{value}) + 1);
                 const out = self.sink();
-                out.print("{}", .{value}) catch |err| return self.failed(out, err);
+                number_text.writeDecimal(out, value) catch |err| return self.failed(out, err);
             }
             try self.afterValue();
         }
@@ -1918,23 +1915,20 @@ pub const float_text_max = 64;
 /// written as `-0`, which reads back as negative zero, where ECMAScript writes `0`. The text is in `buffer`; a value that is
 /// not finite is Zig's `nan`/`inf`, which callers refuse before.
 pub fn floatText(buffer: *[float_text_max]u8, value: anytype) []const u8 {
-    var scientific: [std.fmt.float.min_buffer_size]u8 = undefined;
-    const rendered = std.fmt.float.render(&scientific, value, .{}) catch unreachable;
-    if (!std.math.isFinite(value)) {
-        @memcpy(buffer[0..rendered.len], rendered);
-        return buffer[0..rendered.len];
-    }
+    const held = if (@TypeOf(value) == comptime_float) @as(f128, value) else value;
+    const T = @TypeOf(held);
+    if (!std.math.isFinite(held)) return std.fmt.float.render(buffer, held, .{}) catch unreachable;
+    // The shortest digits and the exponent that `std.fmt.float.render` lays out as scientific text, taken as they are.
+    const Wide = if (@bitSizeOf(T) <= 64) u64 else u128;
+    const tables = if (Wide == u128) &std.fmt.float.Backend128_Tables else if (builtin.mode == .small) &std.fmt.float.Backend64_TablesSmall else &std.fmt.float.Backend64_TablesFull;
+    const bits: @Int(.unsigned, @bitSizeOf(T)) = @bitCast(held);
+    const explicit_leading_bit = std.math.floatMantissaBits(T) != std.math.floatFractionalBits(T);
+    const decimal = std.fmt.float.binaryToDecimal(Wide, bits, std.math.floatMantissaBits(T), std.math.floatExponentBits(T), explicit_leading_bit, tables);
     var digits: [48]u8 = undefined;
-    var count: usize = 0;
-    var at: usize = 0;
-    const negative = rendered[0] == '-';
-    if (negative) at = 1;
-    while (rendered[at] != 'e') : (at += 1) {
-        if (rendered[at] == '.') continue;
-        digits[count] = rendered[at];
-        count += 1;
-    }
-    const exponent = std.fmt.parseInt(i32, rendered[at + 1 ..], 10) catch unreachable;
+    const count: usize = if (decimal.mantissa == 0) 1 else @as(usize, std.math.log10_int(decimal.mantissa)) + 1;
+    number_text.fillDigits(digits[0..count], decimal.mantissa);
+    const negative = decimal.sign;
+    const exponent: i32 = decimal.exponent + @as(i32, @intCast(count)) - 1;
     // `point` digits come before the decimal point.
     const point: i32 = exponent + 1;
     const k: i32 = @intCast(count);
@@ -1981,6 +1975,16 @@ pub fn floatText(buffer: *[float_text_max]u8, value: anytype) []const u8 {
         length += (std.fmt.bufPrint(buffer[length..], "{d}", .{exponent}) catch unreachable).len;
     }
     return buffer[0..length];
+}
+
+/// Writes `floatTextPointed` of `value`, straight into the writer's buffer where the longest text has room.
+pub fn writeFloatPointed(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
+    if (writer.buffer.len - writer.end >= float_text_pointed_max) {
+        writer.end += floatTextPointed(writer.buffer[writer.end..][0..float_text_pointed_max], value).len;
+        return;
+    }
+    var buffer: [float_text_pointed_max]u8 = undefined;
+    try writer.writeAll(floatTextPointed(&buffer, value));
 }
 
 /// The most bytes `floatTextPointed` writes.
@@ -2062,7 +2066,7 @@ fn canonicalIntegerText(buffer: *[float_text_max]u8, value: anytype) error{Inexa
 /// An integer as a canonical write puts it out; see `canonicalIntegerText`.
 fn writeCanonicalInteger(writer: *std.Io.Writer, value: anytype) !void {
     var buffer: [float_text_max]u8 = undefined;
-    if (try canonicalIntegerText(&buffer, value)) |text| try writer.writeAll(text) else try writer.print("{}", .{value});
+    if (try canonicalIntegerText(&buffer, value)) |text| try writer.writeAll(text) else try number_text.writeDecimal(writer, value);
 }
 
 /// Checks that `bytes` is one JSON text in canonical form (RFC 8785): exactly the bytes that a canonical write puts out. It
@@ -2232,8 +2236,8 @@ fn unpadded(text: []const u8) error{InvalidBytes}![]const u8 {
 pub fn writeByteArray(writer: *std.Io.Writer, value: []const u8, comptime separator: []const u8) !void {
     try writer.writeByte('[');
     for (value, 0..) |byte, index| {
-        if (index != 0) try writer.writeAll(separator);
-        try writer.print("{}", .{byte});
+        if (index != 0) try bulk.writeConstant(writer, separator);
+        try number_text.writeDecimal(writer, byte);
     }
     try writer.writeByte(']');
 }
@@ -2255,11 +2259,36 @@ pub fn writeBytesText(writer: *std.Io.Writer, comptime encoding: BytesEncoding, 
         },
         .base64, .base64url => {
             try writer.writeByte('"');
-            try base64Encoder(encoding).encodeWriter(writer, value);
+            var at: usize = 0;
+            while (true) {
+                writer.end += encodeSome(encoding, writer.buffer[writer.end..], value, &at);
+                if (at == value.len) break;
+                // No room for the next group: it goes through `writeAll`, which drains the writer.
+                var group: [4]u8 = undefined;
+                const taken = @min(3, value.len - at);
+                try writer.writeAll(base64Encoder(encoding).encode(&group, value[at..][0..taken]));
+                at += taken;
+            }
             try writer.writeByte('"');
         },
         .list => try writeByteArray(writer, value, ","),
     }
+}
+
+/// Puts `value` from `at.*` into `out` as base64: the groups of three bytes that fit, and the shorter last one
+/// when that fits too. It moves `at` past what went in and returns the bytes of `out` it filled. A whole write
+/// and a write in windows both encode through this.
+fn encodeSome(comptime encoding: BytesEncoding, out: []u8, value: []const u8, at: *usize) usize {
+    const encoder = base64Encoder(encoding);
+    const groups = @min((value.len - at.*) / 3, out.len / 4);
+    var end = encoder.encode(out, value[at.*..][0 .. groups * 3]).len;
+    at.* += groups * 3;
+    const last = value.len - at.*;
+    if (last != 0 and last < 3 and out.len - end >= encoder.calcSize(last)) {
+        end += encoder.encode(out[end..], value[at.*..]).len;
+        at.* = value.len;
+    }
+    return end;
 }
 
 /// A string literal written in pieces into the fixed writer `w`: as much of `value` as fits goes in, and
@@ -2273,23 +2302,8 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
         w.end += 1;
         state.started = true;
     }
-    while (state.at < value.len) {
-        const room = w.buffer.len - w.end;
-        if (room < 6) return error.WindowFull;
-        // Plain bytes copy as they are, and the scan stops where the window does, so a window costs its own size.
-        const scanned = @min(value.len, state.at + room);
-        const special = bulk.findStringSpecial(value[0..scanned], state.at);
-        if (special > state.at) {
-            @memcpy(w.buffer[w.end..][0 .. special - state.at], value[state.at..special]);
-            w.end += special - state.at;
-            state.at = special;
-            continue;
-        }
-        const length = bulk.escapeInto(w.buffer[w.end..][0..6], value[state.at]);
-        w.end += length;
-        state.at += 1;
-    }
-    if (w.buffer.len == w.end) return error.WindowFull;
+    bulk.escapeSome(.json, w, value, &state.at);
+    if (state.at < value.len or w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
     w.end += 1;
 }
@@ -2297,32 +2311,19 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
 /// Bytes as `encoding` says, in pieces; see `writeEscapedPart`. Base64 goes in groups of three bytes and a list item by item.
 /// With `trusted`, bytes written as a string are not checked as UTF-8.
 pub fn writeBytesPart(w: *std.Io.Writer, comptime encoding: BytesEncoding, value: []const u8, state: *typed.TextState, trusted: bool) !void {
-    const encoder = switch (encoding) {
+    switch (encoding) {
         .string => return writeEscapedPart(w, value, state, trusted),
-        .base64, .base64url => base64Encoder(encoding),
+        .base64, .base64url => {},
         .list => return writeByteArrayPart(w, value, state),
-    };
+    }
     if (!state.started) {
         if (w.buffer.len == w.end) return error.WindowFull;
         w.buffer[w.end] = '"';
         w.end += 1;
         state.started = true;
     }
-    while (state.at < value.len) {
-        const room = w.buffer.len - w.end;
-        const remaining = value.len - state.at;
-        const groups = @min(remaining / 3, room / 4);
-        if (groups != 0) {
-            const written = encoder.encode(w.buffer[w.end..], value[state.at..][0 .. groups * 3]);
-            w.end += written.len;
-            state.at += groups * 3;
-        } else if (remaining < 3 and room >= encoder.calcSize(remaining)) {
-            const written = encoder.encode(w.buffer[w.end..], value[state.at..]);
-            w.end += written.len;
-            state.at = value.len;
-        } else return error.WindowFull;
-    }
-    if (w.buffer.len == w.end) return error.WindowFull;
+    w.end += encodeSome(encoding, w.buffer[w.end..], value, &state.at);
+    if (state.at < value.len or w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
     w.end += 1;
 }
@@ -2339,7 +2340,9 @@ fn writeByteArrayPart(w: *std.Io.Writer, value: []const u8, state: *typed.TextSt
         var item: [4]u8 = undefined;
         const comma: usize = @intFromBool(state.at != 0);
         item[0] = ',';
-        const len = comma + std.fmt.printInt(item[comma..], value[state.at], 10, .lower, .{});
+        const byte = value[state.at];
+        const len: usize = comma + @as(usize, if (byte >= 100) 3 else if (byte >= 10) 2 else 1);
+        number_text.fillDigits(item[comma..len], byte);
         if (w.buffer.len - w.end < len) return error.WindowFull;
         @memcpy(w.buffer[w.end..][0..len], item[0..len]);
         w.end += len;
@@ -2385,7 +2388,7 @@ fn escapedLen(value: []const u8) usize {
 /// A string literal for text already known to be UTF-8.
 fn writeQuoted(writer: *std.Io.Writer, bytes: []const u8) !void {
     try writer.writeByte('"');
-    try bulk.writeEscaped(writer, bytes);
+    try bulk.writeEscaped(.json, writer, bytes);
     try writer.writeByte('"');
 }
 

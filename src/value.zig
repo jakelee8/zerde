@@ -11,6 +11,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const bulk = @import("bulk.zig");
+const number_text = @import("number_text.zig");
 const document = @import("document.zig");
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
@@ -379,13 +380,12 @@ fn parseObjectValue(allocator: Allocator, deserializer: anytype) anyerror!Value 
 fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize, comptime encoding: meta.BytesEncoding) anyerror!void {
     switch (value) {
         .null => try writer.writeAll("null"),
-        .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
+        .bool => |b| try bulk.writeBool(writer, b),
+        .integer => |n| try number_text.writeDecimal(writer, n),
         .float => |n| {
             // With a point or an exponent, so that it reads back as a float.
             if (!std.math.isFinite(n)) return error.NonFiniteFloat;
-            var buffer: [json_format.float_text_pointed_max]u8 = undefined;
-            try writer.writeAll(json_format.floatTextPointed(&buffer, n));
+            try json_format.writeFloatPointed(writer, n);
         },
         .string => |s| try json_format.writeEscapedString(writer, s.bytes),
         .timestamp => |time| {
@@ -466,8 +466,8 @@ fn writeYaml(writer: *std.Io.Writer, value: Value) !void {
 fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize, comptime width: usize) anyerror!void {
     switch (value) {
         .null => try writer.writeAll("null"),
-        .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
+        .bool => |b| try bulk.writeBool(writer, b),
+        .integer => |n| try number_text.writeDecimal(writer, n),
         .float => |n| try yaml_format.writeFloat(writer, n),
         .string => |s| try yaml_format.writeQuotedString(writer, s.bytes),
         .timestamp => |time| {
@@ -599,8 +599,8 @@ fn writeTomlMember(writer: *std.Io.Writer, entry: Entry, depth: usize) !void {
 fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => return error.TomlNullUnsupported,
-        .bool => |b| try writer.writeAll(if (b) "true" else "false"),
-        .integer => |n| try writer.print("{}", .{n}),
+        .bool => |b| try bulk.writeBool(writer, b),
+        .integer => |n| try number_text.writeDecimal(writer, n),
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
         .timestamp => |time| try toml_format.writeTimestamp(writer, time),
@@ -718,12 +718,11 @@ fn writeZon(writer: *std.Io.Writer, value: Value) !void {
 fn writeZonValue(serializer: *std.zon.Serializer, value: Value, depth: usize) anyerror!void {
     switch (value) {
         .null => try serializer.writer.writeAll("null"),
-        .bool => |bool_value| try serializer.writer.print("{}", .{bool_value}),
+        .bool => |bool_value| try bulk.writeBool(serializer.writer, bool_value),
         .integer => |integer_value| try serializer.int(integer_value),
         .float => |float_value| if (std.math.isFinite(float_value)) {
             // With a point or an exponent, so that it reads back as a float.
-            var buffer: [json_format.float_text_pointed_max]u8 = undefined;
-            try serializer.writer.writeAll(json_format.floatTextPointed(&buffer, float_value));
+            try json_format.writeFloatPointed(serializer.writer, float_value);
         } else try serializer.float(float_value),
         .string => |token| try zon_format.writeText(serializer, token.bytes),
         .timestamp => |time| {
