@@ -702,11 +702,11 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// Whether the next value is a tagged item, which has no kind, behind any tag 55799.
         pub fn atNative(self: *Self) !bool {
             var cursor = self.index;
-            while (true) {
-                const header = try parseHeader(self.input, &cursor);
-                if (header.major != 6) return false;
-                if (header.value != self_described_tag) return true;
+            // The major type is in the first byte, so any other item is left to the read that takes its head.
+            while (cursor < self.input.len and self.input[cursor] >> 5 == 6) {
+                if ((try parseHeader(self.input, &cursor)).value != self_described_tag) return true;
             }
+            return false;
         }
 
         /// The next item, which is tagged, for a dynamic read: tag 0 or 1 as a time, any other as the bytes it is written in,
@@ -721,7 +721,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             const start = self.index;
             if (header.value == 0 or header.value == 1) return .{ .timestamp = try self.readTimestamp(allocator) };
             try self.skipItem(self.stack_len);
-            return .{ .native = .{ .cbor = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true } } };
+            return .{ .native = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true, .kind = .cbor } };
         }
 
         /// The head at hand, which is a tag (`atNative`), not taken.
