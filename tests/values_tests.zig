@@ -782,11 +782,11 @@ test "a deterministic CBOR write of a Value refuses a tagged item, after the che
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     const write = zerde.value.serializeWith;
-    const tagged: zerde.Value = .{ .native = .{ .cbor = .{ .bytes = "\xd8\x64\x00", .allocated = false } } };
+    const tagged: zerde.Value = .{ .native = .{ .bytes = "\xd8\x64\x00", .allocated = false, .kind = .cbor } };
     try std.testing.expectError(error.UnexpectedTag, write(allocator, zerde.cbor, &out.writer, tagged, .{ .deterministic = true }));
-    const untagged: zerde.Value = .{ .native = .{ .cbor = .{ .bytes = "\x00", .allocated = false } } };
+    const untagged: zerde.Value = .{ .native = .{ .bytes = "\x00", .allocated = false, .kind = .cbor } };
     try std.testing.expectError(error.InvalidNative, write(allocator, zerde.cbor, &out.writer, untagged, .{ .deterministic = true }));
-    const foreign: zerde.Value = .{ .native = .{ .toml = .{ .bytes = "07:32:00", .allocated = false } } };
+    const foreign: zerde.Value = .{ .native = .{ .bytes = "07:32:00", .allocated = false, .kind = .toml } };
     try std.testing.expectError(error.NativeValue, write(allocator, zerde.cbor, &out.writer, foreign, .{ .deterministic = true }));
     try write(allocator, zerde.cbor, &out.writer, tagged, .{ .deterministic = false });
 }

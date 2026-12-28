@@ -178,6 +178,15 @@ Each is read and written in its own format alone; in another it does not compile
 
 A dynamic `Value` has two variants for what has no other: `timestamp`, a `zerde.Timestamp`, and `native`, an item that only its own format can write.
 
+A `value.Native` is its `bytes`, the flag `allocated`, which says that `deinit` frees them, and its `kind`, which names the format and holds the type byte that the format keeps beside the bytes:
+
+| `kind` | `bytes` |
+| --- | --- |
+| `.cbor` | a tagged item, head included |
+| `.msgpack`, with the type of the extension | the data of the extension |
+| `.bson`, with the type of the element | the payload of the element |
+| `.toml` | the text of a local date-time, date or time |
+
 - A CBOR tag 0 or 1, a MessagePack extension -1, a BSON datetime and a TOML offset date-time are read as `timestamp`. A malformed one is an error. The instant is kept, and its spelling is not: a write puts out the form of its own format.
 - Any other CBOR tag, MessagePack extension or BSON element type, and a TOML local date-time, date or time, is `native`, checked as a skipped item is. So is a BSON binary of a subtype other than 0 and 2, such as a UUID. Subtype 2, the old form of 0, is read as `bytes` and written as 0, and an integer is written as BSON's 32-bit type where it fits.
 - A write in another format is `error.NativeValue`. A text format writes a `timestamp` as text.

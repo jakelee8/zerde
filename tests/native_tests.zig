@@ -72,7 +72,7 @@ test "a document with every BSON element type comes back with the same types and
         inline for (.{
             .{ "uuid", 0x05 },   .{ "user", 0x05 },      .{ "oid", 0x07 },     .{ "regex", 0x0b }, .{ "code", 0x0d },
             .{ "scoped", 0x0f }, .{ "timestamp", 0x11 }, .{ "decimal", 0x13 }, .{ "min", 0xff },   .{ "max", 0x7f },
-        }) |expected| try std.testing.expectEqual(@as(u8, expected[1]), member(value, expected[0]).native.bson.type);
+        }) |expected| try std.testing.expectEqual(@as(u8, expected[1]), member(value, expected[0]).native.kind.bson);
     }
 }
 
@@ -82,9 +82,9 @@ test "the other BSON element types, undefined, the pointer and the symbol, are n
     const document = hex("26000000067500" ++ "0c70000200000063000102030405060708090a0b0c" ++ "0e7300020000007300" ++ "00");
     var value = try zerde.value.parseSlice(bson, allocator, &document);
     defer value.deinit(allocator);
-    try std.testing.expectEqual(@as(u8, 0x06), member(value, "u").native.bson.type);
-    try std.testing.expectEqual(@as(u8, 0x0c), member(value, "p").native.bson.type);
-    try std.testing.expectEqual(@as(u8, 0x0e), member(value, "s").native.bson.type);
+    try std.testing.expectEqual(@as(u8, 0x06), member(value, "u").native.kind.bson);
+    try std.testing.expectEqual(@as(u8, 0x0c), member(value, "p").native.kind.bson);
+    try std.testing.expectEqual(@as(u8, 0x0e), member(value, "s").native.kind.bson);
     try expectWrite(bson, &document, value);
 }
 
@@ -158,7 +158,7 @@ test "an element of a type is written when its data is one payload of it" {
 }
 
 fn nativeOf(kind: u8, data: []const u8) Value {
-    return .{ .native = .{ .bson = .{ .type = kind, .data = .{ .bytes = data, .allocated = false } } } };
+    return .{ .native = .{ .bytes = data, .allocated = false, .kind = .{ .bson = kind } } };
 }
 
 fn inDocument(value: *const Value, entries: *[1]zerde.value.Entry) Value {
@@ -211,7 +211,7 @@ test "the containers of a native item count for the nesting limit" {
     var item: [130]u8 = @splat(0x81);
     item[0] = 0xc2;
     item[129] = 0x00;
-    var arrays = [_]Value{.{ .native = .{ .cbor = .{ .bytes = &item, .allocated = false } } }};
+    var arrays = [_]Value{.{ .native = .{ .bytes = &item, .allocated = false, .kind = .cbor } }};
     try expectUnwritable(zerde.cbor, error.CborNestingTooDeep, .{ .array = &arrays });
 }
 
@@ -221,8 +221,8 @@ const python_ext = hex("83a165c70305616263a166c70000a174d6ff00000001");
 test "the extensions that msgpack-python writes" {
     var value = try zerde.value.parseSlice(msgpack, allocator, &python_ext);
     defer value.deinit(allocator);
-    try std.testing.expectEqual(@as(i8, 5), member(value, "e").native.msgpack.type);
-    try std.testing.expectEqualStrings("abc", member(value, "e").native.msgpack.data.bytes);
+    try std.testing.expectEqual(@as(i8, 5), member(value, "e").native.kind.msgpack);
+    try std.testing.expectEqualStrings("abc", member(value, "e").native.bytes);
     try std.testing.expectEqual(@as(i96, std.time.ns_per_s), member(value, "t").timestamp.nanoseconds);
     try expectWrite(msgpack, &python_ext, value);
 
@@ -230,7 +230,7 @@ test "the extensions that msgpack-python writes" {
     const decoded = try zerde.parseSlice(msgpack, T, allocator, &python_ext);
     defer zerde.free(allocator, decoded);
     try std.testing.expectEqualDeep(T{ .e = .{ .type = 5, .data = "abc" }, .f = .{ .type = 0, .data = "" }, .t = .{ .type = -1, .data = "\x00\x00\x00\x01" } }, decoded);
-    try expectUnwritable(msgpack, error.InvalidNative, .{ .native = .{ .msgpack = .{ .type = -1, .data = .{ .bytes = "\x00\x00\x00\x01", .allocated = false } } } });
+    try expectUnwritable(msgpack, error.InvalidNative, .{ .native = .{ .bytes = "\x00\x00\x00\x01", .allocated = false, .kind = .{ .msgpack = -1 } } });
 
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
@@ -273,7 +273,7 @@ const cbor2 = hex("a563626967c249010000000000000000636e6567c34901000000000000000
 test "the tagged items that cbor2 writes" {
     var value = try zerde.value.parseSlice(zerde.cbor, allocator, &cbor2);
     defer value.deinit(allocator);
-    try std.testing.expectEqualSlices(u8, &hex("c249010000000000000000"), member(value, "big").native.cbor.bytes);
+    try std.testing.expectEqualSlices(u8, &hex("c249010000000000000000"), member(value, "big").native.bytes);
     try std.testing.expect(member(value, "u") == .native and member(value, "set") == .native and member(value, "neg") == .native);
     try std.testing.expectEqual(@as(i96, 1_798_140_380) * std.time.ns_per_s, member(value, "when").timestamp.nanoseconds);
     try expectWrite(zerde.cbor, &cbor2, value);
@@ -281,7 +281,7 @@ test "the tagged items that cbor2 writes" {
     // Behind tag 55799 the item is the same one, and tag 64 around bytes is kept.
     var behind = try zerde.value.parseSlice(zerde.cbor, allocator, &hex("d9d9f7d840426869"));
     defer behind.deinit(allocator);
-    try std.testing.expectEqualSlices(u8, &hex("d840426869"), behind.native.cbor.bytes);
+    try std.testing.expectEqualSlices(u8, &hex("d840426869"), behind.native.bytes);
     var time = try zerde.value.parseSlice(zerde.cbor, allocator, &hex("d9d9f7c100"));
     defer time.deinit(allocator);
     try std.testing.expectEqual(@as(i96, 0), time.timestamp.nanoseconds);
@@ -292,10 +292,15 @@ test "the tagged items that cbor2 writes" {
     try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c100"), .{ .mode = .strict }));
     try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c200"), .{ .mode = .strict }));
     try std.testing.expectError(error.DuplicateField, zerde.value.parseSlice(zerde.cbor, allocator, &hex("d9012ca2616101616102")));
+
+    // The input can end where an item was due, or the item behind tag 55799.
+    for ([_][]const u8{ "", "\x9f", "\xd9\xd9\xf7" }) |bytes| {
+        try std.testing.expectError(error.UnexpectedEndOfInput, zerde.value.parseSlice(zerde.cbor, allocator, bytes));
+    }
 }
 
 fn cborOf(bytes: []const u8) Value {
-    return .{ .native = .{ .cbor = .{ .bytes = bytes, .allocated = false } } };
+    return .{ .native = .{ .bytes = bytes, .allocated = false, .kind = .cbor } };
 }
 
 test "a native CBOR item is one tagged item that a Value has no variant for" {
@@ -316,15 +321,15 @@ test "a native CBOR item is one tagged item that a Value has no variant for" {
 test "a native item is written in its own format alone" {
     const items = [_]Value{
         cborOf("\xc2\x40"),
-        .{ .native = .{ .msgpack = .{ .type = 1, .data = .{ .bytes = "x", .allocated = false } } } },
+        .{ .native = .{ .bytes = "x", .allocated = false, .kind = .{ .msgpack = 1 } } },
         nativeOf(0x06, ""),
     };
     var entries: [1]zerde.value.Entry = undefined;
     for (items) |item| {
         const document = inDocument(&item, &entries);
-        if (item.native != .cbor) try expectUnwritable(zerde.cbor, error.NativeValue, document);
-        if (item.native != .msgpack) try expectUnwritable(msgpack, error.NativeValue, document);
-        if (item.native != .bson) try expectUnwritable(bson, error.NativeValue, document);
+        if (item.native.kind != .cbor) try expectUnwritable(zerde.cbor, error.NativeValue, document);
+        if (item.native.kind != .msgpack) try expectUnwritable(msgpack, error.NativeValue, document);
+        if (item.native.kind != .bson) try expectUnwritable(bson, error.NativeValue, document);
         try expectUnwritable(zerde.toml, error.NativeValue, document);
         try expectUnwritable(zerde.yaml, error.NativeValue, document);
         try expectUnwritable(zerde.zon, error.NativeValue, document);
@@ -365,11 +370,11 @@ test "native items compare by their format, their type and their bytes" {
     try std.testing.expect(!base.eql(nativeOf(0x0b, "b\x00\x00")));
     try std.testing.expect(!base.eql(cborOf("a\x00\x00")));
     try std.testing.expect(!cborOf("x").eql(base));
-    const ext: Value = .{ .native = .{ .msgpack = .{ .type = 1, .data = .{ .bytes = "x", .allocated = false } } } };
+    const ext: Value = .{ .native = .{ .bytes = "x", .allocated = false, .kind = .{ .msgpack = 1 } } };
     try std.testing.expect(ext.eql(ext));
-    try std.testing.expect(!ext.eql(.{ .native = .{ .msgpack = .{ .type = 2, .data = .{ .bytes = "x", .allocated = false } } } }));
+    try std.testing.expect(!ext.eql(.{ .native = .{ .bytes = "x", .allocated = false, .kind = .{ .msgpack = 2 } } }));
     try std.testing.expect(!ext.eql(base));
-    try std.testing.expect(!ext.eql(.{ .native = .{ .msgpack = .{ .type = 1, .data = .{ .bytes = "y", .allocated = false } } } }));
+    try std.testing.expect(!ext.eql(.{ .native = .{ .bytes = "y", .allocated = false, .kind = .{ .msgpack = 1 } } }));
     try std.testing.expect(cborOf("x").eql(cborOf("x")) and !cborOf("x").eql(cborOf("y")));
 }
 

@@ -147,7 +147,7 @@ test "bson skips an unknown member of any type, and refuses it in a field" {
         // A dynamic read keeps it, as an item of BSON's own.
         var value = try zerde.value.parseSlice(zerde.bson, allocator, document);
         defer value.deinit(allocator);
-        try std.testing.expectEqual(member[0], value.object[0].value.native.bson.type);
+        try std.testing.expectEqual(member[0], value.object[0].value.native.kind.bson);
 
         // The same element under the name of the field.
         const name_end = std.mem.indexOfScalarPos(u8, member, 1, 0).?;
