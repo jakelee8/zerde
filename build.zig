@@ -212,7 +212,7 @@ const Suite = struct {
         "union_tests",
         "wire_kinds_lists_tests",
         "wire_kinds_members_tests",
-        "wire_recursive_tests",
+        "wire_recursive_more_tests",
     };
 
     /// For a source that must not compile, which stops before any code is made.
@@ -411,7 +411,9 @@ pub fn build(b: *std.Build) void {
         "wire_kinds_lists_tests",
         "wire_kinds_members_tests",
         "wire_layout_tests",
+        "wire_recursive_more_tests",
         "wire_recursive_tests",
+        "wire_schemas_tests",
         "wire_sizes_tests",
         "wire_tests",
         "wire_validator_tests",

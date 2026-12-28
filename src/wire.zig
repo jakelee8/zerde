@@ -699,7 +699,7 @@ pub const WireSink = struct {
     }
 
     /// The text a `text` result names. The key of a sorted entry was just placed in a region `memory` covers (a sorted
-    /// entry's key is never left in the stream, `readStep`), so it resolves.
+    /// entry's key is never left in the stream, `typedOwned`), so it resolves.
     pub fn textOf(self: WireSink, text_value: Span) []const u8 {
         return self.memory.bytesOf(text_value) catch unreachable;
     }
@@ -816,12 +816,12 @@ pub fn encode(
 }
 
 /// The bytes of the arena that `encode(Format, T, ...)` needs for any wire value it accepts: the rebuild of the whole of `T`
-/// (`rebuildStep`, with `max_len` and `.elem` of each field and `max_items` and `max_depth` of `read_cfg`). A list without a `max_len`
+/// (`rebuildOwned`, with `max_len` and `.elem` of each field and `max_items` and `max_depth` of `read_cfg`). A list without a `max_len`
 /// draws on `max_items`, and with neither it is a compile error.
 pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) usize {
     @setEvalBranchQuota(2_000_000);
     const limits = comptime limitsOf(Format, read_cfg);
-    const cost = comptime costOf(T, serde_cfg, limits, .rebuild);
+    const cost = comptime Once(rebuildOwned, .{ T, @as(meta.Bounds, .{}), serde_cfg, limits, @as(u64, 0) }).value;
     const size = comptime listsOf(cost, limits, true) +| amountOf(cost.literals, limits);
     if (size >= std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return @intCast(size);
@@ -1013,8 +1013,8 @@ const Amount = struct {
 ///   limit of the input's text bounds;
 /// - the largest list in the schema, for a bound of the lists that does not depend on the fields.
 ///
-/// The sums and products saturate: a recursive type multiplies the bounds of its lists once for each level, past any integer,
-/// where `max_items` or `max_input_bytes` may still bound the read.
+/// The sums and products saturate: a recursive type multiplies the `max_len` of its lists once for each level, past any
+/// integer, where `max_items` or `max_input_bytes` may still bound the read.
 const Cost = struct {
     lists: Amount = .{},
     text: Amount = .{},
@@ -1225,7 +1225,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
         found.in_stream = in_stream;
         break :blk found;
     };
-    const cost = comptime costOf(T, serde_cfg, limits, .read);
+    const cost = comptime Once(typedOwned, .{ T, @as(meta.Bounds, .{}), serde_cfg, limits, @as(u64, 0) }).value;
     const slack = 256;
     const items = limits.max_items;
 
@@ -1244,7 +1244,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
 
     // A `check` rebuilds the struct it checks from the wire layout, after the read has filled the output for that subtree.
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits);
-    const check = comptime checkBytes(T, serde_cfg, limits);
+    const check = comptime Once(checkBytes, .{ T, serde_cfg, limits, @as(u64, 0) }).value;
     // A validator's block is taken from the reader's memory, which is `scratch`; a resumable read has none, and takes it from the end of `output`.
     const scratch = cost.scratch + if (limits.copy) 0 else cost.validate;
     const output = lists +| text +| defaults +| check +| (if (limits.copy) cost.validate else 0) +| slack;
@@ -1372,69 +1372,33 @@ fn refuseDefault(comptime cause: []const u8, comptime named: []const u8) noretur
     @compileError("a wire read places a declared default, and no write takes this one (" ++ cause ++ "); an optional field states an absent item with null: " ++ named);
 }
 
-/// The walks over the types that a value holds: `.types` of the types alone, `.read` of what a read allocates, `.rebuild` of what
-/// `fromWire` allocates.
-const Walk = enum { types, read, rebuild };
+/// A type that a value of the walked type holds, and the containers around it where it is nearest to the root.
+const Held = struct { type: type, depth: u64 };
 
-/// A type as a walk comes to it.
-const Held = struct {
-    type: type,
-    bounds: meta.Bounds = .{},
-    /// A sorted map's key in a read, which is copied even where strings are left in the stream.
-    key: bool = false,
-    /// The containers around it where it is nearest to the root.
-    depth: u64 = 0,
-};
-
-/// The values inside a value of `node` that `walk` goes on to.
-fn below(comptime node: Held, comptime cfg: anytype, comptime walk: Walk) []const Held {
-    comptime {
-        const T = node.type;
-        if (walk != .types) switch (reflect.kindOf(T)) {
-            // The step of the walk refuses it.
-            .pointer => return &.{},
-            // A rebuild aliases a list of scalars.
-            .list => if (walk == .rebuild and isScalarList(@typeInfo(T).pointer.child)) return &.{},
-            else => {},
-        };
-        var out: []const Held = &.{};
-        for (reflect.children(T, node.bounds, cfg)) |child| {
-            out = out ++ &[_]Held{if (walk == .types) .{ .type = child.type } else .{ .type = child.type, .bounds = child.bounds, .key = walk == .read and child.role == .key }};
-        }
-        return out;
-    }
-}
-
-fn indexOfHeld(comptime nodes: []const Held, comptime node: Held) ?usize {
-    for (nodes, 0..) |known, at| {
-        if (known.type == node.type and known.key == node.key and std.meta.eql(known.bounds, node.bounds)) return at;
-    }
-    return null;
-}
-
-/// `T` and each node that `walk` comes to inside at most `max_depth` containers, each one time: a type that recurses through more
-/// than one member has two paths to the power of its depth. A walk of the paths, even one whose calls the compiler memoizes,
-/// counts each of them against the branch quota.
-fn reach(comptime T: type, comptime cfg: anytype, comptime max_depth: u64, comptime walk: Walk) []const Held {
+/// `T` and each type that a value of it holds inside at most `max_depth` containers, each one time: a type that recurses through more
+/// than one member has two paths to the power of its depth.
+fn heldTypes(comptime T: type, comptime cfg: anytype, comptime max_depth: u64) []const Held {
     comptime {
         @setEvalBranchQuota(1_000_000);
-        var found: []const Held = &.{};
-        var layer: []const Held = &.{.{ .type = T }};
+        var held: []const Held = &.{};
+        var layer: []const type = &.{T};
         var depth: u64 = 0;
         while (layer.len != 0 and depth <= max_depth) : (depth += 1) {
-            var next: []const Held = &.{};
+            var below: []const type = &.{};
             var at: usize = 0;
-            while (at < layer.len) : (at += 1) {
-                var node = layer[at];
-                if (indexOfHeld(found, node) != null) continue;
-                node.depth = depth;
-                found = found ++ &[_]Held{node};
-                // What opens no container holds its value at its own depth.
-                if (reflect.levels(node.type) == 0) layer = layer ++ below(node, cfg, walk) else next = next ++ below(node, cfg, walk);
+            walk: while (at < layer.len) : (at += 1) {
+                for (held) |known| {
+                    if (known.type == layer[at]) continue :walk;
+                }
+                held = held ++ &[_]Held{.{ .type = layer[at], .depth = depth }};
+                for (reflect.children(layer[at], .{}, cfg)) |child| {
+                    // What opens no container holds its value at its own depth.
+                    if (reflect.levels(layer[at]) == 0) layer = layer ++ &[_]type{child.type} else below = below ++ &[_]type{child.type};
+                }
             }
-            layer = next;
+            layer = below;
         }
-        return found;
+        return held;
     }
 }
 
@@ -1442,7 +1406,7 @@ fn reach(comptime T: type, comptime cfg: anytype, comptime max_depth: u64, compt
 /// A default is checked on its own, whatever holds it.
 fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limits) void {
     @setEvalBranchQuota(1_000_000);
-    for (reach(T, cfg, limits.max_depth, .types)) |held| {
+    for (heldTypes(T, cfg, limits.max_depth)) |held| {
         for (reflect.children(held.type, .{}, cfg)) |child| {
             if (child.role == .field) if (placedDefault(held.type, child.name, limits)) |value| {
                 _ = placedBytes(child.type, value, false, @typeName(held.type) ++ "." ++ child.name, 0);
@@ -1451,165 +1415,90 @@ fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limi
     }
 }
 
-/// What one value of a node costs, from what the values it holds cost: `base` of its own, and the sum of theirs, or the most of
-/// them for a union; `count` of that for an array; or a list of it. It is told once for a node, and applied once for each depth.
-const Step = struct {
-    base: Cost = .{},
-    combine: enum { sum, most } = .sum,
-    count: u64 = 1,
-    list: ?List = null,
-    /// 1 for a container, which holds its values one level deeper, else 0.
-    levels: u1 = 0,
-    /// The nodes of the values it holds, but for those beyond `max_depth`.
-    holds: []const usize = &.{},
-
-    fn cost(step: Step, held: []const Cost) Cost {
-        var inside: Cost = .{};
-        for (step.holds) |at| inside = switch (step.combine) {
-            .sum => inside.plus(held[at]),
-            .most => inside.most(held[at]),
-        };
-        if (step.list) |list| return list.cost(inside);
-        return step.base.plus(inside.times(step.count));
-    }
-};
-
-/// A list, without what its items hold.
-const List = struct {
-    /// Its `max_len`, or null where it draws on the shared budget.
-    bound: ?u64,
-    /// What the list itself takes: all of it at its `max_len`, or its share for each item of the budget.
-    own: Cost,
-
-    /// The list where one item costs `element` besides its place.
-    fn cost(list: List, element: Cost) Cost {
-        if (list.bound) |n| return list.own.plus(element.times(n));
-        // From the shared budget: each item costs its share of the array and what its own
-        // element costs, and one item's worth of what a list nested in it costs.
-        var own = list.own;
-        own.lists.pool +|= element.lists.fixed;
-        own.text.pool = element.text.fixed;
-        own.defaults.pool = element.defaults.fixed +| element.defaults.pool;
-        own.literals.pool = element.literals.fixed +| element.literals.pool;
-        return own.plus(.{
-            .lists = .{ .pool = element.lists.pool },
-            .text = .{ .pool = element.text.pool },
-            .scratch = element.scratch,
-            // The lists nested below are charged against the same budget, at their own element sizes and not at this one's.
-            .validate = element.validate,
-            .list_size = element.list_size,
-            .list_align = element.list_align,
-        });
-    }
-};
-
-/// A list of the items `Item` with the bounds `bounds`. `strict` says that it is allocated once, at its exact size.
-fn listOf(comptime Item: type, comptime bounds: meta.Bounds, comptime limits: Limits, comptime strict: bool) List {
-    var own: Cost = .{ .list_size = @sizeOf(Item), .list_align = @alignOf(Item) };
-    const n = ownBound(bounds);
-    if (n) |len| {
-        own.lists.fixed = listBytes(len, @sizeOf(Item), @alignOf(Item), strict);
-    } else {
-        const items = bound("limits.max_items", limits.max_items, "the items of the input");
-        own.lists.pool = listPerItem(items, @sizeOf(Item), @alignOf(Item), strict);
-    }
-    return .{ .bound = n, .own = own };
+/// `function` of `args`, computed one time, however many paths of types lead to it. The compiler keeps one type for each set of
+/// arguments and analyzes its declaration once, with a branch count of its own. It keeps the result of a call too, but counts
+/// its branches again at each use, so a walk by calls counts 2 to the power of its depth for a type that recurses through two
+/// members, and does not compile. A walk asks for the values inside a value here.
+fn Once(comptime function: anytype, comptime args: anytype) type {
+    return struct {
+        const value = @call(.auto, function, args);
+    };
 }
 
-/// The cost of one value of `T` as `walk` (`.read` or `.rebuild`) tells it, beyond the storage `T` itself takes, over the values it
-/// holds within `max_depth` containers: a read refuses deeper nesting, so a type that recurses is charged down to it and no
-/// further.
-///
-/// The cost of a node at a depth comes from the costs of the nodes it holds one level down, and for one that opens no container,
-/// at the same depth. So the depths are taken from the deepest up, each node once at each, until a depth costs what the one
-/// below it does, as every one above it then will.
-fn costOf(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime walk: Walk) Cost {
-    comptime {
-        @setEvalBranchQuota(2_000_000);
-        const nodes = reach(T, cfg, limits.max_depth, walk);
-        var steps: [nodes.len]Step = undefined;
-        for (nodes, &steps) |node, *step| {
-            step.* = switch (walk) {
-                .read => readStep(node, cfg, limits),
-                .rebuild => rebuildStep(node, cfg, limits),
-                .types => unreachable,
-            };
-            step.levels = reflect.levels(node.type);
-            for (below(node, cfg, walk)) |child| {
-                if (indexOfHeld(nodes, child)) |at| step.holds = step.holds ++ &[_]usize{at};
-            }
-        }
-        // Within one depth, what opens no container comes after what it holds. Those hold by value, so they form no cycle.
-        var order: []const usize = &.{};
-        var placed: [nodes.len]bool = @splat(false);
-        while (order.len < nodes.len) {
-            next: for (steps, 0..) |step, at| {
-                if (placed[at]) continue;
-                if (step.levels == 0) for (step.holds) |inner| {
-                    if (!placed[inner]) continue :next;
-                };
-                placed[at] = true;
-                order = order ++ &[_]usize{at};
-            }
-        }
-        var deeper: [nodes.len]Cost = @splat(.{});
-        var depth = limits.max_depth + 1;
-        while (depth > 0) : (depth -= 1) {
-            var here: [nodes.len]Cost = undefined;
-            for (order) |at| here[at] = steps[at].cost(if (steps[at].levels == 1) &deeper else &here);
-            if (std.meta.eql(here, deeper)) break;
-            deeper = here;
-        }
-        return deeper[0];
-    }
-}
-
-/// What `fromWire` allocates to rebuild a value of `node` from its wire layout (`WireSink.check` does it for a struct with a
-/// `check`): `readStep`'s list algebra over the typed element sizes. A list of non-scalar elements is allocated once, at the exact
+/// What `fromWire` allocates to rebuild one value of `T` from its wire layout (`WireSink.check` does it for a struct with a
+/// `check`): `typedOwned`'s list algebra over the typed element sizes. A list of non-scalar elements is allocated once, at the exact
 /// size of its elements as the typed layer holds them, which can be twice their wire size; text, bytes, `Raw` and a scalar list
 /// alias the memory the spans name and cost nothing. A list of packed structs is not a scalar list, so it costs its elements.
-fn rebuildStep(comptime node: Held, comptime cfg: anytype, comptime limits: Limits) Step {
-    const T = node.type;
+fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) Cost {
+    @setEvalBranchQuota(1_000_000);
+    if (depth > limits.max_depth) return .{};
+    const inner = depth + reflect.levels(T);
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none, .native, .optional => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .byte_string, .raw, .timestamp, .hook, .none, .native => .{},
         // A slice aliases the memory its span names; a literal's type is an array of its own, with the sentinel.
-        .text => if (comptime @typeInfo(T).pointer.size == .one) .{ .base = .{ .literals = .{ .fixed = @sizeOf(@typeInfo(T).pointer.child) } } } else .{},
+        .text => if (comptime @typeInfo(T).pointer.size == .one) .{ .literals = .{ .fixed = @sizeOf(@typeInfo(T).pointer.child) } } else .{},
         .list => blk: {
-            const Elem = @typeInfo(T).pointer.child;
-            break :blk if (comptime isScalarList(Elem)) .{} else .{ .list = listOf(Elem, node.bounds, limits, true) };
+            const item = reflect.children(T, bounds, cfg)[0];
+            if (comptime isScalarList(item.type)) break :blk .{};
+            break :blk rebuiltList(item.type, bounds, Once(rebuildOwned, .{ item.type, item.bounds, cfg, limits, inner }).value, limits);
         },
-        .sorted_map => .{ .list = listOf(T.Entry, node.bounds, limits, true) },
-        .array => .{ .count = @typeInfo(T).array.len },
+        .sorted_map => blk: {
+            var entry: Cost = .{};
+            for (reflect.children(T, bounds, cfg)) |child| entry = entry.plus(Once(rebuildOwned, .{ child.type, child.bounds, cfg, limits, inner }).value);
+            break :blk rebuiltList(T.Entry, bounds, entry, limits);
+        },
+        .array => blk: {
+            const item = reflect.children(T, bounds, cfg)[0];
+            break :blk Once(rebuildOwned, .{ item.type, item.bounds, cfg, limits, inner }).value.times(@typeInfo(T).array.len);
+        },
+        .optional => blk: {
+            const target = reflect.children(T, bounds, cfg)[0];
+            break :blk Once(rebuildOwned, .{ target.type, target.bounds, cfg, limits, inner }).value;
+        },
         .pointer => @compileError("a pointer has no wire layout: " ++ @typeName(T)),
         .@"struct" => blk: {
-            var step: Step = .{};
-            for (reflect.children(T, node.bounds, cfg)) |field| {
-                if (placedDefault(T, field.name, limits)) |value| step.base.defaults.fixed += placedBytes(field.type, value, true, @typeName(T) ++ "." ++ field.name, 0);
+            var total: Cost = .{};
+            for (reflect.children(T, bounds, cfg)) |field| {
+                total = total.plus(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);
+                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, true, @typeName(T) ++ "." ++ field.name, 0);
             }
-            break :blk step;
+            break :blk total;
         },
-        .@"union" => .{ .combine = .most },
+        .@"union" => blk: {
+            var most: Cost = .{};
+            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(rebuildOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);
+            break :blk most;
+        },
     };
+}
+
+/// What the rebuild of a list of `Elem` with the bounds `bounds` costs, where one item costs `element` besides its place.
+fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime element: Cost, comptime limits: Limits) Cost {
+    var own: Cost = .{ .list_size = @sizeOf(Elem), .list_align = @alignOf(Elem) };
+    if (ownBound(bounds)) |n| {
+        own.lists.fixed = listBytes(n, @sizeOf(Elem), @alignOf(Elem), true);
+        return own.plus(element.times(n));
+    }
+    const items = bound("limits.max_items", limits.max_items, "the items of the input");
+    own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) +| element.lists.fixed;
+    own.defaults.pool = element.defaults.fixed +| element.defaults.pool;
+    own.literals.pool = element.literals.fixed +| element.literals.pool;
+    return own.plus(.{ .lists = .{ .pool = element.lists.pool }, .list_size = element.list_size, .list_align = element.list_align });
 }
 
 /// The most `fromWire` allocates for the `check` of any struct that `T` reaches and that declares one (0 for none, and for a packed
 /// struct, which holds no list). The rebuild runs after the read has filled the output for its subtree and is given back at once, so
 /// the largest one is what a region must hold beyond the read's own bytes. The checked struct's own bounds and the limits that reach it
-/// apply, and nothing above it does. A rebuild costs no more deeper down, so each struct is charged where it is nearest to the root.
-fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits) u64 {
+/// apply, and nothing above it does: what it costs is the same wherever it is.
+fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) u64 {
     @setEvalBranchQuota(1_000_000);
+    if (depth > limits.max_depth) return 0;
     var most: u64 = 0;
-    for (reach(T, cfg, limits.max_depth, .types)) |held| {
-        if (comptime reflect.kindOf(held.type) == .@"struct" and @hasDecl(held.type, "check")) {
-            const rest: Limits = comptime left: {
-                var adjusted = limits;
-                adjusted.max_depth -= held.depth;
-                break :left adjusted;
-            };
-            const cost = costOf(held.type, cfg, rest, .rebuild);
-            most = @max(most, listsOf(cost, limits, true) +| amountOf(cost.defaults, limits) +| amountOf(cost.literals, limits));
-        }
+    if (comptime reflect.kindOf(T) == .@"struct" and @hasDecl(T, "check")) {
+        const cost = Once(rebuildOwned, .{ T, @as(meta.Bounds, .{}), cfg, limits, depth }).value;
+        most = listsOf(cost, limits, true) +| amountOf(cost.defaults, limits) +| amountOf(cost.literals, limits);
     }
+    for (reflect.children(T, .{}, cfg)) |child| most = @max(most, Once(checkBytes, .{ child.type, cfg, limits, depth + reflect.levels(T) }).value);
     return most;
 }
 
@@ -1647,7 +1536,7 @@ fn holdsDefaultText(comptime T: type, comptime value: T) bool {
 /// Walks the types that `T` holds within `max_depth`; a `Raw` and a sorted map's key are in the output and are no fault.
 fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: Limits) void {
     @setEvalBranchQuota(1_000_000);
-    for (reach(T, cfg, limits.max_depth, .types)) |held| {
+    for (heldTypes(T, cfg, limits.max_depth)) |held| {
         if (comptime reflect.kindOf(held.type) == .@"struct" and @hasDecl(held.type, "check")) {
             if (comptime holdsStreamText(held.type, cfg, limits.max_depth - held.depth)) {
                 @compileError("a check cannot read text or bytes that stay in the stream (`StreamResumable`), and this one's struct holds some: " ++ @typeName(held.type));
@@ -1664,7 +1553,7 @@ fn assertStreamChecks(comptime T: type, comptime cfg: anytype, comptime limits: 
 /// Whether a value of `T` holds, within `max_depth` containers, a text or a byte string that `StreamResumable` leaves in the stream:
 /// any but a sorted map's key, which is copied into the output to be compared with the next. A `Raw` is copied too.
 fn holdsStreamText(comptime T: type, comptime cfg: anytype, comptime max_depth: u64) bool {
-    for (reach(T, cfg, max_depth, .types)) |held| {
+    for (heldTypes(T, cfg, max_depth)) |held| {
         for (reflect.children(held.type, .{}, cfg)) |child| {
             const kind = reflect.kindOf(child.type);
             if (child.role != .key and (kind == .text or kind == .byte_string) and held.depth + reflect.levels(held.type) <= max_depth) return true;
@@ -1685,17 +1574,18 @@ fn ownBound(comptime bounds: meta.Bounds) ?u64 {
     return if (bounds.max_len == (meta.Bounds{}).max_len) null else bounds.max_len;
 }
 
-/// What the typed read allocates for one value of `node`, beyond the storage its type itself takes.
-fn readStep(comptime node: Held, comptime cfg: anytype, comptime limits: Limits) Step {
-    const T = node.type;
-    const bounds = node.bounds;
-    // A key is kept even where strings are left in the stream: the next key is compared with it.
-    const in_stream = limits.in_stream and !node.key;
+/// What the typed read allocates for one value of `T`, beyond the storage `T` itself takes.
+fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) Cost {
+    @setEvalBranchQuota(1_000_000);
+    // A read refuses nesting deeper than `max_depth`, so a type that recurses through a list is
+    // charged down to it and no further.
+    if (depth > limits.max_depth) return .{};
+    const inner = depth + reflect.levels(T);
     return switch (comptime reflect.kindOf(T)) {
-        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .hook, .none, .native, .optional => .{},
+        .bool, .int, .float, .byte_array, .@"enum", .@"packed", .timestamp, .hook, .none, .native => .{},
         .text, .byte_string => blk: {
             // A strict read has only definite strings, which it never rewrites: they are spans of the input.
-            if (limits.strict and (!limits.copy or in_stream)) break :blk .{};
+            if (limits.strict and (!limits.copy or limits.in_stream)) break :blk .{};
             // A string with an escape or in chunks is measured first and written once, exactly sized. A byte string is
             // its bytes only: base64 is decoded from the input, or from the unescaped text a chunk at a time.
             const what = comptime if (reflect.kindOf(T) == .text) "a string" else "a byte string";
@@ -1703,7 +1593,7 @@ fn readStep(comptime node: Held, comptime cfg: anytype, comptime limits: Limits)
             const own: ?u64 = comptime if (reflect.kindOf(T) == .text and @typeInfo(T).pointer.size == .one) @typeInfo(@typeInfo(T).pointer.child).array.len else null;
             const limit = if (own) |len| tighter(len, limits.max_string_len) else fieldLimit(bounds, limits.max_string_len);
             const n: u64 = bound(@typeName(T), limit, what);
-            break :blk .{ .base = .{ .text = .{ .fixed = n } } };
+            break :blk .{ .text = .{ .fixed = n } };
         },
         .raw => blk: {
             if (limits.copy and T.zerde_raw_format != .cbor) @compileError("a resumable read reads CBOR, not a " ++ @tagName(T.zerde_raw_format) ++ " Raw item");
@@ -1711,34 +1601,83 @@ fn readStep(comptime node: Held, comptime cfg: anytype, comptime limits: Limits)
             const validate: u64 = if (bounds.validate != null) bounds.validate_bytes orelse 0 else 0;
             // A strict read keeps no record of a key (it compares neighbours, and refuses a composite key that
             // holds a float zero), so a raw item of CBOR costs a strict whole read nothing, and needs no bound.
-            if (limits.strict and !limits.copy) break :blk .{ .base = .{ .validate = validate } };
+            if (limits.strict and !limits.copy) break :blk .{ .validate = validate };
             const most = meta.rawLimit(limits.copy, ownBound(bounds), limits.max_string_len, limits.max_input_bytes);
             const n: u64 = bound(@typeName(T), most, "a raw item");
             // A resumable read copies it, whole, into the output.
-            if (limits.strict) break :blk .{ .base = .{ .text = .{ .fixed = n }, .validate = validate } };
+            if (limits.strict) break :blk .{ .text = .{ .fixed = n }, .validate = validate };
             // Checking a raw item records its map keys (`cbor.itemScratch`), and JSON records each member's name and decodes the
             // strings it checks into the reader's memory (`json.itemScratch`); the bound is for either format.
-            // The item is itself a container, below those that hold it, and records the most where it is nearest to the root.
-            const levels = @min(limits.max_depth -| (node.depth + 1), n / 4 + 1);
-            break :blk .{ .base = .{ .scratch = @max(cbor.itemScratch(n, levels), json.itemScratch(n)), .validate = validate } };
+            // The item is itself a container, below the `depth` that hold it.
+            const levels = @min(limits.max_depth -| (depth + 1), n / 4 + 1);
+            break :blk .{ .scratch = @max(cbor.itemScratch(n, levels), json.itemScratch(n)), .validate = validate };
         },
         .list => blk: {
             // The layout refuses a list it cannot hold, before its size divides anything.
             _ = Wire(T);
-            break :blk .{ .list = listOf(Wire(@typeInfo(T).pointer.child), bounds, limits, limits.strict) };
+            const item = reflect.children(T, bounds, cfg)[0];
+            break :blk readList(Wire(item.type), bounds, Once(typedOwned, .{ item.type, item.bounds, cfg, limits, inner }).value, limits);
         },
-        .sorted_map => .{ .list = listOf(Wire(T.Entry), bounds, limits, limits.strict) },
-        .array => .{ .count = @typeInfo(T).array.len },
+        .sorted_map => blk: {
+            var entry: Cost = .{};
+            for (reflect.children(T, bounds, cfg)) |child| {
+                // A key is kept even where strings are left in the stream: the next key is compared with it.
+                const child_limits: Limits = comptime kept: {
+                    var adjusted = limits;
+                    if (child.role == .key) adjusted.in_stream = false;
+                    break :kept adjusted;
+                };
+                entry = entry.plus(Once(typedOwned, .{ child.type, child.bounds, cfg, child_limits, inner }).value);
+            }
+            break :blk readList(Wire(T.Entry), bounds, entry, limits);
+        },
+        .array => blk: {
+            const item = reflect.children(T, bounds, cfg)[0];
+            break :blk Once(typedOwned, .{ item.type, item.bounds, cfg, limits, inner }).value.times(@typeInfo(T).array.len);
+        },
+        .optional => blk: {
+            const target = reflect.children(T, bounds, cfg)[0];
+            break :blk Once(typedOwned, .{ target.type, target.bounds, cfg, limits, inner }).value;
+        },
         .pointer => @compileError("a pointer has no wire layout: " ++ @typeName(T)),
         .@"struct" => blk: {
             if (takesMap(T, limits) and !meta.effectiveDenyUnknownFields(T, cfg)) @compileError("a struct that accepts unknown members has no arena bound; set deny_unknown_fields: " ++ @typeName(T));
             if (meta.extrasField(T) != null) @compileError("a struct with extras has no arena bound: " ++ @typeName(T));
-            var step: Step = .{};
+            var total: Cost = .{};
             for (reflect.children(T, bounds, cfg)) |field| {
-                if (placedDefault(T, field.name, limits)) |value| step.base.defaults.fixed += placedBytes(field.type, value, false, @typeName(T) ++ "." ++ field.name, 0);
+                total = total.plus(Once(typedOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);
+                if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, false, @typeName(T) ++ "." ++ field.name, 0);
             }
-            break :blk step;
+            break :blk total;
         },
-        .@"union" => .{ .combine = .most },
+        .@"union" => blk: {
+            var most: Cost = .{};
+            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);
+            break :blk most;
+        },
     };
+}
+
+/// What a read of a list of the wire items `Item` with the bounds `bounds` takes, where one item costs `element` besides its place.
+fn readList(comptime Item: type, comptime bounds: meta.Bounds, comptime element: Cost, comptime limits: Limits) Cost {
+    var own: Cost = .{ .list_size = @sizeOf(Item), .list_align = @alignOf(Item) };
+    if (ownBound(bounds)) |n| {
+        own.lists.fixed = listBytes(n, @sizeOf(Item), @alignOf(Item), limits.strict);
+        return own.plus(element.times(n));
+    }
+    // From the shared budget: each item costs its share of the array and what its own
+    // element costs, and one item's worth of what a list nested in it costs.
+    const items = bound("limits.max_items", limits.max_items, "the items of the input");
+    own.lists.pool = listPerItem(items, @sizeOf(Item), @alignOf(Item), limits.strict) +| element.lists.fixed;
+    own.text.pool = element.text.fixed;
+    own.defaults.pool = element.defaults.fixed +| element.defaults.pool;
+    return own.plus(.{
+        .lists = .{ .pool = element.lists.pool },
+        .text = .{ .pool = element.text.pool },
+        .scratch = element.scratch,
+        // The lists nested below are charged against the same budget, at their own element sizes and not at this one's.
+        .validate = element.validate,
+        .list_size = element.list_size,
+        .list_align = element.list_align,
+    });
 }

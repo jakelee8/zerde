@@ -73,7 +73,7 @@ read.
 ## (f) `SortedMap` keys in positions mode
 
 **Problem.** In positions mode (`wire.StreamResumable`), a `SortedMap` key is copied so that the next key can be compared
-with it. The bound charges each key `max_string_len` (`src/wire.zig`, `readStep`, the `sorted_map` case). A
+with it. The bound charges each key `max_string_len` (`src/wire.zig`, `typedOwned`, the `sorted_map` case). A
 frame with many maps then needs a much larger region.
 
 **Proposed design.** Compare the next key with the previous one in the stream, by its position, without a copy.

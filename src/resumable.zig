@@ -91,7 +91,7 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
 /// meet, looking through every type it reaches.
 fn longestKey(comptime T: type, comptime cfg: anytype, comptime hooks: reflect.Hooks) usize {
     comptime {
-        @setEvalBranchQuota(1_000_000);
+        @setEvalBranchQuota(10_000_000);
         var longest: usize = 0;
         for (meta.reachable(T, hooks)) |Reached| longest = @max(longest, ownKey(Reached, cfg));
         return longest;
@@ -153,7 +153,7 @@ fn wrapFrames(comptime T: type) usize {
 /// every type it reaches.
 fn mostFrames(comptime T: type, comptime cfg: anytype) usize {
     comptime {
-        @setEvalBranchQuota(1_000_000);
+        @setEvalBranchQuota(10_000_000);
         var most: usize = 0;
         for (meta.reachable(T, .read)) |Reached| most = @max(most, ownFrames(Reached, cfg));
         return most;
