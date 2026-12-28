@@ -103,3 +103,14 @@ test "a recursive type is charged one time for each level of max_depth and no fu
     // The lists at depth 1 (one) and at depth 3 (two) each hold two spans of 8 bytes. A list at depth 5 is past `max_depth`.
     try std.testing.expectEqual(@as(usize, 3 * (2 * 8 + 3) + 256), (comptime wire.sizes(.{ .whole = zerde.cbor }, Capped, .{}, cfg)).output);
 }
+
+test "a recursive type with a check and two lists has sizes" {
+    const Checked = struct {
+        l: []const @This(),
+        r: []const @This(),
+        pub const serde = .{ .deny_unknown_fields = true };
+        pub fn check(_: @This()) !void {}
+    };
+    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 10 } };
+    try std.testing.expect((comptime wire.sizes(.{ .whole = zerde.cbor }, Checked, .{}, cfg)).output > 256);
+}

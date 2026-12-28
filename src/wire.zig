@@ -821,7 +821,7 @@ pub fn encode(
 pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) usize {
     @setEvalBranchQuota(2_000_000);
     const limits = comptime limitsOf(Format, read_cfg);
-    const cost = comptime Once(rebuildOwned, .{ T, @as(meta.Bounds, .{}), serde_cfg, limits, @as(u64, 0) }).value;
+    const cost = comptime rebuildOwned(T, .{}, serde_cfg, limits, 0);
     const size = comptime listsOf(cost, limits, true) +| amountOf(cost.literals, limits);
     if (size >= std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return @intCast(size);
@@ -1225,7 +1225,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
         found.in_stream = in_stream;
         break :blk found;
     };
-    const cost = comptime Once(typedOwned, .{ T, @as(meta.Bounds, .{}), serde_cfg, limits, @as(u64, 0) }).value;
+    const cost = comptime typedOwned(T, .{}, serde_cfg, limits, 0);
     const slack = 256;
     const items = limits.max_items;
 
@@ -1244,7 +1244,7 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
 
     // A `check` rebuilds the struct it checks from the wire layout, after the read has filled the output for that subtree.
     if (in_stream) comptime assertStreamChecks(T, serde_cfg, limits);
-    const check = comptime Once(checkBytes, .{ T, serde_cfg, limits, @as(u64, 0) }).value;
+    const check = comptime checkBytes(T, serde_cfg, limits, 0);
     // A validator's block is taken from the reader's memory, which is `scratch`; a resumable read has none, and takes it from the end of `output`.
     const scratch = cost.scratch + if (limits.copy) 0 else cost.validate;
     const output = lists +| text +| defaults +| check +| (if (limits.copy) cost.validate else 0) +| slack;
@@ -1417,8 +1417,9 @@ fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limi
 
 /// `function` of `args`, computed one time, however many paths of types lead to it. The compiler keeps one type for each set of
 /// arguments and analyzes its declaration once, with a branch count of its own. It keeps the result of a call too, but counts
-/// its branches again at each use, so a walk by calls counts 2 to the power of its depth for a type that recurses through two
-/// members, and does not compile. A walk asks for the values inside a value here.
+/// its branches again at each use, so a walk by calls alone counts 2 to the power of its depth for a type that recurses through
+/// two members, and does not compile. A walk asks here for each value of a value that holds several (the fields of a struct,
+/// the payloads of a union, the key and the value of a sorted map); where a value holds one, a call adds nothing to the count.
 fn Once(comptime function: anytype, comptime args: anytype) type {
     return struct {
         const value = @call(.auto, function, args);
@@ -1440,7 +1441,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
         .list => blk: {
             const item = reflect.children(T, bounds, cfg)[0];
             if (comptime isScalarList(item.type)) break :blk .{};
-            break :blk rebuiltList(item.type, bounds, Once(rebuildOwned, .{ item.type, item.bounds, cfg, limits, inner }).value, limits);
+            break :blk rebuiltList(item.type, bounds, rebuildOwned(item.type, item.bounds, cfg, limits, inner), limits);
         },
         .sorted_map => blk: {
             var entry: Cost = .{};
@@ -1449,11 +1450,11 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
         },
         .array => blk: {
             const item = reflect.children(T, bounds, cfg)[0];
-            break :blk Once(rebuildOwned, .{ item.type, item.bounds, cfg, limits, inner }).value.times(@typeInfo(T).array.len);
+            break :blk rebuildOwned(item.type, item.bounds, cfg, limits, inner).times(@typeInfo(T).array.len);
         },
         .optional => blk: {
             const target = reflect.children(T, bounds, cfg)[0];
-            break :blk Once(rebuildOwned, .{ target.type, target.bounds, cfg, limits, inner }).value;
+            break :blk rebuildOwned(target.type, target.bounds, cfg, limits, inner);
         },
         .pointer => @compileError("a pointer has no wire layout: " ++ @typeName(T)),
         .@"struct" => blk: {
@@ -1495,7 +1496,7 @@ fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, 
     if (depth > limits.max_depth) return 0;
     var most: u64 = 0;
     if (comptime reflect.kindOf(T) == .@"struct" and @hasDecl(T, "check")) {
-        const cost = Once(rebuildOwned, .{ T, @as(meta.Bounds, .{}), cfg, limits, depth }).value;
+        const cost = rebuildOwned(T, .{}, cfg, limits, depth);
         most = listsOf(cost, limits, true) +| amountOf(cost.defaults, limits) +| amountOf(cost.literals, limits);
     }
     for (reflect.children(T, .{}, cfg)) |child| most = @max(most, Once(checkBytes, .{ child.type, cfg, limits, depth + reflect.levels(T) }).value);
@@ -1616,7 +1617,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             // The layout refuses a list it cannot hold, before its size divides anything.
             _ = Wire(T);
             const item = reflect.children(T, bounds, cfg)[0];
-            break :blk readList(Wire(item.type), bounds, Once(typedOwned, .{ item.type, item.bounds, cfg, limits, inner }).value, limits);
+            break :blk readList(Wire(item.type), bounds, typedOwned(item.type, item.bounds, cfg, limits, inner), limits);
         },
         .sorted_map => blk: {
             var entry: Cost = .{};
@@ -1633,11 +1634,11 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
         },
         .array => blk: {
             const item = reflect.children(T, bounds, cfg)[0];
-            break :blk Once(typedOwned, .{ item.type, item.bounds, cfg, limits, inner }).value.times(@typeInfo(T).array.len);
+            break :blk typedOwned(item.type, item.bounds, cfg, limits, inner).times(@typeInfo(T).array.len);
         },
         .optional => blk: {
             const target = reflect.children(T, bounds, cfg)[0];
-            break :blk Once(typedOwned, .{ target.type, target.bounds, cfg, limits, inner }).value;
+            break :blk typedOwned(target.type, target.bounds, cfg, limits, inner);
         },
         .pointer => @compileError("a pointer has no wire layout: " ++ @typeName(T)),
         .@"struct" => blk: {
