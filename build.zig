@@ -407,6 +407,7 @@ pub fn build(b: *std.Build) void {
         "untagged_tests",
         "untagged_wire_tests",
         "values_tests",
+        "wire_caps_tests",
         "wire_encode_tests",
         "wire_kinds_lists_tests",
         "wire_kinds_members_tests",
