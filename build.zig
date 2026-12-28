@@ -618,6 +618,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/read_int_msgpack.zig", "readInt reads an integer, not bool" },
         .{ "tests/compile_fail/root_toml_write.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a u32" },
         .{ "tests/compile_fail/root_bson_into.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a []const u8" },
+        .{ "tests/compile_fail/root_bson_typed_into.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a u32" },
         .{ "tests/compile_fail/root_bson_read.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a []const u32" },
         .{ "tests/compile_fail/root_toml_diagnostic.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a bool" },
         .{ "tests/compile_fail/wire_format_decode.zig", "a wire layout is read and written in zerde.cbor or zerde.json, not in toml" },

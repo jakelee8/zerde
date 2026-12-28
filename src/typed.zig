@@ -1420,6 +1420,7 @@ fn copyDefault(comptime T: type, allocator: Allocator, value: T) Allocator.Error
 /// Reads one `T` as `sink` builds it: the typed walk, for a sink of another layout (see `TypedSink`).
 pub fn deserializeInto(sink: anytype, comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype) anyerror!@TypeOf(sink).Of(T) {
     comptime meta.checkConfig(T, cfg, .read);
+    comptime assertRoot(@TypeOf(deserializer.*), T, .read);
     var result: @TypeOf(sink).Of(T) = undefined;
     @TypeOf(sink).fresh(@as(*[1]@TypeOf(sink).Of(T), &result));
     try deserializeValue(sink, T, &result, allocator, deserializer, cfg, rootReach(@TypeOf(deserializer.*), T, cfg), null, false, NoRead{});

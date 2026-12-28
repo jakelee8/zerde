@@ -2160,6 +2160,7 @@ MUTANTS = [
     ('wire.zig', 'total.defaults.fixed +|= own_defaults;\n            total.largest_default = @max(total.largest_default, own_defaults);\n            break :blk total;\n        },\n        .@"union" => blk: {\n            var most: Cost = .{};\n            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned', 'total.defaults.fixed += own_defaults;\n            total.largest_default = @max(total.largest_default, own_defaults);\n            break :blk total;\n        },\n        .@"union" => blk: {\n            var most: Cost = .{};\n            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned'),
     ('wire.zig', '    if (Format != cbor and Format != json) @compileError(', '    if (false) @compileError('),
     ('wire.zig', '    const held = limitsOf(Format, read_cfg);\n    return struct {', '    return struct {', '        pub const limits = held;', '        pub const limits = limitsOf(Format, read_cfg);'),
+    ('typed.zig', 'comptime assertRoot(@TypeOf(deserializer.*), T, .read);\n    var result: @TypeOf(sink)', 'var result: @TypeOf(sink)'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the reset of `high` after an escape in the
