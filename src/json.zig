@@ -2255,11 +2255,36 @@ pub fn writeBytesText(writer: *std.Io.Writer, comptime encoding: BytesEncoding, 
         },
         .base64, .base64url => {
             try writer.writeByte('"');
-            try base64Encoder(encoding).encodeWriter(writer, value);
+            var at: usize = 0;
+            while (true) {
+                writer.end += encodeSome(encoding, writer.buffer[writer.end..], value, &at);
+                if (at == value.len) break;
+                // No room for the next group: it goes through `writeAll`, which drains the writer.
+                var group: [4]u8 = undefined;
+                const taken = @min(3, value.len - at);
+                try writer.writeAll(base64Encoder(encoding).encode(&group, value[at..][0..taken]));
+                at += taken;
+            }
             try writer.writeByte('"');
         },
         .list => try writeByteArray(writer, value, ","),
     }
+}
+
+/// Puts `value` from `at.*` into `out` as base64: the groups of three bytes that fit, and the shorter last one
+/// when that fits too. It moves `at` past what went in and returns the bytes of `out` it filled. A whole write
+/// and a write in windows both encode through this.
+fn encodeSome(comptime encoding: BytesEncoding, out: []u8, value: []const u8, at: *usize) usize {
+    const encoder = base64Encoder(encoding);
+    const groups = @min((value.len - at.*) / 3, out.len / 4);
+    var end = encoder.encode(out, value[at.*..][0 .. groups * 3]).len;
+    at.* += groups * 3;
+    const last = value.len - at.*;
+    if (last != 0 and last < 3 and out.len - end >= encoder.calcSize(last)) {
+        end += encoder.encode(out[end..], value[at.*..]).len;
+        at.* = value.len;
+    }
+    return end;
 }
 
 /// A string literal written in pieces into the fixed writer `w`: as much of `value` as fits goes in, and
@@ -2273,23 +2298,8 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
         w.end += 1;
         state.started = true;
     }
-    while (state.at < value.len) {
-        const room = w.buffer.len - w.end;
-        if (room < 6) return error.WindowFull;
-        // Plain bytes copy as they are, and the scan stops where the window does, so a window costs its own size.
-        const scanned = @min(value.len, state.at + room);
-        const special = bulk.findStringSpecial(value[0..scanned], state.at);
-        if (special > state.at) {
-            @memcpy(w.buffer[w.end..][0 .. special - state.at], value[state.at..special]);
-            w.end += special - state.at;
-            state.at = special;
-            continue;
-        }
-        const length = bulk.escapeInto(w.buffer[w.end..][0..6], value[state.at]);
-        w.end += length;
-        state.at += 1;
-    }
-    if (w.buffer.len == w.end) return error.WindowFull;
+    bulk.escapeSome(w, value, &state.at);
+    if (state.at < value.len or w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
     w.end += 1;
 }
@@ -2297,32 +2307,19 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
 /// Bytes as `encoding` says, in pieces; see `writeEscapedPart`. Base64 goes in groups of three bytes and a list item by item.
 /// With `trusted`, bytes written as a string are not checked as UTF-8.
 pub fn writeBytesPart(w: *std.Io.Writer, comptime encoding: BytesEncoding, value: []const u8, state: *typed.TextState, trusted: bool) !void {
-    const encoder = switch (encoding) {
+    switch (encoding) {
         .string => return writeEscapedPart(w, value, state, trusted),
-        .base64, .base64url => base64Encoder(encoding),
+        .base64, .base64url => {},
         .list => return writeByteArrayPart(w, value, state),
-    };
+    }
     if (!state.started) {
         if (w.buffer.len == w.end) return error.WindowFull;
         w.buffer[w.end] = '"';
         w.end += 1;
         state.started = true;
     }
-    while (state.at < value.len) {
-        const room = w.buffer.len - w.end;
-        const remaining = value.len - state.at;
-        const groups = @min(remaining / 3, room / 4);
-        if (groups != 0) {
-            const written = encoder.encode(w.buffer[w.end..], value[state.at..][0 .. groups * 3]);
-            w.end += written.len;
-            state.at += groups * 3;
-        } else if (remaining < 3 and room >= encoder.calcSize(remaining)) {
-            const written = encoder.encode(w.buffer[w.end..], value[state.at..]);
-            w.end += written.len;
-            state.at = value.len;
-        } else return error.WindowFull;
-    }
-    if (w.buffer.len == w.end) return error.WindowFull;
+    w.end += encodeSome(encoding, w.buffer[w.end..], value, &state.at);
+    if (state.at < value.len or w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
     w.end += 1;
 }

@@ -27,22 +27,32 @@ fn hasBelow(word: u64, comptime limit: u8) bool {
 /// vector of bytes at a time where the target has vectors, and a word at a time elsewhere.
 pub fn findStringSpecial(bytes: []const u8, from: usize) usize {
     var unused = false;
-    return findSpecial(false, bytes, from, &unused);
+    return findSpecial(false, .string, bytes, from, &unused);
 }
+
+/// `findStringSpecial` for a ZON literal, which also escapes 0x7f and decodes what is not ASCII: the first byte at or
+/// after `from` that is not printable ASCII, or is `"` or `\`.
+pub fn findLiteralSpecial(bytes: []const u8, from: usize) usize {
+    var unused = false;
+    return findSpecial(false, .literal, bytes, from, &unused);
+}
+
+/// Which bytes a scan stops at: `"`, `\` and those below 0x20 in both; 0x7f and above too in a ZON literal.
+const Stops = enum { string, literal };
 
 /// `findStringSpecial` that also sets `high` when a byte from `from` to the one it returns is 0x80 or above: a run
 /// with none is ASCII, which needs no UTF-8 check. It may set `high` for a byte a little past the one it returns,
 /// which costs a check that was not needed and never skips one that was.
 pub fn findStringSpecialNotingHigh(bytes: []const u8, from: usize, high: *bool) usize {
-    return findSpecial(true, bytes, from, high);
+    return findSpecial(true, .string, bytes, from, high);
 }
 
-fn findSpecial(comptime note_high: bool, bytes: []const u8, from: usize, high: *bool) usize {
+fn findSpecial(comptime note_high: bool, comptime stops: Stops, bytes: []const u8, from: usize, high: *bool) usize {
     if (comptime std.simd.suggestVectorLength(u8)) |width| {
-        if (width > short_width) return findStringSpecialTwoStage(width, note_high, bytes, from, high);
-        return findStringSpecialVector(width, note_high, bytes, from, high);
+        if (width > short_width) return findStringSpecialTwoStage(width, note_high, stops, bytes, from, high);
+        return findStringSpecialVector(width, note_high, stops, bytes, from, high);
     }
-    return findStringSpecialWords(note_high, bytes, from, high);
+    return findStringSpecialWords(note_high, stops, bytes, from, high);
 }
 
 /// The width of the first steps of `findStringSpecialTwoStage`.
@@ -55,59 +65,63 @@ const short_width = 32;
 /// 16 bytes throughout is as fast there and takes 2 to 4 times as long on long ASCII text. The
 /// wide loop is called, not inlined, so the code inlined into each caller stays the size of the short steps; inlining
 /// it made the same parse 124 ms.
-fn findStringSpecialTwoStage(comptime width: usize, comptime note_high: bool, bytes: []const u8, from: usize, high: *bool) usize {
+fn findStringSpecialTwoStage(comptime width: usize, comptime note_high: bool, comptime stops: Stops, bytes: []const u8, from: usize, high: *bool) usize {
     var i = from;
     inline for (0..2) |_| {
-        if (i + short_width > bytes.len) return findSpecialBytes(note_high, bytes, i, high);
-        if (vectorStep(short_width, note_high, bytes, i, high)) |at| return at;
+        if (i + short_width > bytes.len) return findSpecialBytes(note_high, stops, bytes, i, high);
+        if (vectorStep(short_width, note_high, stops, bytes, i, high)) |at| return at;
         i += short_width;
     }
-    return @call(.never_inline, findStringSpecialVector, .{ width, note_high, bytes, i, high });
+    return @call(.never_inline, findStringSpecialVector, .{ width, note_high, stops, bytes, i, high });
 }
 
 /// `findStringSpecial` with vectors of `width` bytes; with `note_high`, `findStringSpecialNotingHigh`.
-pub fn findStringSpecialVector(comptime width: usize, comptime note_high: bool, bytes: []const u8, from: usize, high: *bool) usize {
+pub fn findStringSpecialVector(comptime width: usize, comptime note_high: bool, comptime stops: Stops, bytes: []const u8, from: usize, high: *bool) usize {
     var i = from;
     while (i + width <= bytes.len) : (i += width) {
-        if (vectorStep(width, note_high, bytes, i, high)) |at| return at;
+        if (vectorStep(width, note_high, stops, bytes, i, high)) |at| return at;
     }
-    return findSpecialBytes(note_high, bytes, i, high);
+    return findSpecialBytes(note_high, stops, bytes, i, high);
 }
 
 /// The index of the first special byte in the `width` bytes at `i`, if there is one; with `note_high`, sets `high` when
 /// one of them is 0x80 or above.
-inline fn vectorStep(comptime width: usize, comptime note_high: bool, bytes: []const u8, i: usize, high: *bool) ?usize {
+inline fn vectorStep(comptime width: usize, comptime note_high: bool, comptime stops: Stops, bytes: []const u8, i: usize, high: *bool) ?usize {
     const Vector = @Vector(width, u8);
     const chunk: Vector = bytes[i..][0..width].*;
     if (note_high and @reduce(.Or, chunk >= @as(Vector, @splat(0x80)))) high.* = true;
     const special = (chunk == @as(Vector, @splat('"'))) | (chunk == @as(Vector, @splat('\\'))) | (chunk < @as(Vector, @splat(0x20)));
+    const stop = if (stops == .literal) special | (chunk >= @as(Vector, @splat(0x7f))) else special;
     if (comptime builtin.cpu.arch.endian() == .little) {
         // The lanes as the bits of one integer, the first lane lowest: `std.simd.firstTrue` takes a horizontal
         // minimum instead, which at 64 lanes (AVX-512) costs more than the scan.
-        const mask: @Int(.unsigned, width) = @bitCast(special);
+        const mask: @Int(.unsigned, width) = @bitCast(stop);
         if (mask != 0) return i + @ctz(mask);
-    } else if (std.simd.firstTrue(special)) |offset| return i + offset;
+    } else if (std.simd.firstTrue(stop)) |offset| return i + offset;
     return null;
 }
 
 /// `findStringSpecial` a word at a time, for a target without vectors; with `note_high`, `findStringSpecialNotingHigh`.
-pub fn findStringSpecialWords(comptime note_high: bool, bytes: []const u8, from: usize, high: *bool) usize {
+pub fn findStringSpecialWords(comptime note_high: bool, comptime stops: Stops, bytes: []const u8, from: usize, high: *bool) usize {
     var i = from;
     while (i + 8 <= bytes.len) : (i += 8) {
         const word = std.mem.readInt(u64, bytes[i..][0..8], .little);
         if (hasZero(word ^ (ones * '"')) or hasZero(word ^ (ones * '\\')) or hasBelow(word, 0x20)) break;
+        // A byte of 0x7f or above has its high bit set, or gets it from the one added.
+        if (stops == .literal and (word | (word +% ones)) & highs != 0) break;
         if (note_high and word & highs != 0) high.* = true;
     }
-    return findSpecialBytes(note_high, bytes, i, high);
+    return findSpecialBytes(note_high, stops, bytes, i, high);
 }
 
 /// The scan a byte at a time, for what is left after the wide steps.
-fn findSpecialBytes(comptime note_high: bool, bytes: []const u8, from: usize, high: *bool) usize {
+fn findSpecialBytes(comptime note_high: bool, comptime stops: Stops, bytes: []const u8, from: usize, high: *bool) usize {
     var i = from;
     while (i < bytes.len) : (i += 1) {
         const c = bytes[i];
         if (note_high and c >= 0x80) high.* = true;
         if (c == '"' or c == '\\' or c < 0x20) return i;
+        if (stops == .literal and c >= 0x7f) return i;
     }
     return bytes.len;
 }
@@ -198,27 +212,50 @@ pub fn validUtf8Words(bytes: []const u8) bool {
     }
 }
 
-/// Writes `bytes` as the characters of a JSON string (no quotes): runs that need no escape go out in
-/// one write each, and the rest as `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t` or `\u00xx`. The output is
-/// what `std.json.Stringify.encodeJsonStringChars` writes. An escape is written straight into the
-/// writer's spare buffer when it fits, which costs a fraction of going through `writeAll`.
+/// Writes `bytes` as the characters of a JSON string (no quotes): runs that need no escape go out as they
+/// are, and the rest as `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t` or `\u00xx`. The output is
+/// what `std.json.Stringify.encodeJsonStringChars` writes. The text goes straight into the writer's spare
+/// buffer (`escapeSome`). The first run, and what finds less than six bytes of room there, goes through
+/// `writeAll`, which drains the writer.
 pub fn writeEscaped(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
-    var start: usize = 0;
-    while (true) {
-        const at = findStringSpecial(bytes, start);
-        if (at > start) try writer.writeAll(bytes[start..at]);
-        if (at >= bytes.len) return;
-        var escape: [6]u8 = undefined;
-        const length = escapeInto(&escape, bytes[at]);
-        const spare = writer.buffer.len - writer.end;
-        if (spare >= escape.len) {
-            // `end` is how much of the buffer holds output; the escape lands after it.
-            @memcpy(writer.buffer[writer.end..][0..escape.len], &escape);
-            writer.end += length;
+    // Most text needs no escape: it is one run, and `writeAll` takes it with no step of the loop.
+    var at = findStringSpecial(bytes, 0);
+    try writer.writeAll(bytes[0..at]);
+    while (at < bytes.len) {
+        escapeSome(writer, bytes, &at);
+        if (at == bytes.len) return;
+        // Less than six bytes of room: the next run or escape goes through `writeAll`.
+        const special = findStringSpecial(bytes, at);
+        if (special > at) {
+            try writer.writeAll(bytes[at..special]);
+            at = special;
         } else {
-            try writer.writeAll(escape[0..length]);
+            var escape: [6]u8 = undefined;
+            try writer.writeAll(escape[0..escapeInto(&escape, bytes[at])]);
+            at += 1;
         }
-        start = at + 1;
+    }
+}
+
+/// Puts `value` from `at.*` into the spare buffer of `w` as `writeEscaped` spells it, without draining `w`: it
+/// takes a step only while six bytes are left, which hold any escape. A step is the plain bytes up to the next
+/// special one, cut where the buffer ends, and that byte's escape. It moves `at` past what went in. A whole write
+/// and a write in windows both put text out through this.
+pub fn escapeSome(w: *std.Io.Writer, value: []const u8, at: *usize) void {
+    while (at.* < value.len) {
+        const room = w.buffer.len - w.end;
+        if (room < 6) return;
+        // The scan stops where the buffer does, so a window costs its own size.
+        const scanned = @min(value.len, at.* + room);
+        const special = findStringSpecial(value[0..scanned], at.*);
+        if (special > at.*) {
+            @memcpy(w.buffer[w.end..][0 .. special - at.*], value[at.*..special]);
+            w.end += special - at.*;
+            at.* = special;
+            if (special == scanned or w.buffer.len - w.end < 6) continue;
+        }
+        w.end += escapeInto(w.buffer[w.end..][0..6], value[at.*]);
+        at.* += 1;
     }
 }
 
@@ -247,9 +284,9 @@ pub fn escapeInto(out: *[6]u8, c: u8) usize {
     return 2;
 }
 
-fn referenceSpecial(bytes: []const u8, from: usize) usize {
+fn referenceSpecial(comptime stops: Stops, bytes: []const u8, from: usize) usize {
     for (bytes[from..], from..) |c, i| {
-        if (c == '"' or c == '\\' or c < 0x20) return i;
+        if (c == '"' or c == '\\' or c < 0x20 or (stops == .literal and c >= 0x7f)) return i;
     }
     return bytes.len;
 }
@@ -259,7 +296,7 @@ fn referenceSpecial(bytes: []const u8, from: usize) usize {
 fn expectFind(comptime find: anytype, comptime notes_high: bool, bytes: []const u8, from: usize) !void {
     var high = false;
     const at = find(bytes, from, &high);
-    try std.testing.expectEqual(referenceSpecial(bytes, from), at);
+    try std.testing.expectEqual(referenceSpecial(.string, bytes, from), at);
     if (!notes_high) return;
     for (bytes[from..at]) |c| if (c >= 0x80) try std.testing.expect(high);
     for (bytes[from..]) |c| {
@@ -303,8 +340,8 @@ fn expectFinder(comptime find: anytype, comptime notes_high: bool, comptime len:
 fn Scan(comptime width: ?usize, comptime note_high: bool) type {
     return struct {
         fn find(bytes: []const u8, from: usize, high: *bool) usize {
-            if (width) |w| return findStringSpecialVector(w, note_high, bytes, from, high);
-            return findStringSpecialWords(note_high, bytes, from, high);
+            if (width) |w| return findStringSpecialVector(w, note_high, .string, bytes, from, high);
+            return findStringSpecialWords(note_high, .string, bytes, from, high);
         }
     };
 }
@@ -313,7 +350,7 @@ fn Scan(comptime width: ?usize, comptime note_high: bool) type {
 fn TwoStage(comptime width: usize, comptime note_high: bool) type {
     return struct {
         fn find(bytes: []const u8, from: usize, high: *bool) usize {
-            return findStringSpecialTwoStage(width, note_high, bytes, from, high);
+            return findStringSpecialTwoStage(width, note_high, .string, bytes, from, high);
         }
     };
 }
@@ -333,6 +370,24 @@ test "findStringSpecial matches the byte-wise scan at every position and length,
     try expectFinder(Scan(16, false).find, false, 71);
     try expectFinder(Scan(32, false).find, false, 71);
     try expectFinder(TwoStage(64, false).find, false, two_stage_len);
+}
+
+test "findLiteralSpecial matches the byte-wise scan for every byte at every position, whichever way it scans" {
+    var buffer: [two_stage_len]u8 = @splat('a');
+    var unused = false;
+    for (0..256) |byte| {
+        for ([_]usize{ 0, 1, 7, 8, 15, 31, 33, 63, 65, 130, buffer.len - 1 }) |position| {
+            buffer[position] = @intCast(byte);
+            defer buffer[position] = 'a';
+            for ([_]usize{ 0, 1, position, position + 1 }) |from| {
+                const expected = referenceSpecial(.literal, &buffer, from);
+                try std.testing.expectEqual(expected, findLiteralSpecial(&buffer, from));
+                try std.testing.expectEqual(expected, findStringSpecialWords(false, .literal, &buffer, from, &unused));
+                try std.testing.expectEqual(expected, findStringSpecialVector(16, false, .literal, &buffer, from, &unused));
+                try std.testing.expectEqual(expected, findStringSpecialTwoStage(64, false, .literal, &buffer, from, &unused));
+            }
+        }
+    }
 }
 
 test "findStringSpecialNotingHigh notes each byte of 0x80 or above before the one it finds, whichever way it scans" {

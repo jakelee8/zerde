@@ -261,6 +261,83 @@ test "a write in windows puts out a list as the whole write does, and counts it 
     try std.testing.expectEqualStrings(whole.written(), rendered.items);
 }
 
+// ---- writers of every buffer size --------------------------------------------------------------------------------------
+
+/// A writer with a buffer of the size it is given, which collects what it is handed.
+const Collecting = struct {
+    writer: std.Io.Writer,
+    out: std.ArrayList(u8) = .empty,
+
+    fn init(buffer: []u8) Collecting {
+        return .{ .writer = .{ .buffer = buffer, .vtable = &.{ .drain = drain } } };
+    }
+
+    fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *Collecting = @fieldParentPtr("writer", writer);
+        self.out.appendSlice(allocator, writer.buffered()) catch return error.WriteFailed;
+        writer.end = 0;
+        var taken: usize = 0;
+        for (data, 0..) |bytes, index| {
+            for (0..if (index == data.len - 1) splat else 1) |_| {
+                self.out.appendSlice(allocator, bytes) catch return error.WriteFailed;
+                taken += bytes.len;
+            }
+        }
+        return taken;
+    }
+};
+
+/// A whole write of `value` is `text` into a writer of each small buffer size, into one that grows, and into a fixed one of
+/// exactly that size; a byte less there is `error.WriteFailed` with the start of the text in it.
+fn expectThroughBuffers(comptime Format: type, value: anytype, text: []const u8, comptime serde_cfg: anytype) !void {
+    var buffer: [40]u8 = undefined;
+    for (0..buffer.len) |size| {
+        var collecting: Collecting = .init(buffer[0..size]);
+        defer collecting.out.deinit(allocator);
+        try zerde.serializeWith(Format, &collecting.writer, value, serde_cfg, .{});
+        try collecting.writer.flush();
+        try std.testing.expectEqualStrings(text, collecting.out.items);
+    }
+    var grown: std.Io.Writer.Allocating = .init(allocator);
+    defer grown.deinit();
+    try zerde.serializeWith(Format, &grown.writer, value, serde_cfg, .{});
+    try std.testing.expectEqualStrings(text, grown.written());
+    const room = try allocator.alloc(u8, text.len);
+    defer allocator.free(room);
+    var exact = std.Io.Writer.fixed(room);
+    try zerde.serializeWith(Format, &exact, value, serde_cfg, .{});
+    try std.testing.expectEqualStrings(text, exact.buffered());
+    var short = std.Io.Writer.fixed(room[0 .. text.len - 1]);
+    try std.testing.expectError(error.WriteFailed, zerde.serializeWith(Format, &short, value, serde_cfg, .{}));
+    try std.testing.expectEqualStrings(text[0..short.end], short.buffered());
+}
+
+test "a whole write puts out text and base64 the same through a writer of every buffer size" {
+    const text = "\"a\"\n\tplain text that runs on past a small buffer\x01\\ and \"\"\n\n at the end\x1f";
+    var expected: std.Io.Writer.Allocating = .init(allocator);
+    defer expected.deinit();
+    try std.json.Stringify.value([_][]const u8{ text, "", "x" }, .{}, &expected.writer);
+    try expectThroughBuffers(zerde.json, [_][]const u8{ text, "", "x" }, expected.written(), .{});
+
+    var all: [40]u8 = undefined;
+    for (&all, 0..) |*byte, index| byte.* = @truncate(index * 7);
+    // Each length of the last group, after groups and without one.
+    for ([_]usize{ 0, 1, 2, 3, 4, 5, 6, 38, 39, 40 }) |len| {
+        inline for (.{ Encoding.base64, Encoding.base64url }, .{ std.base64.standard.Encoder, std.base64.url_safe_no_pad.Encoder }) |encoding, encoder| {
+            var encoded: [64]u8 = undefined;
+            var want: [66]u8 = undefined;
+            const quoted = try std.fmt.bufPrint(&want, "\"{s}\"", .{encoder.encode(&encoded, all[0..len])});
+            try expectThroughBuffers(zerde.json, zerde.ByteString{ .bytes = all[0..len] }, quoted, .{ .bytes = encoding });
+        }
+    }
+}
+
+test "a whole write puts out a ZON literal the same through a writer of every buffer size" {
+    const text = "\\\"a\\\"\\n\\t\\x01\\x7f plain text that runs on past a small buffer \\x00\\x1f é 日本 \\xe2\\x80\\xa8 end";
+    const value = "\"a\"\n\t\x01\x7f plain text that runs on past a small buffer \x00\x1f é 日本 \u{2028} end";
+    try expectThroughBuffers(zerde.zon, @as([]const u8, value), "\"" ++ text ++ "\"", .{});
+}
+
 // ---- hooks and value writers ------------------------------------------------------------------------------------------
 
 const Hooked = struct {
