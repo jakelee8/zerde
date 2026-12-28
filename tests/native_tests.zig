@@ -129,9 +129,6 @@ test "a typed read and write of BSON's own items" {
     try std.testing.expectError(error.UnsupportedBsonType, zerde.parseSlice(bson, struct { oid: bson.Decimal128 }, allocator, &pymongo));
     try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(bson, struct { string: bson.ObjectId }, allocator, &pymongo));
     try std.testing.expectError(error.UnsupportedBsonType, zerde.parseSlice(bson, struct { oid: ?u64 }, allocator, &pymongo));
-    // An item of the root has no element.
-    try std.testing.expectError(error.UnexpectedType, zerde.parseSlice(bson, bson.ObjectId, allocator, &pymongo));
-    try std.testing.expectError(error.BsonRootMustBeDocument, zerde.serialize(bson, &out.writer, decoded.oid));
 }
 
 test "an element of a type is written when its data is one payload of it" {

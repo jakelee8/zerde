@@ -387,11 +387,9 @@ test "a struct by position in an untagged union takes an array" {
     try expectRefused(zerde.json, Tagged, error.MissingField, "{\"a\":7,\"b\":\"a\"}");
 }
 
-test "a struct by position is inline in TOML and refused at the root of TOML and BSON" {
+test "a struct by position is inline in TOML" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    try std.testing.expectError(error.TomlInvalidTopLevelType, zerde.serialize(zerde.toml, &out.writer, ends[0]));
-    try std.testing.expectError(error.BsonRootMustBeDocument, zerde.serialize(zerde.bson, &out.writer, ends[0]));
     try std.testing.expectError(error.TomlNullUnsupported, zerde.serialize(zerde.toml, &out.writer, struct { p: Point }{ .p = at }));
     // A root table or document names its members, so it is read as a map.
     try expectRead(zerde.toml, Pair, ends[0], "a = 7\nb = \"a\"\n");

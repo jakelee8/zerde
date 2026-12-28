@@ -6,6 +6,13 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 
 ### Breaking
 
+- A read or write that a format can never do, where the declared type shows it, is a compile error (see [What a format cannot hold](docs/formats.md#what-a-format-cannot-hold)). Each compiled before and failed at run time, or wrote text that no read takes:
+  - a root of a TOML or BSON document that is never a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`, `error.UnexpectedType`);
+  - an `f80` or `f128` in CBOR, MessagePack, BSON or the binary format, in a write (`error.UnsupportedType`) and in a read, which in CBOR, MessagePack and BSON took a narrower number;
+  - `cbor.writeInt`, `cbor.writeFloat`, `msgpack.writeInt`, `msgpack.writeFloat` and `bson.encodeInteger` of a value that is no number of their kind (`error.UnsupportedType`);
+  - a field name, variant name or enum tag written by name that is not UTF-8 (in YAML, TOML and ZON, for variants in MessagePack, and for variants and tags in BSON), one that is empty or holds a NUL byte in ZON, and a BSON key with a NUL byte in a read. A JSON or CBOR read refuses a name that is not UTF-8 too; it read every value but the one of that name;
+  - a TOML write, or a read without a default, of a struct field that takes nothing but null;
+  - a number read method of the JSON, binary or MessagePack deserializer given a type of another kind. `error.UnsupportedType` is no longer part of `typed.Error`.
 - `wire.toWire(T, allocator, memory, value, dest)` takes a `wire.Memory` and writes into `dest`; it took the base address and returned the value. It names what lies in a region where it is and copies the rest into `allocator`, which a region must hold, so a span can no longer lie outside `memory`. It refuses text that is not UTF-8, a `Raw` that is not one item, a `SortedMap` that is out of order and more than 128 open containers, as the other writes do. `wire.Memory` gets `spanOf` and `listSpanOf`, and `wire.spanOf` is removed. `wire.WireSink` has no `base` field.
 - `wire.Hooked` takes the memory from a deserializer's `wire_memory` (`d.wire_memory = &memory`), which a pull reader gives as `wireMemory()`; it took the base from `user_data`. Without one it is `error.OffsetOutOfRange`.
 - `wire.Resumable(...)` and `wire.StreamResumable(...)` are made by `init(output, base)`, which returns the decoder; it was set up in place and could not move. `resumable.Reading` stores neither the sink nor the allocator: `init()` returns it and `feed(sink, allocator, chunk)` takes both, and a sink's `fresh` takes only the items.
@@ -85,7 +92,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 - An option that did nothing is a compile error: a name that is no option of `serde`, of a field or of the format, `serde.fields` of a name that is no field, `optional` on a field that is not optional, `min` or `max` on anything but an integer, a length bound on an integer, and `elem` on a value without elements.
 - A read of a type that failed at run time or deep inside the library is a compile error that names the type: a tuple, a function, a slice with a sentinel or an alignment of its own, a struct with a `comptime` field, and a `std.ArrayList` (read a slice; its capacity would come from the input).
 - The binary format refuses more than 128 open arrays and pointers together (`error.BinaryNestingTooDeep`), and a varint with a bit above 64 (`error.IntegerOverflow`), which it dropped.
-- MessagePack and BSON make a field name that is not UTF-8 a compile error, and BSON refuses to write an `f80` or `f128` (`error.UnsupportedType`), as the other binary formats do.
+- MessagePack and BSON make a field name that is not UTF-8 a compile error.
 - MessagePack compares the string and number keys of a skipped map by value, so a repeat in another spelling (`1` and `cc 01`) is `error.DuplicateField`. The byte `c1` is `error.UnexpectedToken`; it was `error.UnsupportedExtensionType`.
 - BSON refuses a skipped boolean byte above 1 (`error.InvalidBooleanValue`) and a binary of subtype 2 whose inner length is not the outer length minus 4 (`error.InvalidBinaryLength`), and reads only the data after that inner length. A field name that holds a NUL byte is a compile error. A member of a type zerde does not map is skipped, so under `deny_unknown_fields` it is `error.UnknownField` where it was `error.UnsupportedBsonType`.
 - The binary format, MessagePack and BSON refuse text that is not UTF-8 (`error.InvalidUtf8`), on read and on write: strings, keys, and in a skipped member its strings and keys (and in BSON its regular expressions). `[N]u8` and `ByteString` are bytes and are not checked.
@@ -224,6 +231,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 
 ### Fixed
 
+- A TOML write of a field of the type `[0]T` with a struct `T` writes `[]`; it gave `error.EmptyTomlArrayOfTables`.
 - `wire.sizes`, `wire.encodeArenaSize`, `wire.Resumable`, `wire.StreamResumable` and `resumable.Writer` compile for a type that recurses through more than one member, or holds another type twice at many levels; they exceeded the compiler's branch quota. Where the `max_len` of a recursive list, multiplied once for each level, is past any integer, a size is what `max_items` and `max_input_bytes` leave, and a compile error where they leave no bound.
 - `?cbor.Raw` reads a tagged item; it was `error.UnexpectedTag`.
 - TOML reads the whole TOML 1.0 number grammar (`1_000.5`, `inf`, `nan`, `0xDEAD_BEEF`); the library's own TOML writer wrote `inf` and `nan`, which the reader refused. A TOML or YAML float is written with a point or an exponent (`2.0`, `1e+39`) and reads back as a float; it was written as `2` (an integer in both formats) or as the digits of `1e39`. `zerde.Value` writes TOML and YAML floats the same way.

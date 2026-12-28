@@ -90,6 +90,27 @@ test "a union at the root: a document with one member, where the format has a do
     try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, Payload{ .unit = {} }));
 }
 
+const RootKind = union(enum) {
+    nothing: void,
+    number: u8,
+    text: []const u8,
+    point: struct { x: u8 },
+    points: []const struct { x: u8 },
+    pub const serde = .{ .union_repr = .untagged };
+};
+
+test "a root whose value decides is refused when it is written and is no table" {
+    for ([_]RootKind{ .{ .number = 1 }, .{ .text = "a" }, .{ .points = &.{.{ .x = 1 }} } }) |value| {
+        try std.testing.expectError(error.TomlInvalidTopLevelType, written(zerde.toml, value));
+        try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, value));
+    }
+    try std.testing.expectError(error.TomlNullUnsupported, written(zerde.toml, RootKind{ .nothing = {} }));
+    try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, RootKind{ .nothing = {} }));
+    const point: ?struct { x: u8 } = null;
+    try std.testing.expectError(error.TomlNullUnsupported, written(zerde.toml, point));
+    try std.testing.expectError(error.BsonRootMustBeDocument, written(zerde.bson, point));
+}
+
 test "TOML writes a union inline, and at the root as a table of one member" {
     const bytes = try written(zerde.toml, Holder{ .one = .{ .point = .{ .x = 1, .y = -2 } }, .many = &.{ .unit, .{ .int = 7 } } });
     defer allocator.free(bytes);
@@ -343,4 +364,36 @@ test "an enum in an untagged union comes back as itself in every format that has
         try expectRoundtrip(Format, struct { v: Either }, .{ .v = .{ .color = .green } });
         try expectRoundtrip(Format, struct { v: Either }, .{ .v = .{ .int = 1 } });
     }
+}
+
+test "BSON writes a variant without a payload as text, which may hold a NUL byte" {
+    const Doc = struct { c: union(enum) {
+        a,
+        pub const serde = .{ .fields = .{ .a = .{ .rename = "a\x00b" } } };
+    } };
+    const bytes = try written(zerde.bson, Doc{ .c = .a });
+    defer allocator.free(bytes);
+    const again = try zerde.parseSlice(zerde.bson, Doc, allocator, bytes);
+    try std.testing.expectEqual(Doc{ .c = .a }, again);
+}
+
+test "a name that is not put out may be one that the format cannot spell" {
+    // MessagePack writes an enum as its number.
+    const Held = struct { x: enum { @"\xff" } };
+    const packed_bytes = try written(zerde.msgpack, Held{ .x = .@"\xff" });
+    defer allocator.free(packed_bytes);
+    try std.testing.expectEqual(Held{ .x = .@"\xff" }, try zerde.parseSlice(zerde.msgpack, Held, allocator, packed_bytes));
+    // The binary format has no names, and a struct by position is written without them.
+    const bytes = try written(zerde.bin, struct { @"\xff": u8 }{ .@"\xff" = 1 });
+    defer allocator.free(bytes);
+    try std.testing.expectEqualSlices(u8, &.{1}, bytes);
+    const Pair = struct {
+        a: u8,
+        pub const serde = .{ .struct_repr = .array, .fields = .{ .a = .{ .rename = "" } } };
+    };
+    const Doc = struct { p: Pair };
+    const text = try written(zerde.zon, Doc{ .p = .{ .a = 1 } });
+    defer allocator.free(text);
+    try std.testing.expectEqualStrings(".{.p=.{1}}", text);
+    try std.testing.expectEqual(Doc{ .p = .{ .a = 1 } }, try zerde.parseSlice(zerde.zon, Doc, allocator, text));
 }

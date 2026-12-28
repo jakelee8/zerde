@@ -339,14 +339,6 @@ test "bin holds the lists of items that take no input to a limit" {
     try std.testing.expectError(error.LengthOutOfBounds, zerde.bin.parseSliceWith(Twice, arena.allocator(), "\x96\x01", .{}, limit));
 }
 
-test "bson refuses to write a float wider than 64 bits" {
-    inline for (.{ f80, f128 }) |Float| {
-        var out: std.Io.Writer.Allocating = .init(allocator);
-        defer out.deinit();
-        try std.testing.expectError(error.UnsupportedType, zerde.bson.serialize(&out.writer, struct { a: Float }{ .a = std.math.floatMax(Float) }));
-    }
-}
-
 /// Enough long names that walking them at compile time needs more than the default quota.
 const ManyLongNames = struct {
     someRatherLongFieldNameForTheQuotaNumber0: u8 = 0,

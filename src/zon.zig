@@ -49,6 +49,7 @@ pub fn ZonSerializer(comptime Config: type) type {
         const Self = @This();
 
         pub const form = @import("zon.zig").form;
+        pub const identifier_names = true;
 
         fn init(writer: *std.Io.Writer, cfg: Config) Self {
             return .{
@@ -134,8 +135,7 @@ pub fn ZonSerializer(comptime Config: type) type {
             return true;
         }
 
-        pub fn beginStructField(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type) !bool {
-            _ = Parent;
+        pub fn beginStructField(self: *Self, comptime _: type, comptime name: []const u8, comptime FieldType: type) !bool {
             _ = FieldType;
             switch (self.current().*) {
                 .object => |*container| try container.fieldPrefix(name),

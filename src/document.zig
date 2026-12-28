@@ -295,6 +295,8 @@ pub fn Deserializer(comptime Dialect: type) type {
 
         /// The format of the items of its own that this dialect has, if any.
         pub const native_format: ?typed.NativeFormat = Dialect.native_format;
+        pub const root_is_table = Dialect.root_is_table;
+        pub const has_no_null = Dialect.has_no_null;
 
         const Frame = union(enum) {
             array: struct { array: *Array, index: usize },
