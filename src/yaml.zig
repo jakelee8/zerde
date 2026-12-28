@@ -146,8 +146,7 @@ pub fn YamlSerializer(comptime Config: type) type {
             return true;
         }
 
-        pub fn beginStructFieldValue(self: *Self, comptime Parent: type, comptime name: []const u8, comptime FieldType: type, value: FieldType) !bool {
-            _ = Parent;
+        pub fn beginStructFieldValue(self: *Self, comptime _: type, comptime name: []const u8, comptime FieldType: type, value: FieldType) !bool {
             _ = value;
 
             const frame = self.currentObjectFrame();

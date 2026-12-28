@@ -203,3 +203,34 @@ test "a TOML float takes an upper-case exponent behind a fraction" {
     const got = try zerde.toml.parseSlice(struct { a: f64 }, std.testing.allocator, "a = 1.5E3");
     try std.testing.expectEqual(@as(f64, 1500), got.a);
 }
+
+test "an array of no structs is written inline, in a table and in an inline one" {
+    const Item = struct { a: u8 };
+    const Holder = struct { x: [0]Item, b: u8 };
+    const Choice = union(enum) { held: Holder, none };
+    const Doc = struct { x: [0]Item, p: *const [0]Item, l: []const []const Holder, u: Choice };
+    const holder: Holder = .{ .x = .{}, .b = 1 };
+    const doc: Doc = .{ .x = .{}, .p = &.{}, .l = &.{&.{holder}}, .u = .{ .held = holder } };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.toml, &out.writer, doc);
+    try std.testing.expectEqualStrings("x = []\np = []\nl = [[{ x = [], b = 1 }]]\nu = { held = { x = [], b = 1 } }\n", out.written());
+    const again = try zerde.parseSlice(zerde.toml, Doc, allocator, out.written());
+    defer zerde.free(allocator, again);
+    try std.testing.expectEqualDeep(doc, again);
+}
+
+test "a member that may hold something else than a null is written, and a default stands for one that cannot" {
+    const Nothing = union(enum) {
+        nothing,
+        pub const serde = .{ .union_repr = .untagged };
+    };
+    // The value decides for a variant and for the items of a list.
+    const Choice = union(enum) { empty: Nothing, number: u8 };
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try zerde.serialize(zerde.toml, &out.writer, struct { c: Choice, l: []const Nothing }{ .c = .{ .number = 1 }, .l = &.{} });
+    try std.testing.expectEqualStrings("c = { number = 1 }\nl = []\n", out.written());
+    const read = try zerde.parseSlice(zerde.toml, struct { x: Nothing = .nothing }, allocator, "");
+    try std.testing.expectEqual(Nothing.nothing, read.x);
+}

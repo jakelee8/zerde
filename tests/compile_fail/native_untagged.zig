@@ -10,5 +10,5 @@ const Id = union(enum) {
 };
 
 test "typed read" {
-    _ = try zerde.parseSlice(zerde.bson, Id, std.testing.allocator, "\x05\x00\x00\x00\x00");
+    _ = try zerde.parseSlice(zerde.bson, struct { id: Id }, std.testing.allocator, "\x05\x00\x00\x00\x00");
 }

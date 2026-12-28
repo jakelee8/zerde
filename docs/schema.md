@@ -161,7 +161,7 @@ A tagged union (`union(enum)`) is written as its variant name when the variant h
 | TOML | a string | an inline table, `{ name = payload }`; at the root, a table of one member |
 | binary format | the number of its tag | the number of its tag, then the payload |
 
-A union at the root of a TOML or BSON document needs a payload, since the root is a table. In TOML the write is `error.TomlInvalidTopLevelType` and in BSON `error.BsonRootMustBeDocument`.
+A union at the root of a TOML or BSON document needs a payload, since the root is a table. A union without any payload there is a compile error. In a union that has one, a write of a variant without a payload is `error.TomlInvalidTopLevelType` in TOML and `error.BsonRootMustBeDocument` in BSON (see [What a format cannot hold](formats.md#what-a-format-cannot-hold)).
 
 The binary format has no names. A variant goes there by the number of its tag, as an enum does. So a new variant goes at the end of the union or of a tag type with stated numbers.
 
@@ -241,7 +241,7 @@ const Point = struct {
 - The array holds exactly the declared fields. Another count is `error.LengthMismatch`, and `null` in place of the array is a type error. No default fills a field of an array. A map is read by the rules of any struct, with defaults, `deny_unknown_fields`, `rename_all` and `rename`.
 - A `null` optional is `null` in the array. The policy `.absent` and a nested optional tell an absent field from `null`, which an array cannot, so they are compile errors on such a type. So are `omit_null_fields`, `extras`, `field_order`, `declared_in_order` and an integer `key` that the type states. The same options of a call reach many types and do not apply to this one.
 - In an untagged union it takes the kind array only, so it collides with a list variant.
-- TOML writes it inline, where a `null` is `error.TomlNullUnsupported`, as in a list. At the root, a write is refused by BSON and TOML, as that of a list is.
+- TOML writes it inline, where a `null` is `error.TomlNullUnsupported`, as in a list. At the root, a write is a compile error in BSON and TOML, as that of a list is. A read takes it there from a table.
 - A wire layout is that of any struct. A strict read takes no unknown member for it, so its size needs no `deny_unknown_fields`.
 
 A Zig tuple stays a compile error: a struct of this kind reads what `serde` writes for one of two or more fields. `reflect.structRepr(T)` says which form a struct has.

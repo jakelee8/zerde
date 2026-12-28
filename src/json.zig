@@ -648,7 +648,7 @@ pub fn JsonDeserializer(comptime Config: type) type {
             return switch (@typeInfo(T)) {
                 .comptime_float => @as(T, @floatCast(try parseFiniteFloat(f64, parsed.slice))),
                 .float => try parseFiniteFloat(T, parsed.slice),
-                else => error.UnsupportedType,
+                else => @compileError("readFloat reads a float, not " ++ @typeName(T)),
             };
         }
 
@@ -2142,13 +2142,14 @@ fn utf16KeyOrderName(raw: []const u8, name: []const u8) std.math.Order {
 /// fraction or an exponent is a whole number when its exact decimal value is one (`2.0`, `1e2`, `12300e-2`), decided on
 /// the digits and never on a binary value (`number_text.zig`). `text` is a number `parseNumberSlice` accepted.
 fn intFromNumberText(comptime T: type, is_float: bool, text: []const u8) !T {
+    if (@typeInfo(T) != .int and @typeInfo(T) != .comptime_int) @compileError("readInt reads an integer, not " ++ @typeName(T));
     if (is_float) {
         const negative = text[0] == '-';
         const unsigned = if (negative) text[1..] else text;
         return switch (@typeInfo(T)) {
             .comptime_int => try number_text.integerFromDecimal(i128, negative, unsigned),
             .int => try number_text.integerFromDecimal(T, negative, unsigned),
-            else => error.UnsupportedType,
+            else => unreachable,
         };
     }
     return switch (@typeInfo(T)) {
@@ -2157,7 +2158,7 @@ fn intFromNumberText(comptime T: type, is_float: bool, text: []const u8) !T {
             error.Overflow => error.IntegerOverflow,
             error.InvalidCharacter => error.InvalidNumber,
         },
-        else => error.UnsupportedType,
+        else => unreachable,
     };
 }
 
@@ -2358,10 +2359,9 @@ fn writeQuoted(writer: *std.Io.Writer, bytes: []const u8) !void {
     try writer.writeByte('"');
 }
 
-/// The string literal of a name known when the code is compiled, a field name or an enum name: checked as UTF-8 and
-/// escaped then, so writing it is one copy.
+/// The string literal of a name known when the code is compiled, a field name or an enum name: escaped then, so writing it
+/// is one copy.
 fn quotedName(comptime name: []const u8) []const u8 {
-    if (!std.unicode.utf8ValidateSlice(name)) @compileError("the name `" ++ name ++ "` is not valid UTF-8");
     const literal = comptime blk: {
         var buffer: [2 + 6 * name.len]u8 = undefined;
         buffer[0] = '"';

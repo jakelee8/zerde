@@ -17,6 +17,18 @@ try zerde.serializeWith(zerde.cbor, &out.writer, spec, .{}, zerde.cbor.WriteConf
 try zerde.serializeWith(zerde.json, &out.writer, record, .{ .bytes = .base64 }, .{});
 ```
 
+## What a format cannot hold
+
+Where the declared type shows that a format can never write or read a value, the call is a compile error:
+
+- A TOML or BSON document is a table at its root. A root type that is never one is refused: a scalar, a list, an array, a `Timestamp`, a `ByteString`, an item of a format such as `bson.ObjectId`, a union without a payload, and an optional of any of these. A struct by position is written as an array, so only its read takes it at the root, from a table.
+- CBOR, MessagePack, BSON and the binary format hold no float wider than 64 bits, so a read and a write of an `f80`, an `f128`, or a `c_longdouble` of that width are refused. Convert it to `f64`, or keep it as text.
+- A name that a format cannot spell is refused, in reads and writes: a struct field name, a union variant name or an enum tag written by name. No format with names takes one that is not UTF-8. ZON takes none that is empty or holds a NUL byte. BSON takes no key with a NUL byte, which a struct field and a variant with a payload have.
+- TOML has no null. A struct field that takes nothing else is refused in a write, and in a read when it has no default: an untagged union whose only variant takes null, a pointer to such a value, an array of it, and a struct by position that holds one.
+- A number read or write method of a format that is given a type of another kind, such as `msgpack.writeInt` of a `bool`.
+
+A type whose value decides keeps the run-time error: a `zerde.Value`, a tagged union with variants with and without payloads, an untagged union with a variant that is a table, and an optional of a table. The write is then `error.TomlInvalidTopLevelType` or `error.BsonRootMustBeDocument`, and `error.TomlNullUnsupported` for a null in TOML.
+
 ## What the CBOR and JSON readers accept
 
 Both readers accept the well-formed forms of their format that a typed value can hold, whatever encoding the encoder chose. For CBOR (RFC 8949 §5.3) these are non-minimal heads, any float width, unsorted maps, and indefinite-length arrays, maps and strings. Reading does not change what a value writes as, so output stays deterministic. The readers do **not** accept every well-formed input. They refuse:
@@ -80,7 +92,7 @@ YAML, one document:
 What the writers put out reads back equal, and text that is not UTF-8 is `error.InvalidUtf8`, also in a byte array or a `ByteString`, since a document holds text only:
 
 - the YAML writer quotes a string or key that would read as anything but a string (`"null"`, `"true"`), that starts with a digit, a sign or a point, as every number and date does (`"1_"`, `"2001-01-01"`, `"1.2.3"`), that starts with an indicator or a space, or that is a bool word, which YAML 1.1 parsers take for a bool. It escapes control characters, U+2028, U+2029, U+FEFF, U+FFFE and U+FFFF, since PyYAML and js-yaml refuse some of them raw. It writes a struct without written fields as `{}`, at the root too. A read also takes an empty document for a struct without written fields. It indents by `indent_width`, at least 2.
-- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. An empty list of structs is `error.EmptyTomlArrayOfTables`. A list of lists of structs is written with inline tables: `rows = [[{ x = 1 }]]`.
+- the TOML writer escapes control characters, DEL included. TOML has no null, so an optional that is null is left out with `omit_null_fields` and is `error.TomlNullUnsupported` otherwise. An empty list of structs is `error.EmptyTomlArrayOfTables`; an array of the type `[0]T` is written as `[]`. A list of lists of structs is written with inline tables: `rows = [[{ x = 1 }]]`.
 - a write of a `zerde.Value` uses an inline table where TOML has no other form: for an object in an array that also holds other values, and below another array. It also uses one for a table, or a list of tables, whose path takes more than 128 bytes in a header, dots and quotes included. TOML repeats the path for each item of a list, so the output would otherwise grow with the square of the value. At worst it is some 45 times a JSON input and 134 times a CBOR or MessagePack one. (YAML, which indents each line by its depth, can take some 130 and 260 times.) The plain members of a table are written before its tables, so members can change their order.
 - both writers refuse an integer outside the range of `i128` (`error.IntegerOverflow`) and more than 128 open containers (`error.TomlNestingTooDeep`, `error.YamlNestingTooDeep`), as the readers do. So does a write of a `zerde.Value` in every format (`error.JsonNestingTooDeep` and the like). Bytes count as a container in the text formats, which write them as an array.
 

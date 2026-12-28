@@ -110,6 +110,7 @@ pub fn Reader(comptime Config: type) type {
 
         pub const form = cbor.form;
         pub const supports_integer_keys = true;
+        pub const has_no_wide_floats = true;
         pub const keyEncoder = cbor.encodeKey;
 
         pub fn init(comptime cfg: Config) Self {
