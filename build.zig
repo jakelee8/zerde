@@ -197,21 +197,17 @@ const Suite = struct {
 
     /// The parts whose optimized compile takes more than `compile_rss`: `--summary all` shows the memory of each.
     const large = [_][]const u8{
-        "root",
         "bounds_tests",
         "by_position_tests",
-        "cbor_canonical_tests",
-        "cbor_profile_tests",
         "chunks_tests",
         "documents_tests",
+        "int_text_tests",
         "interop_tests",
         "large_struct_tests",
-        "limits_tests",
         "packed_tests",
         "property_tests",
         "union_tests",
-        "wire_kinds_lists_tests",
-        "wire_kinds_members_tests",
+        "values_tests",
         "wire_recursive_more_tests",
     };
 

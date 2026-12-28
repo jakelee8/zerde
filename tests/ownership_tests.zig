@@ -284,7 +284,7 @@ test "a read writes the sentinel of an array" {
     dest[0] = try zerde.parseSlice(zerde.cbor, T, allocator, input);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    var decoder = zerde.resumable.Decoder(T, .{}, .{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
+    var decoder = zerde.resumable.Decoder(T, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict }).init(.{}, arena_state.allocator());
     _ = try decoder.feed(input[0..6]);
     _ = try decoder.feed(input[6..]);
     dest[1] = try decoder.finish();

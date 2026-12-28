@@ -117,7 +117,7 @@ const FuzzValue = union(enum) {
     pub const serde = .{ .union_repr = .untagged };
 };
 
-const untagged_chunked = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 1024, .max_items = 4096 } };
+const untagged_chunked: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 1024, .max_items = 4096 } };
 
 /// What a value of an untagged union that was read from `input` does: it is written and read again to the same bytes, and in
 /// CBOR its deterministic encoding reads the same from strict CBOR cut at one place.

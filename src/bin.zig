@@ -595,42 +595,6 @@ fn effectiveTrustedText(cfg: anytype) bool {
     return false;
 }
 
-test "serialize and parse struct to binary" {
-    const Example = struct {
-        first_name: []const u8,
-        active: bool,
-        kind: enum(u8) {
-            admin,
-            member,
-        },
-        note: ?[]const u8,
-        samples: [3]u16,
-        metadata: struct {
-            account_id: u64,
-        },
-    };
-
-    const expected = Example{
-        .first_name = "Ada",
-        .active = true,
-        .kind = .admin,
-        .note = null,
-        .samples = .{ 3, 5, 8 },
-        .metadata = .{
-            .account_id = 42,
-        },
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try serialize(&out.writer, expected);
-
-    const decoded = try parseSlice(Example, std.testing.allocator, out.written());
-    defer typed.free(std.testing.allocator, decoded);
-
-    try std.testing.expectEqualDeep(expected, decoded);
-}
-
 test "parseSliceAliased reuses binary string bytes from input" {
     const Example = struct {
         message: []const u8,

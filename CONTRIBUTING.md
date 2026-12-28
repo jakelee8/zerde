@@ -47,6 +47,10 @@ shows no stack trace. Add `-Dstrip=false` and the filter of the test to see it.
 The parts run in parallel, and the tests of one part in sequence. Put a test that takes more than a second in Debug into one of the `tests/slow_*.zig`
 files. Put a helper that two files use into `tests/support.zig`.
 
+A test goes, or becomes a row of another test, when it checks a constant or a copy of the code's own rule, or when another test runs the same branch with
+inputs of the same class and checks as much. Pass a read config as the format's `ReadConfig` where the test is not about the literal form, because each
+literal with a value of its own compiles a reader of its own, in every mode.
+
 Compile the wasm examples:
 
 ```sh

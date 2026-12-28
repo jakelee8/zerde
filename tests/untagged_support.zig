@@ -74,7 +74,7 @@ pub fn cborBytes(value: anytype, comptime format_cfg: anytype) !std.Io.Writer.Al
 
 pub const det = .{ .deterministic = true };
 
-pub const strict = .{ .mode = zerde.cbor.Mode.strict };
+pub const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
 
 pub fn readJson(comptime T: type, comptime read_cfg: anytype, input: []const u8) !T {
     return zerde.parseSliceWith(zerde.json, T, allocator, input, .{}, read_cfg);
