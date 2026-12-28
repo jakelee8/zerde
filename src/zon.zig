@@ -71,7 +71,7 @@ pub fn ZonSerializer(comptime Config: type) type {
         }
 
         pub fn emitBool(self: *Self, value: bool) !void {
-            if (value) try bulk.writeConstant(self.low.writer, "true") else try bulk.writeConstant(self.low.writer, "false");
+            try bulk.writeBool(self.low.writer, value);
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -232,12 +232,13 @@ fn writeLiteral(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!v
     try writer.writeByte('"');
     var start: usize = 0;
     var at: usize = 0;
+    var finder: bulk.Finder(.literal) = .{};
     while (true) {
-        const special = bulk.findStop(.literal, value, at);
+        const special = finder.next(value, at);
         at = keptSequencesEnd(value, special);
         if (at != special) continue;
         if (at == value.len) break;
-        if (at != start) try writer.writeAll(value[start..at]);
+        try bulk.writeRun(writer, value[start..at]);
         // The ASCII escapes that follow one another, with no scan between them.
         while (true) {
             if (writer.buffer.len - writer.end >= 4) {

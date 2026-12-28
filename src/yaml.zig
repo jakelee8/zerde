@@ -84,7 +84,7 @@ pub fn YamlSerializer(comptime Config: type) type {
 
         pub fn emitBool(self: *Self, value: bool) !void {
             try self.prepareValuePrefix();
-            try self.writer.writeAll(if (value) "true" else "false");
+            try bulk.writeBool(self.writer, value);
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -296,7 +296,7 @@ const InlineSerializer = struct {
     }
 
     pub fn emitBool(self: *Self, value: bool) !void {
-        if (value) try bulk.writeConstant(self.writer, "true") else try bulk.writeConstant(self.writer, "false");
+        try bulk.writeBool(self.writer, value);
     }
 
     pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -400,14 +400,7 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
         try writer.writeAll(if (held < 0) "-.inf" else ".inf");
         return;
     }
-    const max = json_format.float_text_pointed_max;
-    // Straight into the writer's buffer where the longest text has room.
-    if (writer.buffer.len - writer.end >= max) {
-        writer.end += json_format.floatTextPointed(writer.buffer[writer.end..][0..max], held).len;
-        return;
-    }
-    var buffer: [max]u8 = undefined;
-    try writer.writeAll(json_format.floatTextPointed(&buffer, held));
+    try json_format.writeFloatPointed(writer, held);
 }
 
 /// Writes a mapping key: plain when it is a word that reads as a string, else double-quoted.
@@ -424,30 +417,38 @@ pub fn writeQuotedString(writer: *std.Io.Writer, value: []const u8) !void {
     if (!bulk.validUtf8(value)) return error.InvalidUtf8;
     try writer.writeByte('"');
     var start: usize = 0;
-    var index: usize = 0;
-    while (true) {
-        index = bulk.findStop(.yaml, value, index);
-        if (index == value.len) break;
+    // The first stop, which most text does not have, is found with nothing kept for a next one.
+    var index = bulk.findStop(.yaml, value, 0);
+    var finder: bulk.Finder(.yaml) = .{};
+    while (index < value.len) : (index = finder.next(value, index)) {
         // A byte that starts a sequence the scalar holds as it is, or a character that it escapes.
         const escape = escapeAt(value, index) orelse {
             index += 1;
             continue;
         };
-        try writer.writeAll(value[start..index]);
-        switch (escape.codepoint) {
-            '\\' => try bulk.writeConstant(writer, "\\\\"),
-            '"' => try bulk.writeConstant(writer, "\\\""),
-            '\n' => try bulk.writeConstant(writer, "\\n"),
-            '\r' => try bulk.writeConstant(writer, "\\r"),
-            '\t' => try bulk.writeConstant(writer, "\\t"),
-            0...8, 11, 12, 14...31, 127 => try writer.print("\\x{x:0>2}", .{escape.codepoint}),
-            else => try writer.print("\\u{x:0>4}", .{escape.codepoint}),
+        try bulk.writeRun(writer, value[start..index]);
+        // The escapes that follow one another, with no scan between them.
+        var next: ?Escape = escape;
+        while (next) |found| : (next = if (index < value.len) escapeAt(value, index) else null) {
+            try writeEscape(writer, found.codepoint);
+            index += found.len;
         }
-        index += escape.len;
         start = index;
     }
     try writer.writeAll(value[start..]);
     try writer.writeByte('"');
+}
+
+fn writeEscape(writer: *std.Io.Writer, codepoint: u21) !void {
+    switch (codepoint) {
+        '\\' => try bulk.writeConstant(writer, "\\\\"),
+        '"' => try bulk.writeConstant(writer, "\\\""),
+        '\n' => try bulk.writeConstant(writer, "\\n"),
+        '\r' => try bulk.writeConstant(writer, "\\r"),
+        '\t' => try bulk.writeConstant(writer, "\\t"),
+        0...8, 11, 12, 14...31, 127 => try writer.print("\\x{x:0>2}", .{codepoint}),
+        else => try writer.print("\\u{x:0>4}", .{codepoint}),
+    }
 }
 
 /// A character that a scalar holds only as an escape: its code point, and the bytes of it.
@@ -527,15 +528,15 @@ fn isPlainScalarString(value: []const u8) bool {
     // The merge key of YAML 1.1.
     if (std.mem.eql(u8, value, "<<")) return false;
 
-    var index: usize = 0;
-    while (true) : (index += 1) {
-        index = bulk.findStop(.yaml_plain, value, index);
-        if (index == value.len) return true;
+    var index = bulk.findStop(.yaml_plain, value, 0);
+    var finder: bulk.Finder(.yaml_plain) = .{};
+    while (index < value.len) : (index = finder.next(value, index + 1)) {
         switch (value[index]) {
             ',', '[', ']', '{', '}', '#', ':' => return false,
             else => if (escapeAt(value, index) != null) return false,
         }
     }
+    return true;
 }
 
 test "serialize and parse struct to yaml" {

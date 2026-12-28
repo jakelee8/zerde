@@ -111,16 +111,60 @@ pub fn findStringSpecialVector(comptime width: usize, comptime note_high: bool, 
     return findSpecialBytes(note_high, stops, bytes, i, high);
 }
 
+/// The stops of a kind in a text, one after another, for a writer that asks for the next one each time. Stops that are
+/// close together cost one look at their chunk: the chunk that held the last one is kept with the places of its stops.
+pub fn Finder(comptime stops: Stops) type {
+    return struct {
+        const Self = @This();
+        /// Where the chunk that is kept ends; zero before there is one.
+        end: usize = 0,
+        /// The stops of that chunk, its first byte lowest.
+        mask: u32 = 0,
+
+        /// `findStop` of `bytes` from `from`, which no earlier call was above. `bytes` is the same text in each call,
+        /// or a shorter start of it.
+        pub inline fn next(self: *Self, bytes: []const u8, from: usize) usize {
+            // A text shorter than a chunk has none to keep, and its caller pays a compare for that and no call.
+            if (comptime std.simd.suggestVectorLength(u8) == null or builtin.cpu.arch.endian() != .little) return findStop(stops, bytes, from);
+            if (bytes.len < short_width) return findStop(stops, bytes, from);
+            return self.nextKept(bytes, from);
+        }
+
+        fn nextKept(self: *Self, bytes: []const u8, from: usize) usize {
+            var at = from;
+            if (at < self.end) {
+                const rest = self.mask >> @intCast(short_width - (self.end - at));
+                if (rest != 0) return @min(at + @ctz(rest), bytes.len);
+                at = self.end;
+                if (at >= bytes.len) return bytes.len;
+            }
+            if (at + short_width <= bytes.len) {
+                self.end = at + short_width;
+                self.mask = @bitCast(stopsIn(short_width, stops, bytes[at..][0..short_width].*));
+                if (self.mask != 0) return at + @ctz(self.mask);
+                at += short_width;
+            }
+            return findStop(stops, bytes, at);
+        }
+    };
+}
+
+/// Which of the bytes of `chunk` a scan of a kind stops at.
+inline fn stopsIn(comptime width: usize, comptime stops: Stops, chunk: @Vector(width, u8)) @Vector(width, bool) {
+    const Vector = @Vector(width, u8);
+    var stop = (chunk == @as(Vector, @splat('"'))) | (chunk == @as(Vector, @splat('\\'))) | (chunk < @as(Vector, @splat(0x20)));
+    if (stops == .literal) stop |= chunk >= @as(Vector, @splat(0x7f));
+    inline for (comptime stops.more()) |byte| stop |= chunk == @as(Vector, @splat(byte));
+    return stop;
+}
+
 /// The index of the first special byte in the `width` bytes at `i`, if there is one; with `note_high`, sets `high` when
 /// one of them is 0x80 or above.
 inline fn vectorStep(comptime width: usize, comptime note_high: bool, comptime stops: Stops, bytes: []const u8, i: usize, high: *bool) ?usize {
     const Vector = @Vector(width, u8);
     const chunk: Vector = bytes[i..][0..width].*;
     if (note_high and @reduce(.Or, chunk >= @as(Vector, @splat(0x80)))) high.* = true;
-    const special = (chunk == @as(Vector, @splat('"'))) | (chunk == @as(Vector, @splat('\\'))) | (chunk < @as(Vector, @splat(0x20)));
-    var stop = special;
-    if (stops == .literal) stop |= chunk >= @as(Vector, @splat(0x7f));
-    inline for (comptime stops.more()) |byte| stop |= chunk == @as(Vector, @splat(byte));
+    const stop = stopsIn(width, stops, chunk);
     if (comptime builtin.cpu.arch.endian() == .little) {
         // The lanes as the bits of one integer, the first lane lowest: `std.simd.firstTrue` takes a horizontal
         // minimum instead, which at 64 lanes (AVX-512) costs more than the scan.
@@ -263,18 +307,46 @@ pub inline fn writeConstant(writer: *std.Io.Writer, comptime text: []const u8) s
     writer.end += text.len;
 }
 
-/// Writes `bytes` as the characters of a JSON string, or with `stops` `.toml` of a TOML basic string, which also
-/// escapes 0x7f (no quotes): runs that need no escape go out as they
-/// are, and the rest as `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t` or `\u00xx`. The output is
-/// what `std.json.Stringify.encodeJsonStringChars` writes. The text goes straight into the writer's spare
-/// buffer (`escapeSome`). The first run, and what finds less than six bytes of room there, goes through
-/// `writeAll`, which drains the writer.
-pub fn writeEscaped(comptime stops: Stops, writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
+/// `true` or `false`, as every text format spells a bool.
+pub inline fn writeBool(writer: *std.Io.Writer, value: bool) std.Io.Writer.Error!void {
+    if (value) try writeConstant(writer, "true") else try writeConstant(writer, "false");
+}
+
+/// `writeAll` of a run between two escapes, which is often a byte or two: with room it is copied here, where
+/// `writeAll` calls `memcpy`.
+pub inline fn writeRun(writer: *std.Io.Writer, run: []const u8) std.Io.Writer.Error!void {
+    if (writer.buffer.len - writer.end < run.len) return writer.writeAll(run);
+    for (writer.buffer[writer.end..][0..run.len], run) |*to, from| to.* = from;
+    writer.end += run.len;
+}
+
+/// The strings that `writeEscaped` and `escapeSome` spell, which `escapeInto` has every escape of.
+pub const Escapes = enum {
+    /// A JSON string.
+    json,
+    /// A TOML basic string, which escapes what a JSON string does and 0x7f.
+    toml,
+
+    fn stops(comptime escapes: Escapes) Stops {
+        return switch (escapes) {
+            .json => .string,
+            .toml => .toml,
+        };
+    }
+};
+
+/// Writes `bytes` as the characters of a JSON string or of a TOML basic string (no quotes): runs that need no escape
+/// go out as they are, and the rest as `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t` or `\u00xx`, which TOML also writes for
+/// 0x7f. For JSON the output is what `std.json.Stringify.encodeJsonStringChars` writes. The text goes straight into
+/// the writer's spare buffer (`escapeSome`). The first run, and what finds less than six bytes of room there, goes
+/// through `writeAll`, which drains the writer.
+pub fn writeEscaped(comptime escapes: Escapes, writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
+    const stops = comptime escapes.stops();
     // Most text needs no escape: it is one run, and `writeAll` takes it with no step of the loop.
     var at = findStop(stops, bytes, 0);
     try writer.writeAll(bytes[0..at]);
     while (at < bytes.len) {
-        escapeSome(stops, writer, bytes, &at);
+        escapeSome(escapes, writer, bytes, &at);
         if (at == bytes.len) return;
         // Less than six bytes of room: the next run or escape goes through `writeAll`.
         const special = findStop(stops, bytes, at);
@@ -293,13 +365,16 @@ pub fn writeEscaped(comptime stops: Stops, writer: *std.Io.Writer, bytes: []cons
 /// takes a step only while six bytes are left, which hold any escape. A step is the plain bytes up to the next
 /// special one, cut where the buffer ends, and that byte's escape. It moves `at` past what went in. A whole write
 /// and a write in windows both put text out through this.
-pub fn escapeSome(comptime stops: Stops, w: *std.Io.Writer, value: []const u8, at: *usize) void {
+pub fn escapeSome(comptime escapes: Escapes, w: *std.Io.Writer, value: []const u8, at: *usize) void {
+    const stops = comptime escapes.stops();
+    var finder: Finder(stops) = .{};
     while (at.* < value.len) {
         const room = w.buffer.len - w.end;
         if (room < 6) return;
         // The scan stops where the buffer does, so a window costs its own size.
         const scanned = @min(value.len, at.* + room);
-        const special = findStop(stops, value[0..scanned], at.*);
+        // A JSON write mostly has long plain runs, and the chunk that `Finder` keeps costs more there than it saves.
+        const special = if (escapes == .json) findStop(stops, value[0..scanned], at.*) else finder.next(value[0..scanned], at.*);
         if (special > at.*) {
             @memcpy(w.buffer[w.end..][0 .. special - at.*], value[at.*..special]);
             w.end += special - at.*;
@@ -536,6 +611,35 @@ test "validUtf8 and validUtf8Words agree with the standard library on valid and 
     try std.testing.expect(!validUtf8Words(run[0 .. run.len - 6]));
 }
 
+test "escapeSome puts out a text in windows of every size as writeEscaped writes it" {
+    // Escapes that take six bytes fill a window faster than its chunk is used up, so the next stop of the chunk lies past
+    // what the window has room for.
+    const texts = [_][]const u8{
+        "\x01\x01\x01\x01\x01aaaaaaaaaaaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        // The same after a run longer than a chunk, so that the window ends behind the text that a chunk is kept of.
+        "pppppppppppppppppppppppppppppppppppppppp\x01\x01\x01\x01\x01aaaaaaaaaaaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a\"a plain text to the end of it",
+    };
+    // A TOML write keeps a chunk's stops between windows' steps and a JSON write scans for each.
+    inline for (.{ Escapes.json, Escapes.toml }) |escapes| for (texts) |text| {
+        var whole: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer whole.deinit();
+        try writeEscaped(escapes, &whole.writer, text);
+        var window: [100]u8 = undefined;
+        for (6..window.len) |size| {
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(std.testing.allocator);
+            var at: usize = 0;
+            while (at < text.len) {
+                var writer = std.Io.Writer.fixed(window[0..size]);
+                escapeSome(escapes, &writer, text, &at);
+                try out.appendSlice(std.testing.allocator, writer.buffered());
+            }
+            try std.testing.expectEqualStrings(whole.written(), out.items);
+        }
+    };
+}
+
 test "writeEscaped writes what the standard library writes" {
     // Every single byte that is valid UTF-8 on its own (ASCII), and the multi-byte text around them.
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -547,7 +651,7 @@ test "writeEscaped writes what the standard library writes" {
         out.clearRetainingCapacity();
         expected.clearRetainingCapacity();
         const text = [_]u8{ 'a', byte, 'b' };
-        try writeEscaped(.string, &out.writer, &text);
+        try writeEscaped(.json, &out.writer, &text);
         try std.json.Stringify.encodeJsonStringChars(&text, .{}, &expected.writer);
         try std.testing.expectEqualStrings(expected.written(), out.written());
     }
@@ -555,12 +659,12 @@ test "writeEscaped writes what the standard library writes" {
     const text = "A \"quoted\" word, a back\\slash,\nnew line\ttab\x01\x1f\x7f and h\xc3\xa9llo \xe2\x82\xac, then plain text for a while ......................\"\"\"\\\\\n\n";
     out.clearRetainingCapacity();
     expected.clearRetainingCapacity();
-    try writeEscaped(.string, &out.writer, text);
+    try writeEscaped(.json, &out.writer, text);
     try std.json.Stringify.encodeJsonStringChars(text, .{}, &expected.writer);
     try std.testing.expectEqualStrings(expected.written(), out.written());
     // And empty.
     out.clearRetainingCapacity();
-    try writeEscaped(.string, &out.writer, "");
+    try writeEscaped(.json, &out.writer, "");
     try std.testing.expectEqualStrings("", out.written());
 }
 
@@ -572,21 +676,21 @@ test "writeEscaped fills the spare room of the writer exactly, and falls back wh
     // A buffer of exactly the output: the last escapes do not have six bytes of room and must not overrun.
     var exact: [64]u8 = undefined;
     var writer = std.Io.Writer.fixed(exact[0..expected.written().len]);
-    try writeEscaped(.string, &writer, text);
+    try writeEscaped(.json, &writer, text);
     try std.testing.expectEqualStrings(expected.written(), writer.buffered());
     // One byte less is an error, not a write past the buffer.
     var short = std.Io.Writer.fixed(exact[0 .. expected.written().len - 1]);
-    try std.testing.expectError(error.WriteFailed, writeEscaped(.string, &short, text));
+    try std.testing.expectError(error.WriteFailed, writeEscaped(.json, &short, text));
     // A buffer too small to hold an escape at all drains as it goes.
     var sink: [3]u8 = undefined;
     var counting = std.Io.Writer.Discarding.init(&sink);
-    try writeEscaped(.string, &counting.writer, text);
+    try writeEscaped(.json, &counting.writer, text);
     try std.testing.expectEqual(@as(u64, expected.written().len), counting.fullCount() + counting.writer.end);
     // Output already in the buffer is kept in front of the escape.
     var prefixed: [64]u8 = undefined;
     var after = std.Io.Writer.fixed(&prefixed);
     try after.writeAll("pre:");
-    try writeEscaped(.string, &after, "\"x\n");
+    try writeEscaped(.json, &after, "\"x\n");
     try std.testing.expectEqualStrings("pre:\\\"x\\n", after.buffered());
 }
 

@@ -77,7 +77,7 @@ pub const TomlSerializer = struct {
 
     pub fn emitBool(self: *Self, value: bool) !void {
         try self.ensureValueContext();
-        try writeBool(self.writer, value);
+        try bulk.writeBool(self.writer, value);
     }
 
     pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -293,7 +293,7 @@ const InlineSerializer = struct {
     }
 
     pub fn emitBool(self: *Self, value: bool) !void {
-        try writeBool(self.writer, value);
+        try bulk.writeBool(self.writer, value);
     }
 
     pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -470,14 +470,6 @@ pub fn writeLocal(writer: *std.Io.Writer, text: []const u8) !void {
     try writer.writeAll(text);
 }
 
-fn writeBool(writer: *std.Io.Writer, value: bool) !void {
-    if (value) {
-        try bulk.writeConstant(writer, "true");
-    } else {
-        try bulk.writeConstant(writer, "false");
-    }
-}
-
 /// An integer that the reader holds: one outside the range of `i128` is refused.
 fn writeInteger(writer: *std.Io.Writer, value: anytype) !void {
     // Checked, not converted: the text of a 128-bit integer takes several times as long to make.
@@ -497,14 +489,7 @@ pub fn writeFloat(writer: *std.Io.Writer, value: anytype) !void {
         try writer.writeAll(if (held < 0) "-inf" else "inf");
         return;
     }
-    const max = json_format.float_text_pointed_max;
-    // Straight into the writer's buffer where the longest text has room.
-    if (writer.buffer.len - writer.end >= max) {
-        writer.end += json_format.floatTextPointed(writer.buffer[writer.end..][0..max], held).len;
-        return;
-    }
-    var buffer: [max]u8 = undefined;
-    try writer.writeAll(json_format.floatTextPointed(&buffer, held));
+    try json_format.writeFloatPointed(writer, held);
 }
 
 test "serialize TOML string escapes control bytes" {

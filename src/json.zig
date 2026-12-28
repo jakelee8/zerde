@@ -185,11 +185,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
         }
 
         pub fn emitBool(self: *Self, value: bool) !void {
-            if (value) {
-                try bulk.writeConstant(self.writer, "true");
-            } else {
-                try bulk.writeConstant(self.writer, "false");
-            }
+            try bulk.writeBool(self.writer, value);
         }
 
         pub fn emitInteger(self: *Self, value: anytype) !void {
@@ -220,8 +216,7 @@ pub fn JsonSerializer(comptime Config: type, comptime mode: SerializerMode) type
             // JCS cannot keep `2` and `2.0` apart, so a canonical write puts out what `emitFloat` does.
             if (comptime canonical) return self.emitFloat(value);
             if (!std.math.isFinite(value)) return error.NonFiniteFloat;
-            var buffer: [float_text_pointed_max]u8 = undefined;
-            try self.writer.writeAll(floatTextPointed(&buffer, value));
+            try writeFloatPointed(self.writer, value);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -1225,7 +1220,7 @@ pub fn Encoder(comptime choice: ?BytesEncoding) type {
 
         pub fn writeBool(self: *Self, value: bool) !void {
             try self.beforeValue();
-            if (self.buffered) |values| try values.writeBool(value) else try self.writer.writeAll(if (value) "true" else "false");
+            if (self.buffered) |values| try values.writeBool(value) else try bulk.writeBool(self.writer, value);
             self.afterValue();
         }
 
@@ -1982,6 +1977,16 @@ pub fn floatText(buffer: *[float_text_max]u8, value: anytype) []const u8 {
     return buffer[0..length];
 }
 
+/// Writes `floatTextPointed` of `value`, straight into the writer's buffer where the longest text has room.
+pub fn writeFloatPointed(writer: *std.Io.Writer, value: anytype) std.Io.Writer.Error!void {
+    if (writer.buffer.len - writer.end >= float_text_pointed_max) {
+        writer.end += floatTextPointed(writer.buffer[writer.end..][0..float_text_pointed_max], value).len;
+        return;
+    }
+    var buffer: [float_text_pointed_max]u8 = undefined;
+    try writer.writeAll(floatTextPointed(&buffer, value));
+}
+
 /// The most bytes `floatTextPointed` writes.
 pub const float_text_pointed_max = float_text_max + 2;
 
@@ -2297,7 +2302,7 @@ pub fn writeEscapedPart(w: *std.Io.Writer, value: []const u8, state: *typed.Text
         w.end += 1;
         state.started = true;
     }
-    bulk.escapeSome(.string, w, value, &state.at);
+    bulk.escapeSome(.json, w, value, &state.at);
     if (state.at < value.len or w.buffer.len == w.end) return error.WindowFull;
     w.buffer[w.end] = '"';
     w.end += 1;
@@ -2383,7 +2388,7 @@ fn escapedLen(value: []const u8) usize {
 /// A string literal for text already known to be UTF-8.
 fn writeQuoted(writer: *std.Io.Writer, bytes: []const u8) !void {
     try writer.writeByte('"');
-    try bulk.writeEscaped(.string, writer, bytes);
+    try bulk.writeEscaped(.json, writer, bytes);
     try writer.writeByte('"');
 }
 
