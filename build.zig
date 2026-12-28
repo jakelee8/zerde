@@ -619,7 +619,7 @@ pub fn build(b: *std.Build) void {
         .{ "tests/compile_fail/root_bson_into.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a []const u8" },
         .{ "tests/compile_fail/root_bson_read.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a []const u32" },
         .{ "tests/compile_fail/root_toml_diagnostic.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a bool" },
-        .{ "tests/compile_fail/root_toml_wire.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a u32" },
+        .{ "tests/compile_fail/root_bson_wire.zig", "the root of a TOML or BSON document is a table (write and read it as a field of a struct), and is never a u32" },
         .{ "tests/compile_fail/wide_float_cbor_write.zig", "CBOR, MessagePack, BSON and the binary format hold no float wider than 64 bits (convert it to f64, or keep it as text): f80" },
         .{ "tests/compile_fail/wide_float_bin_write.zig", "CBOR, MessagePack, BSON and the binary format hold no float wider than 64 bits (convert it to f64, or keep it as text): f80" },
         .{ "tests/compile_fail/wide_float_bson_write.zig", "CBOR, MessagePack, BSON and the binary format hold no float wider than 64 bits (convert it to f64, or keep it as text): f80" },
