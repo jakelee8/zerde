@@ -194,7 +194,7 @@ fn scanWords(bytes: []const u8, _: *std.Io.Writer) anyerror!usize {
     var at: usize = 0;
     var unused = false;
     while (true) {
-        at = zerde.bulk.findStringSpecialWords(false, bytes, at, &unused);
+        at = zerde.bulk.findStringSpecialWords(false, .string, bytes, at, &unused);
         if (at >= bytes.len) return count;
         count += 1;
         at += 1;
@@ -206,7 +206,7 @@ fn escapeBefore(bytes: []const u8, sink: *std.Io.Writer) anyerror!usize {
     var start: usize = 0;
     var unused = false;
     while (true) {
-        const at = zerde.bulk.findStringSpecialWords(false, bytes, start, &unused);
+        const at = zerde.bulk.findStringSpecialWords(false, .string, bytes, start, &unused);
         if (at > start) try sink.writeAll(bytes[start..at]);
         if (at >= bytes.len) return sink.end;
         switch (bytes[at]) {

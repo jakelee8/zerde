@@ -92,7 +92,7 @@ A type with no wire layout (a hook type, a tuple, a union without a tag type, a 
 
 ## Bulk string scans
 
-The JSON and CBOR backends find the end of a string, escape text and validate UTF-8 over runs of bytes (`zerde.bulk`). The scan for the end of a string uses vectors where the target has them (native, or WebAssembly with `simd128`) and 64-bit integer operations elsewhere, so a build without `simd128` still gains speed. Escaping works a run at a time, writes each escape into the writer's spare buffer when it fits, and writes exactly what `std.json.Stringify` writes. UTF-8 validation uses the standard library's validator where that validator skips ASCII in vector chunks (native, or WebAssembly with SIMD), and the word-at-a-time validator (`validUtf8Words`) elsewhere. `zig build bench-bulk -Doptimize=ReleaseFast` compares them; numbers are in [`bench/BULK.md`](../bench/BULK.md).
+The JSON, CBOR and ZON backends find the end of a string, escape text and validate UTF-8 over runs of bytes (`zerde.bulk`). The scan for the end of a string uses vectors where the target has them (native, or WebAssembly with `simd128`) and 64-bit integer operations elsewhere, so a build without `simd128` still gains speed. JSON escaping works a run at a time, writes straight into the writer's spare buffer where that has room, and writes exactly what `std.json.Stringify` writes. UTF-8 validation uses the standard library's validator where that validator skips ASCII in vector chunks (native, or WebAssembly with SIMD), and the word-at-a-time validator (`validUtf8Words`) elsewhere. `zig build bench-bulk -Doptimize=ReleaseFast` compares them; numbers are in [`bench/BULK.md`](../bench/BULK.md).
 
 ## Names are matched, not allocated
 

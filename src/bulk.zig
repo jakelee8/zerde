@@ -1,4 +1,4 @@
-//! Scans over runs of bytes for the string paths of the JSON and CBOR backends.
+//! Scans over runs of bytes for the string paths of the JSON, CBOR and ZON backends.
 //!
 //! The word versions use 64-bit integer operations only, so they behave the same on every target and
 //! need no SIMD: a WebAssembly build without `simd128` gets their speedup. Where the target has
@@ -38,7 +38,7 @@ pub fn findLiteralSpecial(bytes: []const u8, from: usize) usize {
 }
 
 /// Which bytes a scan stops at: `"`, `\` and those below 0x20 in both; 0x7f and above too in a ZON literal.
-const Stops = enum { string, literal };
+pub const Stops = enum { string, literal };
 
 /// `findStringSpecial` that also sets `high` when a byte from `from` to the one it returns is 0x80 or above: a run
 /// with none is ASCII, which needs no UTF-8 check. It may set `high` for a byte a little past the one it returns,
