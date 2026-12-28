@@ -208,6 +208,8 @@ fn rootChoice(comptime F: type, comptime T: type, comptime cfg: anytype) ?meta.B
 pub const Reach = struct {
     /// How byte strings are carried (`meta.BytesEncoding`), for a format that takes the choice.
     bytes: ?meta.BytesEncoding = null,
+    /// An integer is carried as the text of its digits (`int_text`), for a format that takes the choice.
+    int_text: bool = false,
     /// A null is not read as an empty list, `SortedMap` or `ByteString` (`deny_null_lists`).
     deny_null_lists: bool = false,
 };
@@ -235,6 +237,7 @@ fn memberCarried(comptime F: type, comptime T: type, comptime name: []const u8, 
         if (takesChoice(F, Member)) {
             reach.bytes = meta.memberOption(.bytes, T, name, Member, cfg) orelse missingBytes("`" ++ name ++ "` of " ++ @typeName(T));
         }
+        if (untagged.formOf(F).int_text_choice) reach.int_text = meta.memberIntText(T, name, Member, cfg);
         return reach;
     }
 }
@@ -247,7 +250,7 @@ fn memberReach(comptime F: type, comptime T: type, comptime name: []const u8, co
 }
 
 fn takesChoice(comptime F: type, comptime T: type) bool {
-    return untagged.formOf(F).bytes_choice and meta.optionDepth(.bytes, T) != null;
+    return untagged.formOf(F).bytes_choice and meta.optionDepth(.bytes, T, .{}) != null;
 }
 
 /// One step of a resumable write: `value` into the window `state.window` is the writer of, with `serializer` (which
@@ -528,6 +531,12 @@ fn emitText(serializer: anytype, rc: anytype, comptime kind: enum { string, byte
     rc.leaf = .{};
 }
 
+/// An integer, as a number or, where the option `int_text` reaches it, as text.
+fn emitInt(serializer: anytype, comptime reach: Reach, value: anytype) !void {
+    if (comptime reach.int_text) return serializer.emitIntegerText(value);
+    try serializer.emitInteger(value);
+}
+
 /// `serialize` into a window that may fill: with `rc` a `*ResumeState` it returns `error.WindowFull` at a token,
 /// and a call with the same value and state goes on from there.
 fn serializeValue(
@@ -559,7 +568,7 @@ fn serializeValue(
     // A packed struct is its backing integer, as an enum is its number under `enum_repr = .integer`.
     if (comptime meta.isPacked(T)) {
         try reserveRoom(rc, integerRoom(meta.PackedInt(T)));
-        try serializer.emitInteger(meta.packedToInt(T, value));
+        try emitInt(serializer, reach, meta.packedToInt(T, value));
         return;
     }
     switch (@typeInfo(T)) {
@@ -569,7 +578,7 @@ fn serializeValue(
         },
         .int, .comptime_int => {
             try reserveRoom(rc, integerRoom(T));
-            try serializer.emitInteger(value);
+            try emitInt(serializer, reach, value);
         },
         .float, .comptime_float => {
             try reserveRoom(rc, atomic_room);
@@ -601,7 +610,7 @@ fn serializeValue(
             // A name, or the number.
             try reserveRoom(rc, @max(atomic_room + 6 * longestEnumName(info), integerRoom(info.tag_type)));
             if (comptime meta.effectiveEnumRepr(T, cfg) == .integer) {
-                try serializer.emitInteger(@backingInt(value));
+                try emitInt(serializer, reach, @backingInt(value));
             } else if (isUnnamed(T, value)) {
                 try serializer.emitInteger(@backingInt(value));
             } else if (@hasDecl(SerializerType, "emitEnum")) {
@@ -1418,20 +1427,20 @@ pub fn deserializeValue(
     // A packed struct is read as its backing integer (the integer arm below, with its range check), and refused where the
     // bits name a value the type does not define; its own `check` then runs, as a struct's does.
     if (comptime meta.isPacked(T)) {
-        dest.* = try s.scalar(T, try meta.packedFromInt(T, try readIntOf(meta.PackedInt(T), deserializer)));
+        dest.* = try s.scalar(T, try meta.packedFromInt(T, try readIntCarried(meta.PackedInt(T), reach, deserializer)));
         try s.check(T, allocator, dest);
         return;
     }
     switch (@typeInfo(T)) {
         .bool => dest.* = try s.scalar(T, try deserializer.readBool()),
         // Formats parse numbers once into a common token; the typed layer is responsible for exact casts.
-        .int, .comptime_int => dest.* = try s.scalar(T, try readIntOf(T, deserializer)),
+        .int, .comptime_int => dest.* = try s.scalar(T, try readIntCarried(T, reach, deserializer)),
         .float, .comptime_float => dest.* = try s.scalar(T, if (@hasDecl(DeserializerType, "readFloat"))
             try deserializer.readFloat(T)
         else
             try decodeFloatNumber(T, try deserializer.readNumber())),
         .optional => |info| try deserializeOptional(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc),
-        .@"enum" => dest.* = try s.enumOf(T, try decodeEnumValue(T, allocator, deserializer, cfg, rc)),
+        .@"enum" => dest.* = try s.enumOf(T, try decodeEnumValue(T, allocator, deserializer, cfg, reach, rc)),
         .@"union" => |info| try deserializeUnion(s, T, info, dest, allocator, deserializer, cfg, diagnostics, track_diagnostics, rc),
         .array => |info| try deserializeArray(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, rc),
         .pointer => |info| try deserializePointer(s, T, info, dest, allocator, deserializer, cfg, reach, diagnostics, track_diagnostics, .{}, rc),
@@ -1811,6 +1820,12 @@ fn isNative(comptime T: type) bool {
     return T == Timestamp or isRaw(T) or isNativeItem(T);
 }
 
+/// `readIntOf`, from text or a number where the option `int_text` reaches the integer.
+fn readIntCarried(comptime T: type, comptime reach: Reach, deserializer: anytype) anyerror!T {
+    if (comptime reach.int_text) return deserializer.readIntText(T, meta.intTextMax(T));
+    return readIntOf(T, deserializer);
+}
+
 /// An integer of type `T` from the deserializer, by its own `readInt` or through the common number token.
 fn readIntOf(comptime T: type, deserializer: anytype) anyerror!T {
     if (@hasDecl(@TypeOf(deserializer.*), "readInt")) return deserializer.readInt(T);
@@ -1877,15 +1892,25 @@ fn EnumNumber(comptime T: type) type {
 pub fn enumFromNumber(comptime T: type, comptime cfg: anytype, deserializer: anytype) anyerror!T {
     const strict = comptime meta.effectiveEnumRepr(T, cfg) == .name;
     if (comptime strict and @typeInfo(T).@"enum".mode == .exhaustive) if (readsStrict(deserializer)) return error.NonDeterministicEncoding;
-    const raw_tag = try readIntOf(EnumNumber(T), deserializer);
-    const cast_tag = std.math.cast(@typeInfo(T).@"enum".tag_type, raw_tag) orelse return error.InvalidEnumTag;
-    const value = std.enums.fromInt(T, cast_tag) orelse return error.InvalidEnumTag;
+    const value = try enumFromInt(T, try readIntOf(EnumNumber(T), deserializer));
     if (comptime strict) if (readsStrict(deserializer) and !isUnnamed(T, value)) return error.NonDeterministicEncoding;
     return value;
 }
 
-fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype, rc: anytype) anyerror!T {
+/// The enum of the tag `number`.
+fn enumFromInt(comptime T: type, number: EnumNumber(T)) error{InvalidEnumTag}!T {
+    const tag = std.math.cast(@typeInfo(T).@"enum".tag_type, number) orelse return error.InvalidEnumTag;
+    return std.enums.fromInt(T, tag) orelse error.InvalidEnumTag;
+}
+
+fn decodeEnumValue(comptime T: type, allocator: Allocator, deserializer: anytype, comptime cfg: anytype, comptime reach: Reach, rc: anytype) anyerror!T {
     const DeserializerType = @TypeOf(deserializer.*);
+    // The text of the number; any other token is read as without the option.
+    if (comptime reach.int_text) {
+        if (try deserializer.peekKind() == .string) {
+            return enumFromInt(T, try deserializer.readIntText(EnumNumber(T), meta.intTextMax(@typeInfo(T).@"enum".tag_type)));
+        }
+    }
     if (@hasDecl(DeserializerType, "readEnumTag")) {
         // An enum written as its number reads only a number. A format that cannot tell (`bin`) has only the number.
         if (comptime meta.effectiveEnumRepr(T, cfg) == .integer and @hasDecl(DeserializerType, "peekKind")) {
@@ -3066,13 +3091,14 @@ fn expectedKinds(comptime T: type, comptime cfg: anytype, comptime D: type, comp
     const Set = diagnostic_mod.KindSet;
     if (hasHook(T, "zerdeDecode")) return .full;
     // A packed struct is read as its backing integer.
-    if (meta.isPacked(T)) return Set.initOne(.integer);
+    const integer = if (reach.int_text) Set.initMany(&.{ .integer, .string }) else Set.initOne(.integer);
+    if (meta.isPacked(T)) return integer;
     return switch (@typeInfo(T)) {
         .bool => Set.initOne(.bool),
-        .int => Set.initOne(.integer),
+        .int => integer,
         .float => Set.initMany(&.{ .integer, .float }),
         .optional => |info| expectedKinds(info.child, cfg, D, reach).unionWith(Set.initOne(.null)),
-        .@"enum" => if (meta.effectiveEnumRepr(T, cfg) == .integer) Set.initOne(.integer) else Set.initMany(&.{ .string, .integer }),
+        .@"enum" => if (meta.effectiveEnumRepr(T, cfg) == .integer) integer else Set.initMany(&.{ .string, .integer }),
         .@"union" => |info| if (meta.unionRepr(T) == .untagged)
             untagged.plan(T, cfg, untagged.formOf(D)).expected()
         else if (unionHasIntegerKeys(T, info, cfg)) Set.initMany(&.{ .string, .object, .integer }) else Set.initMany(&.{ .string, .object }),
@@ -3111,6 +3137,19 @@ fn intOf(comptime T: type) ?type {
     };
 }
 
+/// Whether a value of `T` that a read with `reach` refuses as no number can be the text of an integer (`int_text`): `T`
+/// carries it, or is an untagged union that reads a string as one.
+fn readsIntegerText(comptime T: type, comptime cfg: anytype, comptime reach: Reach) bool {
+    return reach.int_text or switch (@typeInfo(T)) {
+        .optional => |info| readsIntegerText(info.child, cfg, reach),
+        .pointer => |info| info.size == .one and readsIntegerText(info.child, cfg, reach),
+        .@"union" => |info| meta.unionRepr(T) == .untagged and for (info.field_names, info.field_types) |name, Payload| {
+            if (meta.memberIntText(T, name, Payload, cfg) or readsIntegerText(Payload, cfg, .{})) break true;
+        } else false,
+        else => false,
+    };
+}
+
 /// Records what a failed read of `T` that started at `at` tells: the expected and found kinds, the bounds or range, and
 /// where the value starts. The innermost failure wins; outer wrappers only add path segments.
 fn noteFailure(
@@ -3127,6 +3166,20 @@ fn noteFailure(
     if (d.detail != .none or d.location.offset != null) return;
     const D = @TypeOf(deserializer.*);
     const describes = comptime @hasDecl(D, "valueAt");
+    // A text that is refused as a number is reported where it starts.
+    if (comptime describes and readsIntegerText(T, cfg, reach)) {
+        const found = deserializer.valueAt(at);
+        if (found.kind == .string) switch (err) {
+            // The text is of a kind that is expected, so the kinds are named although one of them was found.
+            error.InvalidNumber, error.UnexpectedType => {
+                d.detail = .{ .type_mismatch = .{ .expected = comptime expectedKinds(T, cfg, D, reach), .found = .string } };
+                d.location.offset = found.offset;
+            },
+            // The errors of a number that the switch below does not place for every integer type.
+            error.IntegerOverflow, error.InvalidValue => d.location.offset = found.offset,
+            else => {},
+        };
+    }
     switch (err) {
         error.UnexpectedType, error.UnexpectedToken, error.InvalidNumber => if (comptime describes) {
             const found = deserializer.valueAt(at);

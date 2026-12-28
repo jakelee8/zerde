@@ -197,6 +197,12 @@ fn checkByPosition(comptime T: type) void {
     }
 }
 
+/// The most bytes of the text that a read takes for an integer of type `T` under `int_text`: 64 more than the decimal digits
+/// of its largest magnitude, a sign counted in the 64.
+pub fn intTextMax(comptime T: type) usize {
+    return decimalDigits(T) + 64;
+}
+
 /// The decimal digits of the largest magnitude of the integer type `T`.
 pub fn decimalDigits(comptime T: type) usize {
     comptime {
@@ -326,21 +332,33 @@ pub fn typeBytes(comptime T: type, comptime cfg: anytype) ?BytesEncoding {
 /// An option of a field that goes down from it, through optionals and pointers to one value, to the values it applies to. For
 /// the items of a list or an array and the values of a sorted map it goes in `.elem`. The call's word for a field comes before
 /// the type's.
-pub const Option = enum { bytes };
+pub const Option = enum {
+    /// How a byte string is carried (`BytesEncoding`).
+    bytes,
+    /// An integer as the text of its digits (`bool`).
+    int_text,
+};
 
 /// What the option states.
 fn OptionValue(comptime option: Option) type {
     return switch (option) {
         .bytes => BytesEncoding,
+        .int_text => bool,
     };
 }
 
-/// Whether the option applies to a value of type `T` itself.
-fn takesOption(comptime option: Option, comptime T: type) bool {
+/// Whether the option applies to a value of type `T` itself. `int_text` applies to what is written as one integer: an integer,
+/// a packed struct, and an enum that the call writes as its number. A hook writes its own form.
+fn takesOption(comptime option: Option, comptime T: type, comptime cfg: anytype) bool {
     return switch (option) {
         .bytes => switch (@typeInfo(T)) {
             .array => |info| info.child == u8,
             else => T == typed.ByteString,
+        },
+        .int_text => !typed.hasHook(T, "zerdeEncode") and !typed.hasHook(T, "zerdeDecode") and switch (@typeInfo(T)) {
+            .int => true,
+            .@"enum" => effectiveEnumRepr(T, cfg) == .integer,
+            else => isPacked(T),
         },
     };
 }
@@ -349,14 +367,22 @@ fn takesOption(comptime option: Option, comptime T: type) bool {
 /// the option of the field by the call, then by the type, then what holds for the type as a whole, which for `bytes` is the
 /// choice of the type, then the call's.
 pub fn memberOption(comptime option: Option, comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) ?OptionValue(option) {
-    const depth = optionDepth(option, Member).?;
+    const depth = optionDepth(option, Member, cfg).?;
     if (fieldOption(option, cfg, name, depth)) |stated| return stated;
     if (comptime @hasDecl(T, "serde")) {
         if (fieldOption(option, T.serde, name, depth)) |stated| return stated;
     }
     return switch (option) {
         .bytes => typeBytes(T, cfg),
+        // A field states it, and nothing as a whole.
+        .int_text => null,
     };
+}
+
+/// Whether the option `int_text` reaches the integers of the field or variant `name` of `T`, whose type is `Member`.
+pub fn memberIntText(comptime T: type, comptime name: []const u8, comptime Member: type, comptime cfg: anytype) bool {
+    if (optionDepth(.int_text, Member, cfg) == null) return false;
+    return memberOption(.int_text, T, name, Member, cfg) orelse false;
 }
 
 fn fieldOption(comptime option: Option, comptime container: anytype, comptime name: []const u8, comptime depth: usize) ?OptionValue(option) {
@@ -378,20 +404,20 @@ fn elemOption(comptime option: Option, comptime options: anytype, comptime depth
 /// How many lists and sorted maps lie between a value of type `T` and the values that `option` applies to, through optionals and
 /// pointers, which is how many `elem` deep the option of a field goes: null when `T` holds none before the next struct or union.
 /// The pointer of a string literal is text (`typed.isTextLiteral`).
-pub fn optionDepth(comptime option: Option, comptime T: type) ?usize {
-    if (takesOption(option, T)) return 0;
+pub fn optionDepth(comptime option: Option, comptime T: type, comptime cfg: anytype) ?usize {
+    if (takesOption(option, T, cfg)) return 0;
     const Inner = switch (@typeInfo(T)) {
-        .optional => |info| return optionDepth(option, info.child),
+        .optional => |info| return optionDepth(option, info.child, cfg),
         .array => |info| if (info.child == u8) return null else info.child,
         .pointer => |info| switch (info.size) {
-            .one => return if (typed.isTextLiteral(info.child)) null else optionDepth(option, info.child),
+            .one => return if (typed.isTextLiteral(info.child)) null else optionDepth(option, info.child, cfg),
             .slice => if (info.child == u8) return null else info.child,
             else => return null,
         },
         .@"struct" => if (typed.isSortedMap(T)) T.Value else return null,
         else => return null,
     };
-    return if (optionDepth(option, Inner)) |depth| depth + 1 else null;
+    return if (optionDepth(option, Inner, cfg)) |depth| depth + 1 else null;
 }
 
 /// Cross-format serde policy. Individual formats can add their own config on top.
@@ -465,8 +491,9 @@ fn kindName(comptime T: type) []const u8 {
     };
 }
 
-/// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, and `bytes`.
-const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "elem" };
+/// The options of a field in `serde.fields`; the elements of a list (`elem`) take those that bound a value, `bytes` and
+/// `int_text`.
+const elem_options = [_][]const u8{ "min_len", "max_len", "min", "max", "validate", "validate_bytes", "bytes", "int_text", "elem" };
 const field_options = [_][]const u8{ "rename", "key", "optional" } ++ elem_options;
 
 /// Refuses, when it is compiled, an option that no code would look at: a misspelled name, or a field that the type does not
@@ -488,7 +515,7 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: 
                     @compileError("serde.fields names `" ++ name ++ "`, which is no field of: " ++ @typeName(Reached));
                 const options = @TypeOf(@field(Reached.serde.fields, name));
                 checkFieldOptions(Reached, options);
-                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, options);
+                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, options, cfg);
                 if (hasField(options, "optional") and @typeInfo(FieldOf) != .optional) {
                     @compileError("`optional` applies to an optional field: " ++ @typeName(Reached));
                 }
@@ -506,7 +533,7 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: 
                 const FieldOf = memberType(Reached, name) orelse continue;
                 found = true;
                 if (@typeInfo(FieldOf) == .optional) found_optional = true;
-                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, @TypeOf(@field(cfg.fields, name)));
+                for (std.enums.values(Option)) |option| checkOption(option, Reached, name, FieldOf, @TypeOf(@field(cfg.fields, name)), cfg);
             }
             if (!found) @compileError("serde.fields of this call names `" ++ name ++ "`, which no type it reaches has: " ++ @typeName(T));
             const options = @TypeOf(@field(cfg.fields, name));
@@ -517,13 +544,14 @@ pub fn checkConfig(comptime T: type, comptime cfg: anytype, comptime direction: 
 }
 
 /// An option of the field `name` of `T` is where the values it applies to are, `elem`s down.
-fn checkOption(comptime option: Option, comptime T: type, comptime name: []const u8, comptime Member: type, comptime Options: type) void {
+fn checkOption(comptime option: Option, comptime T: type, comptime name: []const u8, comptime Member: type, comptime Options: type, comptime cfg: anytype) void {
     var Level = Options;
     var depth: usize = 0;
     while (true) {
-        if (hasField(Level, @tagName(option)) and optionDepth(option, Member) != depth) {
+        if (hasField(Level, @tagName(option)) and optionDepth(option, Member, cfg) != depth) {
             const places = switch (option) {
                 .bytes => "`bytes` applies to `[N]u8`, `ByteString` and an optional of one",
+                .int_text => "`int_text` applies to an integer, a packed struct, an enum that is written as its number and an optional of one",
             };
             @compileError(places ++ ", and goes in `.elem` for the items of a list and the values of a sorted map: " ++
                 @typeName(T) ++ "." ++ name);
