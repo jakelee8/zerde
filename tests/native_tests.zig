@@ -292,6 +292,11 @@ test "the tagged items that cbor2 writes" {
     try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c100"), .{ .mode = .strict }));
     try std.testing.expectError(error.UnexpectedTag, zerde.value.parseSliceWith(zerde.cbor, allocator, &hex("c200"), .{ .mode = .strict }));
     try std.testing.expectError(error.DuplicateField, zerde.value.parseSlice(zerde.cbor, allocator, &hex("d9012ca2616101616102")));
+
+    // The input can end where an item was due, or the item behind tag 55799.
+    for ([_][]const u8{ "", "\x9f", "\xd9\xd9\xf7" }) |bytes| {
+        try std.testing.expectError(error.UnexpectedEndOfInput, zerde.value.parseSlice(zerde.cbor, allocator, bytes));
+    }
 }
 
 fn cborOf(bytes: []const u8) Value {
