@@ -790,7 +790,7 @@ test "a pull reader returns the span of the next item" {
     try pull.finish();
 
     // The item is checked as the mode says.
-    var strict_pull = try zerde.cbor.pullReader(allocator, &.{ 0x82, 0x18, 0x01, 0x02 }, .{ .mode = .strict });
+    var strict_pull = try zerde.cbor.pullReader(allocator, &.{ 0x82, 0x18, 0x01, 0x02 }, zerde.cbor.ReadConfig{ .mode = .strict });
     defer strict_pull.deinit();
     _ = try strict_pull.next();
     try std.testing.expectError(error.NonDeterministicEncoding, strict_pull.raw());

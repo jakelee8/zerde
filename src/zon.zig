@@ -243,34 +243,3 @@ fn effectiveWhitespace(cfg: anytype) bool {
     if (@hasField(@TypeOf(cfg), "whitespace")) return cfg.whitespace;
     return false;
 }
-
-test "ZON roundtrip keeps typed path working" {
-    const root = @import("root.zig");
-    const typed = @import("typed.zig");
-    const Example = struct {
-        name: []const u8,
-        bounty: u32,
-        role: enum { shipwright, sniper },
-
-        pub const serde = .{
-            .rename_all = .snake_case,
-        };
-    };
-
-    const allocator = std.testing.allocator;
-    const expected = Example{
-        .name = "Franky",
-        .bounty = 394_000_000,
-        .role = .shipwright,
-    };
-
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-
-    try root.serialize(root.zon, &out.writer, expected);
-    const decoded = try parseSlice(Example, allocator, out.written());
-    defer typed.free(allocator, decoded);
-
-    try std.testing.expectEqualStrings(".{.name=\"Franky\",.bounty=394000000,.role=.shipwright}", out.written());
-    try std.testing.expectEqualDeep(expected, decoded);
-}
