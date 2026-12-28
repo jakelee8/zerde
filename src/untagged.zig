@@ -168,7 +168,7 @@ fn takesBytes(comptime Payload: type) bool {
 fn bytesKind(comptime Union: type, comptime variant: []const u8, comptime Payload: type, comptime cfg: anytype, comptime form: Form) Kind {
     if (form.byte_strings) return .bytes;
     if (!form.bytes_choice) return .string;
-    const choice = meta.memberBytes(Union, variant, Payload, cfg) orelse typed.missingBytes("`" ++ variant ++ "` of " ++ @typeName(Union));
+    const choice = meta.memberOption(.bytes, Union, variant, Payload, cfg) orelse typed.missingBytes("`" ++ variant ++ "` of " ++ @typeName(Union));
     return if (choice == .list) .array else .string;
 }
 
