@@ -15,11 +15,12 @@ What you get:
 - corpus-backed, property-tested, and fuzz-hardened format coverage
 - wasm/WASI pointer+length helpers for moving typed values across JS boundaries and parsing JSON, ZON, YAML, MessagePack, and other format payloads inside the module
 
-The documentation has three parts besides this page:
+The documentation has four parts besides this page:
 
 - [docs/schema.md](docs/schema.md): how a type says what it looks like on the wire. Options, unions, optional fields, bounds, extras, hooks, reflection.
 - [docs/formats.md](docs/formats.md): what each format writes, what its reader accepts and refuses, modes, limits, `Raw` items and canonical JSON.
 - [docs/streaming.md](docs/streaming.md): pull readers and value writers, resumable reads and writes, and the fixed wire layout.
+- [docs/design.md](docs/design.md): the rules that every format follows, the reasons for the main decisions, and the rejected alternatives.
 
 ```zig
 const std = @import("std");
@@ -191,7 +192,7 @@ What you set for your own case:
 
 `trusted_text` skips the UTF-8 check. Set it only for bytes that have been checked before.
 
-What each reader refuses is in [docs/formats.md](docs/formats.md): [CBOR and JSON](docs/formats.md#what-the-cbor-and-json-readers-accept), [the binary format, MessagePack and BSON](docs/formats.md#what-the-binary-format-messagepack-and-bson-readers-accept), [TOML and YAML](docs/formats.md#what-the-toml-and-yaml-readers-accept) and [ZON](docs/formats.md#what-the-zon-reader-accepts). YAML is a subset and TOML lacks dates and times. What they leave out is an error and never read as something else.
+What each reader refuses is in [docs/formats.md](docs/formats.md): [CBOR and JSON](docs/formats.md#what-the-cbor-and-json-readers-accept), [the binary format, MessagePack and BSON](docs/formats.md#what-the-binary-format-messagepack-and-bson-readers-accept), [TOML and YAML](docs/formats.md#what-the-toml-and-yaml-readers-accept) and [ZON](docs/formats.md#what-the-zon-reader-accepts). YAML is a subset: what it leaves out is an error and never read as something else. The inputs of common encoders that stay refused, with the reasons, are in [docs/design.md](docs/design.md#inputs-that-stay-refused).
 
 ## Customization
 
@@ -247,3 +248,14 @@ How many times faster than another Zig library, on the mixed nested documents of
 | BSON | `zig-bson` | 10.3 to 17.5 | 7.4 to 8.8 | [BSON.md](bench/BSON.md) |
 
 Measured on 2026-12-22 at `3e20163` on an AMD Ryzen 9 9900X (Linux under WSL2) with Zig 0.17.1. The rules of the comparison are in [bench/README.md](bench/README.md).
+
+## Origin
+
+This `zerde` is a fork of [leostera/zerde](https://github.com/leostera/zerde) by Leandro Ostera, and goes its own way. It keeps the name and the MIT licence of the original. Its interface differs, so a program written for the original needs changes. [CHANGELOG.md](CHANGELOG.md) lists the changes since version 0.1.0 under "Unreleased", with the breaking ones first.
+
+The main differences:
+
+- Every self-describing format reads what the common encoders of other languages write, where the declared type leaves one meaning for it. Some [inputs stay refused](docs/design.md#inputs-that-stay-refused).
+- Options and limits have one shape in every format.
+- CBOR has a deterministic write and a strict read, and JSON has the canonical form of RFC 8785.
+- Values can be read and written in pieces, and decoded into a fixed layout in memory.
