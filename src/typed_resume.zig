@@ -233,6 +233,11 @@ fn shortKey(deserializer: anytype, comptime cap: usize, comptime check_text: boo
     };
 }
 
+/// A UUID: its bytes without a tag, the one form that a strict read takes.
+pub fn uuid(dest: *[16]u8, deserializer: anytype, rc: anytype) anyerror!void {
+    byteArray(16, dest, deserializer, rc) catch |err| return if (err == error.LengthMismatch) error.InvalidUuid else err;
+}
+
 /// A time: its text, which a strict read takes in one form only (`Timestamp.parseStrict`).
 pub fn timestamp(deserializer: anytype, rc: anytype) anyerror!Timestamp {
     return switch (try shortText(deserializer, Timestamp.max_text, true, rc)) {

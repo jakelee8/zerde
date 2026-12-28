@@ -25,6 +25,8 @@ pub const FieldCase = meta.FieldCase;
 pub const BytesEncoding = meta.BytesEncoding;
 /// An instant, written in each format's form for a time or as RFC 3339 text; see `timestamp.zig`.
 pub const Timestamp = @import("timestamp.zig").Timestamp;
+/// A UUID, written in each format's form for one or as its text; see `uuid.zig`.
+pub const Uuid = @import("uuid.zig").Uuid;
 /// A variable-length byte string field; see `typed.ByteString`.
 pub const ByteString = typed.ByteString;
 /// The format a `cbor.Raw` or `json.Raw` is an item of; see `typed.RawOf`.

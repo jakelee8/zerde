@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const meta = @import("meta.zig");
 const bulk = @import("bulk.zig");
 const StringToken = typed.StringToken;
@@ -104,6 +105,11 @@ pub fn BinSerializer(comptime Config: type) type {
 
         pub fn emitEnum(self: *Self, comptime _: type, value: anytype) !void {
             try self.emitInteger(@backingInt(value));
+        }
+
+        /// The 16 bytes, whose number the type says.
+        pub fn emitUuid(self: *Self, value: Uuid) !void {
+            try self.writer.writeAll(&value.bytes);
         }
 
         /// The seconds as an `i64` and the nanoseconds as a `u32`.
@@ -349,18 +355,27 @@ pub fn BinDeserializer(comptime Config: type) type {
             return Timestamp.join(seconds, try self.decodeInt(u32));
         }
 
+        pub fn readUuid(self: *Self, allocator: Allocator) !Uuid {
+            _ = allocator;
+            try self.items_left.take(1);
+            if (self.input.len - self.index < 16) return error.UnexpectedEndOfInput;
+            defer self.index += 16;
+            return .{ .bytes = self.input[self.index..][0..16].* };
+        }
+
         pub fn readString(self: *Self, allocator: Allocator) !StringToken {
             try self.items_left.take(1);
-            const token = try self.readLengthPrefixedBytes(allocator);
+            _ = allocator;
+            const token = try self.readLengthPrefixedBytes();
             if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(token.bytes)) return error.InvalidUtf8;
             return token;
         }
 
         /// A byte field is a byte string, and nothing else (`typed.ByteItem`).
-        pub fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+        pub fn readByteItem(self: *Self, _: anytype, comptime max: usize) !typed.ByteItem {
             _ = max;
             try self.items_left.take(1);
-            return .{ .bytes = try self.readLengthPrefixedBytes(allocator) };
+            return .{ .bytes = try self.readLengthPrefixedBytes() };
         }
 
         pub fn beginArray(self: *Self) !void {
@@ -406,8 +421,7 @@ pub fn BinDeserializer(comptime Config: type) type {
             _ = T;
         }
 
-        fn readLengthPrefixedBytes(self: *Self, allocator: Allocator) !StringToken {
-            _ = allocator;
+        fn readLengthPrefixedBytes(self: *Self) !StringToken {
             const len = try self.readLen();
             if (len > self.max_string_len.get()) return error.StringTooLong;
             if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;

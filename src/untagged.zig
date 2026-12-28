@@ -26,6 +26,7 @@ const meta = @import("meta.zig");
 const typed = @import("typed.zig");
 const diagnostic = @import("diagnostic.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 
 pub const Kind = diagnostic.Kind;
 pub const KindSet = diagnostic.KindSet;
@@ -208,6 +209,7 @@ fn payloadKinds(comptime Union: type, comptime variant: []const u8, comptime Pay
             if (Payload == typed.ByteString) break :blk KindSet.initOne(bytesKind(Union, variant, Payload, cfg, form));
             if (typed.isRaw(Payload)) refuse(Union, variant, "a Raw item may be of any kind");
             if (typed.isNativeItem(Payload)) refuse(Union, variant, "it is an item of one format, which has no kind");
+            if (Payload == Uuid) refuse(Union, variant, "a Uuid is a text in some formats and bytes or an item of its own in others");
             if (Payload == Timestamp) refuse(Union, variant, "a Timestamp is a text in some formats and an item of its own in others");
             if (s.is_tuple) refuse(Union, variant, "a tuple has no wire form");
             // A struct by position is an array to every rule here: it takes no object, though a read of the struct alone does.

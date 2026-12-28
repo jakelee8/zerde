@@ -235,6 +235,143 @@ test "a string literal is text in JSON and needs no choice" {
     try std.testing.expectEqualStrings("\"abc\"\"abc\"{\"name\":\"abc\"}", out.written());
 }
 
+test "a ZON literal for a byte array is read into its own place, and one that does not decode is refused" {
+    try std.testing.expectEqual([3]u8{ 'a', 0xff, '\n' }, try zerde.parseSlice(zerde.zon, [3]u8, allocator, "\"a\\xff\\n\""));
+    try std.testing.expectError(error.LengthMismatch, zerde.parseSlice(zerde.zon, [2]u8, allocator, "\"a\\xff\\n\""));
+    try std.testing.expectError(error.LengthMismatch, zerde.parseSlice(zerde.zon, [4]u8, allocator, "\"a\\xff\\n\""));
+    // The parser of Zig says where the literal goes wrong, and hands on what comes before it.
+    try std.testing.expectError(error.InvalidStringLiteral, zerde.parseSlice(zerde.zon, [1]u8, allocator, "\"a\\q\""));
+}
+
+// ---- the text of a UUID ----------------------------------------------------------------------------------------------
+
+const uuid: [16]u8 = .{ 0x91, 0x91, 0x08, 0xf7, 0x52, 0xd1, 0x43, 0x20, 0x9b, 0xac, 0xf8, 0x47, 0xdb, 0x41, 0x48, 0xa8 };
+const uuid_text = "\"919108f7-52d1-4320-9bac-f847db4148a8\"";
+
+const Ids = struct {
+    id: [16]u8,
+    maybe: ?[16]u8,
+    many: []const [16]u8,
+    map: zerde.SortedMap([16]u8),
+    ended: [16:0]u8,
+    other: zerde.ByteString,
+
+    pub const serde = .{ .bytes = .base64, .deny_unknown_fields = true, .fields = .{
+        .id = .{ .bytes = .uuid },
+        .maybe = .{ .bytes = .uuid },
+        .many = .{ .max_len = 4, .elem = .{ .bytes = .uuid } },
+        .map = .{ .max_len = 1, .elem = .{ .bytes = .uuid } },
+        .ended = .{ .bytes = .uuid },
+        .other = .{ .max_len = 4 },
+    } };
+};
+const ids: Ids = .{
+    .id = uuid,
+    .maybe = uuid,
+    .many = &.{ uuid, @splat(0) },
+    .map = .{ .entries = &.{.{ .key = "a", .value = uuid }} },
+    .ended = "\x91\x91\x08\xf7\x52\xd1\x43\x20\x9b\xac\xf8\x47\xdb\x41\x48\xa8".*,
+    .other = .{ .bytes = two },
+};
+const ids_text = "{\"id\":" ++ uuid_text ++ ",\"maybe\":" ++ uuid_text ++ ",\"many\":[" ++ uuid_text ++
+    ",\"00000000-0000-0000-0000-000000000000\"],\"map\":{\"a\":" ++ uuid_text ++ "},\"ended\":" ++ uuid_text ++ ",\"other\":\"+/8=\"}";
+
+test "the uuid choice writes a [16]u8 as the text of a UUID, wherever it is stated" {
+    try expectBoth(ids, ids_text, .{});
+    try expectBoth(uuid, uuid_text, .{ .bytes = .uuid });
+    const Of = struct {
+        id: ?*const [16]u8,
+        pub const serde = .{ .bytes = .uuid };
+    };
+    try expectBoth(Of{ .id = &uuid }, "{\"id\":" ++ uuid_text ++ "}", .{ .bytes = .base64 });
+    try expectBoth(Of{ .id = null }, "{\"id\":null}", .{});
+    const Untagged = union(enum) {
+        id: [16]u8,
+        number: u32,
+        pub const serde = .{ .union_repr = .untagged, .bytes = .uuid };
+    };
+    try expectBoth([_]Untagged{ .{ .id = uuid }, .{ .number = 1 } }, "[" ++ uuid_text ++ ",1]", .{});
+    try support.expectWindows(zerde.json, Ids, ids, .{}, .{});
+    try support.expectJsonText("{\"id\":" ++ uuid_text ++ "}", Of{ .id = &uuid }, .{}, .{ .canonical = true });
+    // CBOR has byte strings, and the choice adds no tag to them.
+    try support.expectCborBytes("\x50" ++ uuid, uuid, .{ .bytes = .uuid }, .{});
+    try support.expectWritesBack(zerde.cbor, Ids, ids, .{});
+}
+
+test "the uuid choice reads the one layout, in either case, and allocates nothing" {
+    for ([_][]const u8{
+        uuid_text,
+        "\"919108F7-52D1-4320-9BAC-F847DB4148A8\"",
+        "\"\\u0039\\u00319108f7-52d1-4320-9bac\\u002df847db4148a8\"",
+    }) |text| {
+        try std.testing.expectEqual(uuid, try zerde.parseSliceWith(zerde.json, [16]u8, std.testing.failing_allocator, text, .{ .bytes = .uuid }, .{}));
+    }
+    for ([_][]const u8{
+        "\"\"",
+        "\"{919108f7-52d1-4320-9bac-f847db4148a8}\"",
+        "\"urn:uuid:919108f7-52d1-4320-9bac-f847db4148a8\"",
+        "\"919108f752d143209bacf847db4148a8\"",
+        "\"919108f7-52d1-4320-9bacf847db4148a8\"",
+        "\"919108f7-52d1-4320-9bacf-847db4148a8\"",
+        "\"919108f7-52d1-4320-9bac-f847db4148a\"",
+        "\"919108f7-52d1-4320-9bac-f847db4148a80\"",
+        "\"919108f7-52d1-4320-9bac-f847db4148ag\"",
+        "\"kZEI91LRQyCbrPhH20FIqA==\"",
+        "\"\\u007b919108f7-52d1-4320-9bac-f847db4148a8}\"",
+    }) |text| try expectRefused([16]u8, error.InvalidUuid, text, .{ .bytes = .uuid });
+    try expectRefused([16]u8, error.UnexpectedType, "null", .{ .bytes = .uuid });
+    try expectRefused([16]u8, error.UnexpectedType, "7", .{ .bytes = .uuid });
+    try std.testing.expectError(error.StringTooLong, zerde.parseSliceWith(zerde.json, [16]u8, allocator, uuid_text, .{ .bytes = .uuid }, .{ .limits = .{ .max_string_len = 35 } }));
+
+    // A list is read as for every choice, until the call refuses it.
+    const list = "[145,145,8,247,82,209,67,32,155,172,248,71,219,65,72,168]";
+    try expectRead([16]u8, uuid, list, .{ .bytes = .uuid });
+    try expectRefused([16]u8, error.UnexpectedType, list, .{ .bytes = .uuid, .deny_byte_lists = true });
+    try expectRead([16]u8, uuid, uuid_text, .{ .bytes = .uuid, .deny_byte_lists = true });
+}
+
+test "wire.decode reads the text of a UUID into buffers of the stated size" {
+    const cfg = .{ .limits = .{ .max_string_len = 64 } };
+    const bound = comptime zerde.wire.sizes(.{ .whole = zerde.json }, Ids, .{ .deny_byte_lists = true }, cfg);
+    _ = try support.decodeWithinAs(zerde.json, Ids, bound, ids_text, .{ .deny_byte_lists = true }, cfg);
+    // No buffer at all for a UUID alone, whose digits can be escapes.
+    const got = try zerde.wire.decode(zerde.json, ?[16]u8, &.{}, &.{}, 0, "\"\\u0039" ++ uuid_text[2..], .{ .bytes = .uuid }, .{});
+    try std.testing.expectEqual(uuid, got.value.value);
+}
+
+test "a byte array of any length is read into its own place, from a string that has to be built too" {
+    const T = struct {
+        d: [600]u8,
+        pub const serde = .{ .deny_unknown_fields = true };
+    };
+    const a: [800]u8 = @splat('A');
+    const zeros: [600]u8 = @splat(0);
+    const letters: [600]u8 = @splat('A');
+    const half = "\x59\x01\x2c" ++ a[0..300];
+    const cfg = .{ .limits = .{ .max_input_bytes = 8192 } };
+    inline for (.{
+        .{ zerde.json, .base64, "{\"d\":\"" ++ a ++ "\"}", zeros },
+        .{ zerde.json, .base64, "{\"d\":\"\\u0041" ++ a[1..] ++ "\"}", zeros },
+        .{ zerde.json, .string, "{\"d\":\"" ++ a[0..600] ++ "\"}", letters },
+        .{ zerde.json, .string, "{\"d\":\"\\u0041" ++ a[1..600] ++ "\"}", letters },
+        .{ zerde.cbor, .string, "\xa1\x61d\x59\x02\x58" ++ a[0..600], letters },
+        .{ zerde.cbor, .string, "\xa1\x61d\x5f" ++ half ++ half ++ "\xff", letters },
+    }) |case| {
+        const serde_cfg = .{ .bytes = case[1] };
+        // No buffer at all: the array is the only place that the bytes have.
+        const got = try zerde.wire.decode(case[0], T, &.{}, &.{}, 0, case[2], serde_cfg, cfg);
+        try std.testing.expectEqualSlices(u8, &@as([600]u8, case[3]), &got.value.d);
+        const read = try zerde.parseSliceWith(case[0], [600]u8, std.testing.failing_allocator, case[2][if (case[0] == zerde.json) 5 else 3 .. case[2].len - @intFromBool(case[0] == zerde.json)], serde_cfg, cfg);
+        try std.testing.expectEqualSlices(u8, &@as([600]u8, case[3]), &read);
+    }
+    // A string of another length is refused before a byte of it is written.
+    inline for (.{ 599, 601 }) |len| {
+        const text: [len]u8 = @splat('A');
+        try std.testing.expectError(error.LengthMismatch, zerde.wire.decode(zerde.json, T, &.{}, &.{}, 0, "{\"d\":\"\\u0041" ++ text[1..] ++ "\"}", .{ .bytes = .string }, cfg));
+        try std.testing.expectError(error.LengthMismatch, zerde.wire.decode(zerde.json, T, &.{}, &.{}, 0, "{\"d\":\"" ++ text ++ "\"}", .{ .bytes = .string }, cfg));
+    }
+}
+
 // ---- resumable writes -------------------------------------------------------------------------------------------------
 
 test "a write in windows puts out a list as the whole write does, and counts it for the nesting limit" {

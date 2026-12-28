@@ -15,6 +15,7 @@ Supported typed-layer options today:
 - `omit_null_fields`
 - `deny_unknown_fields`
 - `deny_null_lists`: a `null` for a list, a `SortedMap` or a `ByteString` is a type error ([Optional fields](#optional-fields))
+- `deny_byte_lists`: a list of integers for a `[N]u8` or a `ByteString` is a type error ([Byte fields](#byte-fields))
 - `field_order`: `.declaration`, `.length_first`, `.bytewise`, `.encoded_key` or `.utf16` (RFC 8785); when unset, the format chooses
 - `declared_in_order`: the struct declares its fields in the order of their CBOR encoded keys: shorter text keys first, integer keys before text keys, ascending. The declaration is then the canonical order.
   - Any CBOR use of a type with a field out of that order is a compile error that names the first such field. `typed.declaredOrderFault` is the check, for use in a test.
@@ -34,8 +35,11 @@ Supported typed-layer options today:
 
 An option is checked when the call is compiled, so a limit is never dropped in silence:
 
-- An option of a type is about that type, and its kind must have it. A struct takes `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `field_order`, `declared_in_order`, `struct_repr`, `bytes`, `fields` and `extras`. A union takes `rename_all`, `union_repr`, `deny_null_lists`, `bytes` and `fields`. An enum takes `enum_repr`. Any other is a compile error, such as `struct_repr` on an enum. A type with a `zerdeEncode` hook takes `bytes` too, which its encoder writes by.
-- A general option of a call (`bytes`, `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `field_order`, `declared_in_order`, `enum_repr`) is a policy for whatever the call reaches. It compiles for every type, also when no type that it reaches uses it, so one config serves many types. The one exception is `enum_repr = .name` over an enum field that has `int_text`: it does not compile, since the option would be dropped in silence ([Integers as text](#integers-as-text)).
+- An option of a type is about that type, and its kind must have it. A struct takes `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `deny_byte_lists`, `field_order`, `declared_in_order`, `struct_repr`, `bytes`, `fields` and `extras`. A union takes `rename_all`, `union_repr`, `deny_null_lists`, `deny_byte_lists`, `bytes` and `fields`. An enum takes `enum_repr`. Any other is a compile error, such as `struct_repr` on an enum. A type with a `zerdeEncode` hook takes `bytes` too, which its encoder writes by.
+- A general option of a call (`bytes`, `rename_all`, `omit_null_fields`, `deny_unknown_fields`, `deny_null_lists`, `deny_byte_lists`, `field_order`, `declared_in_order`, `enum_repr`) is a policy for whatever the call reaches. It compiles for every type, also when no type that it reaches uses it, so one config serves many types. Three uses do not compile, since the option would be dropped in silence:
+  - `enum_repr = .name` over an enum field that has `int_text` ([Integers as text](#integers-as-text)),
+  - `bytes = .uuid` where it reaches bytes that are no `[16]u8`, in JSON ([Byte fields](#byte-fields)),
+  - `deny_byte_lists` in a JSON read of a byte field whose choice of `bytes` is `.list` ([Byte fields](#byte-fields)).
 - An option of a call that names something (`fields.<name>`, and each option below it) has to find it, in some type that the call reaches.
 - A misspelled name (`deny_unknown_field`) is a compile error, and so is an option of a type only in a call (`struct_repr`, `union_repr`, `extras`).
 
@@ -84,8 +88,11 @@ A `[N]u8` field and a `zerde.ByteString` (`struct { bytes: []const u8 }`, for a 
 | `.base64url` | unpadded URL-safe base64 (RFC 4648 §5) | as `.base64` |
 | `.string` | the raw bytes in a string; bytes that are not UTF-8 are `error.InvalidUtf8` | a string, or a list of integers |
 | `.list` | an array of integers | an array of integers only |
+| `.uuid`, for a `[16]u8` | the text of a UUID (RFC 9562) in lowercase | that text with digits of either case, or a list of integers |
 
-A base64 text that does not decode is `error.InvalidBytes`. The array of a `.list` is a container: it counts for the nesting limit of 128 in a write and in a read (`error.JsonNestingTooDeep`).
+The text of a UUID is 32 hexadecimal digits in groups of 8, 4, 4, 4 and 12, with a hyphen between them. Any other text is `error.InvalidUuid`: braces, a prefix such as `urn:uuid:`, and hyphens that are missing or elsewhere. The version is not checked. `.uuid` on bytes that are no `[16]u8` (or `[16:0]u8`) is a compile error: a field option in every format, and the choice of a type or a call in JSON. The choice is about JSON alone; [`zerde.Uuid`](#uuids) is the type that is a UUID in every format.
+
+A base64 text that does not decode is `error.InvalidBytes`. A text whose length gives another number of bytes than a `[N]u8` has is `error.LengthMismatch`, which is found first. The array of a `.list` is a container: it counts for the nesting limit of 128 in a write and in a read (`error.JsonNestingTooDeep`).
 
 The choice is stated in one of four places, and the first one of these wins:
 
@@ -105,9 +112,9 @@ const Token = struct {
 };
 ```
 
-An [encode hook](#wire-types-with-hooks) writes bytes as the choice that reaches its type says, and `json.valueWriter`, `resumable.Render` and `value.serializeWith` take `bytes` in their own options, since they have no schema (see [streaming.md](streaming.md)). A hook or a value writer that writes no bytes states nothing.
+An [encode hook](#wire-types-with-hooks) writes bytes as the choice that reaches its type says, and `json.valueWriter`, `resumable.Render` and `value.serializeWith` take `bytes` in their own options, since they have no schema (see [streaming.md](streaming.md)). Their bytes have any length, so `.uuid` is a compile error there and in a hook that writes bytes. A hook or a value writer that writes no bytes states nothing.
 
-A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever `bytes` says. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
+A `[N]u8` and a `ByteString` in each format but the binary format also read a list of integers, which is what serde writes for bytes by default. In JSON the list is read whatever `bytes` says. The serde option `deny_byte_lists` refuses it (`error.UnexpectedType`) in every format, with the reach of [`deny_null_lists`](#optional-fields): a type states it for its own fields or payloads, and a call for every type that it reads. It suits a data model where a list of integers is another value than bytes. A byte field whose choice of `bytes` is `.list` has no other form in JSON, so a JSON read of one under the option is a compile error. Each item is read as a `u8` field is (`256` is `error.IntegerOverflow`). A `[N]u8` takes exactly `N` items (`error.LengthMismatch`). The list is held to the same `max_len` and `max_string_len` as a byte string. A `ByteString` that is not optional also reads `null` as empty. CBOR also reads tag 64 around a byte string (RFC 8746), which cbor-x writes for a `Uint8Array`; in an untagged union it has the kind bytes, while a list has the kind array. A strict CBOR read takes none of these: a byte string alone.
 
 ## Integers as text
 
@@ -165,6 +172,26 @@ In an [untagged union](#untagged-unions) a variant with the option takes the kin
 - As a variant of an untagged union the type is a compile error.
 - TOML has four kinds of date and time, which its parser reads by the rules of TOML 1.1: the seconds can be left out, and a space can stand for the `T`. An offset date-time is an instant, and a read of it cuts off the digits of a fraction after the ninth, at any length. A local date-time, date and time name no instant: a `Timestamp` field refuses them (`error.UnexpectedType`), and `toml.Local` holds their text. A date that does not exist refuses the document (`error.InvalidTimestamp`), in a member that no field declares too.
 
+## UUIDs
+
+`zerde.Uuid` (`struct { bytes: [16]u8 }`) is a UUID, written in the format's own form for one, or as its text. `text` gives the text in lowercase and `parse` reads it, by the rules of the `bytes` choice `.uuid` ([Byte fields](#byte-fields)).
+
+| Format | Writes | Also reads |
+| --- | --- | --- |
+| CBOR | tag 37 around the 16 bytes | the bytes without a tag or under tag 64 (a `Uint8Array`), the text |
+| CBOR, deterministic | the 16 bytes without a tag | a strict read takes nothing else |
+| BSON | a binary of subtype 4 | a binary of subtype 0 or of its old form 2, the text |
+| MessagePack | a bin of 16 bytes, since it has no type for a UUID | the text |
+| JSON, TOML, YAML, ZON | the text | |
+| Binary format | the 16 bytes, without a length | |
+| Wire layout | `[16]u8` | |
+
+- Bytes of another length and a text of another form are `error.InvalidUuid`. The version and the variant are not checked.
+- A BSON binary of any other subtype is `error.UnexpectedType`, the old UUID subtype 3 included: drivers wrote its bytes in three orders, and the input does not say which. A `bson.Element` holds it.
+- A list of integers is refused, and no option is needed for that. `bytes` says nothing about a `Uuid`.
+- As a variant of an untagged union the type is a compile error, and so is a bound on it.
+- A `[16]u8` is bytes and no UUID: BSON writes it with subtype 0 and reads it from any subtype, and a CBOR read refuses tag 37 at it.
+
 ## Items of one format
 
 | Type | Holds |
@@ -176,7 +203,7 @@ In an [untagged union](#untagged-unions) a variant with the option takes the kin
 
 Each is read and written in its own format alone; in another it does not compile, as `cbor.Raw` does not. CBOR needs no such type: a `cbor.Raw` holds a tagged item. As a variant of an untagged union each is a compile error. A write checks an `Element` as a read skips one, so data that is not one payload of its type is `error.InvalidNative`. An aliased read hands out the input's own bytes as their data.
 
-A dynamic `Value` has two variants for what has no other: `timestamp`, a `zerde.Timestamp`, and `native`, an item that only its own format can write.
+A dynamic `Value` has three variants for what has no other: `timestamp`, a `zerde.Timestamp`, `uuid`, a `zerde.Uuid`, and `native`, an item that only its own format can write.
 
 A `value.Native` is its `bytes`, the flag `allocated`, which says that `deinit` frees them, and its `kind`, which names the format and holds the type byte that the format keeps beside the bytes:
 
@@ -188,9 +215,10 @@ A `value.Native` is its `bytes`, the flag `allocated`, which says that `deinit` 
 | `.toml` | the text of a local date-time, date or time |
 
 - A CBOR tag 0 or 1, a MessagePack extension -1, a BSON datetime and a TOML offset date-time are read as `timestamp`. A malformed one is an error. The instant is kept, and its spelling is not: a write puts out the form of its own format.
-- Any other CBOR tag, MessagePack extension or BSON element type, and a TOML local date-time, date or time, is `native`, checked as a skipped item is. So is a BSON binary of a subtype other than 0 and 2, such as a UUID. Subtype 2, the old form of 0, is read as `bytes` and written as 0, and an integer is written as BSON's 32-bit type where it fits.
+- A CBOR tag 37 and a BSON binary of subtype 4 are read as `uuid`, and one that does not hold 16 bytes is `error.InvalidUuid`. A write puts it out as a `zerde.Uuid`.
+- Any other CBOR tag, MessagePack extension or BSON element type, and a TOML local date-time, date or time, is `native`, checked as a skipped item is. So is a BSON binary of a subtype other than 0, 2 and 4, such as an MD5. Subtype 2, the old form of 0, is read as `bytes` and written as 0, and an integer is written as BSON's 32-bit type where it fits.
 - A write in another format is `error.NativeValue`. A text format writes a `timestamp` as text.
-- A write in the item's own format checks it, whatever made it. What is not one item of its kind is `error.InvalidNative`, and so is a type that `Value` has another variant for: a CBOR item that does not start with a tag, or starts with 0, 1 or 55799; the MessagePack type -1; a BSON double, string, document, array, boolean, datetime, null, int32, int64 or binary of subtype 0 or 2; a TOML text that the parser does not take whole as one of the three local kinds.
+- A write in the item's own format checks it, whatever made it. What is not one item of its kind is `error.InvalidNative`, and so is a type that `Value` has another variant for: a CBOR item that does not start with a tag, or starts with 0, 1, 37 or 55799; the MessagePack type -1; a BSON double, string, document, array, boolean, datetime, null, int32, int64 or binary of subtype 0, 2 or 4; a TOML text that the parser does not take whole as one of the three local kinds.
 
 So a MongoDB document can be read, inspected and written back as BSON. To convert it to JSON, the program first replaces the ObjectIds, since only it knows the form that its reader expects.
 
@@ -350,7 +378,7 @@ Every read refuses a repeated key (`error.DuplicateField`). A strict CBOR read a
 
 `zerde.reflect` describes a schema type as the typed layer sees it, for generators (declarations, grammars, printers) that should not re-derive its rules. Everything is comptime and takes the `cfg` that a read or write takes (`.{}` for none), because call-site overrides and `rename_all` change the wire form:
 
-- `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `sorted_map`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it). `sorted_map` is a `SortedMap(V)`, a map of text keys to `V`, with no members either.
+- `kindOf(T)` is a `Kind`: `bool`, `int`, `float`, `text`, `byte_string`, `byte_array`, `raw`, `timestamp`, `uuid`, `native`, `optional`, `array`, `list`, `pointer`, `enum`, `struct`, `sorted_map`, `packed`, `union`, `hook` or `none`. `packed` is a `packed struct`: one integer, of the type `backing(T)`, with no members (`fields` refuses it). `sorted_map` is a `SortedMap(V)`, a map of text keys to `V`, with no members either.
 - `inside(T, hooks)` gives the type and the role (`item`, `field`, `payload`, `key`, `value`, `target`) of each value inside a value of `T`; `hooks` (`.read`, `.write`, `.either`) says which hooks end the walk, and an extras field is marked. `children(T, bounds, cfg)` adds the bounds that a value of `T` with `bounds` gives each of them, and leaves out an extras field. `levels(T)` is 1 for a kind that opens a container and 0 for any other.
 - `fields(T, cfg)` lists a struct's fields in declaration order. Each entry has the Zig `name`, the `wire` key (text or integer), the field `type` and its `kind`, its `bounds`, its `optional` policy, `int_text` (whether its integers are carried as [text](#integers-as-text)), `nested_optional`, `has_default`, and whether it is the `extras` field. `defaultOf(T, name)` gives a default.
 - `structRepr(T)` is `.map` or `.array`, a [struct by position](#structs-by-position), whose `wire` keys are the names a read takes in a map.

@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const repeat = @import("repeat.zig");
@@ -145,6 +146,11 @@ pub fn MsgpackSerializer(comptime Config: type) type {
 
         pub fn emitString(self: *Self, value: []const u8) !void {
             try writeText(self.writer, value, effectiveTrustedText(self.cfg));
+        }
+
+        /// A UUID as a bin of its bytes: the format has no extension type for one.
+        pub fn emitUuid(self: *Self, value: Uuid) !void {
+            try self.emitBytes(&value.bytes);
         }
 
         pub fn emitBytes(self: *Self, value: []const u8) !void {
@@ -443,6 +449,12 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             return .{ .type = kind, .data = self.input[start..self.index] };
         }
 
+        /// A UUID: a bin of its 16 bytes, or a text.
+        pub fn readUuid(self: *Self, allocator: Allocator) !Uuid {
+            if (classify(try self.peekByte()) == .string) return typed.readUuidText(allocator, self);
+            return Uuid.fromBytes((try self.readBytes(allocator)).bytes);
+        }
+
         /// A time: the extension -1 in any of its three lengths, or a text.
         pub fn readTimestamp(self: *Self, allocator: Allocator) !Timestamp {
             const tag = try self.peekByte();
@@ -536,24 +548,24 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             };
         }
 
-        pub fn readString(self: *Self, allocator: Allocator) !StringToken {
+        pub fn readString(self: *Self, _: Allocator) !StringToken {
             const len = try self.readRawLenFor(.string);
-            const token = try self.readStringLike(allocator, len);
+            const token = try self.readStringLike(len);
             try self.checkText(token.bytes);
             return token;
         }
 
-        pub fn readBytes(self: *Self, allocator: Allocator) !StringToken {
+        pub fn readBytes(self: *Self, _: Allocator) !StringToken {
             const len = try self.readRawLenFor(.binary);
-            return try self.readStringLike(allocator, len);
+            return try self.readStringLike(len);
         }
 
         /// The head of a byte field (`typed.ByteItem`): a byte string, an array of integers or nil.
-        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
+        pub inline fn readByteItem(self: *Self, _: anytype, comptime max: usize) !typed.ByteItem {
             _ = max;
             const tag = try self.readByte();
             return switch (classify(tag)) {
-                .binary => .{ .bytes = try self.readStringLike(allocator, try decodeRawLen(self, tag, .binary)) },
+                .binary => .{ .bytes = try self.readStringLike(try decodeRawLen(self, tag, .binary)) },
                 .array => .{ .list = try self.openArray(tag) },
                 .nil => .none,
                 .extension => error.UnsupportedExtensionType,
@@ -727,8 +739,7 @@ pub fn MsgpackDeserializer(comptime Config: type) type {
             if (!effectiveTrustedText(self.cfg) and !bulk.validUtf8(text)) return error.InvalidUtf8;
         }
 
-        fn readStringLike(self: *Self, allocator: Allocator, len: usize) !StringToken {
-            _ = allocator;
+        fn readStringLike(self: *Self, len: usize) !StringToken {
             if (self.input.len - self.index < len) return error.UnexpectedEndOfInput;
             const raw = self.input[self.index .. self.index + len];
             self.index += len;

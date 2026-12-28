@@ -212,6 +212,115 @@ test "deny_null_lists leaves an optional its null, and stops at the next struct"
     try std.testing.expectError(error.UnexpectedType, zerde.parseSliceWith(zerde.json, Deny, allocator, "{\"inner\":{\"list\":null}}", .{ .bytes = .base64, .deny_null_lists = true }, .{}));
 }
 
+/// A list of integers at each place that `deny_byte_lists` reaches.
+const Bytes = struct {
+    fixed: [2]u8 = .{ 0, 0 },
+    blob: zerde.ByteString = .{ .bytes = "" },
+    maybe: ?[2]u8 = null,
+    below: []const ?[1]zerde.ByteString = &.{},
+    values: zerde.SortedMap([2]u8) = .{ .entries = &.{} },
+    numbers: []const u32 = &.{},
+    inner: struct { fixed: [2]u8 = .{ 0, 0 } } = .{},
+};
+
+const DenyBytes = struct {
+    fixed: [2]u8 = .{ 0, 0 },
+    blob: zerde.ByteString = .{ .bytes = "" },
+    inner: struct { fixed: [2]u8 = .{ 0, 0 } } = .{},
+    pub const serde = .{ .deny_byte_lists = true };
+};
+
+fn expectBytes(comptime Format: type, comptime T: type, expected: ?anyerror, input: []const u8, comptime deny: ?bool) !void {
+    const cfg = if (deny) |stated| .{ .bytes = .base64, .deny_byte_lists = stated } else .{ .bytes = .base64 };
+    if (zerde.parseSliceWith(Format, T, allocator, input, cfg, .{})) |value| {
+        zerde.free(allocator, value);
+        try std.testing.expect(expected == null);
+    } else |err| try std.testing.expectEqual(expected orelse return err, err);
+}
+
+fn expectDeniedBytes(comptime Format: type, fixed: []const u8, blob: []const u8) !void {
+    for ([_][]const u8{ fixed, blob }) |input| {
+        try expectBytes(Format, Bytes, null, input, null);
+        try expectBytes(Format, Bytes, error.UnexpectedType, input, true);
+        try expectBytes(Format, DenyBytes, error.UnexpectedType, input, null);
+        // The call's word comes before the type's.
+        try expectBytes(Format, DenyBytes, null, input, false);
+    }
+}
+
+test "deny_byte_lists refuses a list of integers for bytes in every format that reads one" {
+    try expectDeniedBytes(zerde.json, "{\"fixed\":[1,2]}", "{\"blob\":[1,2]}");
+    try expectDeniedBytes(zerde.cbor, "\xa1\x65fixed\x82\x01\x02", "\xa1\x64blob\x9f\x01\x02\xff");
+    try expectDeniedBytes(zerde.msgpack, "\x81\xa5fixed\x92\x01\x02", "\x81\xa4blob\x92\x01\x02");
+    const list = "13000000" ++ "10300001000000" ++ "10310002000000" ++ "00";
+    try expectDeniedBytes(zerde.bson, &hex("1f000000" ++ "04666978656400" ++ list ++ "00"), &hex("1e000000" ++ "04626c6f6200" ++ list ++ "00"));
+    try expectDeniedBytes(zerde.toml, "fixed = [1, 2]\n", "blob = [1, 2]\n");
+    try expectDeniedBytes(zerde.yaml, "fixed: [1, 2]\n", "blob:\n  - 1\n  - 2\n");
+    try expectDeniedBytes(zerde.zon, ".{.fixed=.{1,2}}", ".{.blob=.{1,2}}");
+}
+
+test "deny_byte_lists of a call holds at every depth, and leaves byte strings and other lists" {
+    for ([_][]const u8{
+        "{\"maybe\":[1,2]}",
+        "{\"below\":[null,[[1,2]]]}",
+        "{\"values\":{\"a\":[1,2]}}",
+        "{\"inner\":{\"fixed\":[1,2]}}",
+    }) |input| {
+        try expectBytes(zerde.json, Bytes, null, input, null);
+        try expectBytes(zerde.json, Bytes, error.UnexpectedType, input, true);
+    }
+    try expectBytes(zerde.json, Bytes, null, "{\"fixed\":\"AQI=\",\"blob\":null,\"maybe\":null,\"numbers\":[1,2]}", true);
+    try expectBytes(zerde.json, [2]u8, error.UnexpectedType, "[1,2]", true);
+    try expectBytes(zerde.cbor, zerde.ByteString, error.UnexpectedType, "\x82\x01\x02", true);
+    // A type's word stops at the next struct.
+    try expectBytes(zerde.json, DenyBytes, null, "{\"inner\":{\"fixed\":[1,2]}}", null);
+    // CBOR has byte strings, so the choice of `.list` for JSON says nothing there.
+    const List = struct {
+        fixed: [2]u8,
+        pub const serde = .{ .bytes = .list };
+    };
+    try expectBytes(zerde.cbor, List, null, "\xa1\x65fixed\x42\x01\x02", true);
+    try expectBytes(zerde.cbor, List, error.UnexpectedType, "\xa1\x65fixed\x82\x01\x02", true);
+}
+
+test "a union states deny_byte_lists for its payloads" {
+    const Tagged = union(enum) {
+        fixed: [2]u8,
+        pub const serde = .{ .deny_byte_lists = true };
+    };
+    const Untagged = union(enum) {
+        many: []const [2]u8,
+        number: u32,
+        pub const serde = .{ .union_repr = .untagged, .deny_byte_lists = true };
+    };
+    try expectBytes(zerde.json, Tagged, error.UnexpectedType, "{\"fixed\":[1,2]}", null);
+    try expectBytes(zerde.json, Untagged, error.UnexpectedType, "[[1,2]]", null);
+    try expectBytes(zerde.json, Untagged, null, "[\"AQI=\"]", null);
+}
+
+test "wire.decode takes a list of integers for bytes unless deny_byte_lists refuses it" {
+    const T = struct {
+        fixed: [2]u8,
+        blobs: []const zerde.ByteString,
+        pub const serde = .{ .bytes = .base64, .deny_unknown_fields = true };
+    };
+    var region: support.Region = .{};
+    inline for (.{
+        .{ zerde.json, "{\"fixed\":[1,2],\"blobs\":[]}" },
+        .{ zerde.json, "{\"fixed\":\"AQI=\",\"blobs\":[\"AQI=\",[1,2]]}" },
+        .{ zerde.cbor, "\xa2\x65fixed\x82\x01\x02\x65blobs\x80" },
+        .{ zerde.cbor, "\xa2\x65fixed\x42\x01\x02\x65blobs\x81\x82\x01\x02" },
+    }) |case| {
+        const input = region.bytes[0..case[1].len];
+        @memcpy(input, case[1]);
+        const output = region.bytes[1024..2048];
+        const scratch = region.bytes[2048..];
+        const got = try zerde.wire.decode(case[0], T, output, scratch, region.base(), input, .{}, .{});
+        try std.testing.expectEqual([2]u8{ 1, 2 }, got.value.fixed);
+        try std.testing.expectError(error.UnexpectedType, zerde.wire.decode(case[0], T, output, scratch, region.base(), input, .{ .deny_byte_lists = true }, .{}));
+    }
+}
+
 test "a union states deny_null_lists for its payloads" {
     const Tagged = union(enum) {
         list: []const u32,

@@ -16,6 +16,7 @@ const document = @import("document.zig");
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const bson_format = @import("bson.zig");
 const cbor_format = @import("cbor.zig");
 const json_format = @import("json.zig");
@@ -101,12 +102,15 @@ pub const Value = union(enum) {
     /// An instant: what the format's form for a time says (CBOR tag 0 or 1, the MessagePack timestamp, a BSON datetime). A
     /// text stays a `string`.
     timestamp: Timestamp,
+    /// A UUID: what the format's form for one says (CBOR tag 37, a BSON binary of subtype 4). A text stays a `string`, and
+    /// bytes without the mark stay `bytes`.
+    uuid: Uuid,
     /// An item that only its own format can write.
     native: Native,
 
     pub fn deinit(self: *Value, allocator: Allocator) void {
         switch (self.*) {
-            .null, .bool, .integer, .float, .timestamp => {},
+            .null, .bool, .integer, .float, .timestamp, .uuid => {},
             .native => |native| native.deinit(allocator),
             .string => |token| token.deinit(allocator),
             .bytes => |token| token.deinit(allocator),
@@ -129,6 +133,7 @@ pub const Value = union(enum) {
         switch (self) {
             .null => return other == .null,
             .timestamp => |lhs| return other == .timestamp and lhs.nanoseconds == other.timestamp.nanoseconds,
+            .uuid => |lhs| return other == .uuid and std.mem.eql(u8, &lhs.bytes, &other.uuid.bytes),
             .native => |lhs| return other == .native and lhs.eql(other.native),
             .bool => |lhs| return switch (other) {
                 .bool => |rhs| lhs == rhs,
@@ -392,6 +397,7 @@ fn writeJson(writer: *std.Io.Writer, value: Value, depth: usize, comptime encodi
             var buffer: [Timestamp.max_text]u8 = undefined;
             try json_format.writeEscapedString(writer, try time.format(&buffer));
         },
+        .uuid => |id| try json_format.writeEscapedString(writer, &id.text()),
         .native => return error.NativeValue,
         .bytes => |bytes| {
             if (encoding == .list) _ = try document.deeper(depth, error.JsonNestingTooDeep);
@@ -433,6 +439,8 @@ fn writeSorted(out: anytype, value: Value) anyerror!void {
             var buffer: [Timestamp.max_text]u8 = undefined;
             try out.writeText(try time.format(&buffer));
         },
+        // As the typed write has it: the deterministic encoding of CBOR has no tag.
+        .uuid => |id| if (comptime @TypeOf(out) == *cbor_format.ValueWriter) try out.writeBytes(&id.bytes) else try out.writeText(&id.text()),
         .native => |native| {
             // A tagged item of CBOR's own is checked as in any write, and a deterministic encoding has no tag.
             if (comptime @TypeOf(out) == *cbor_format.ValueWriter) if (native.kind == .cbor) {
@@ -474,6 +482,7 @@ fn writeYamlValue(writer: *std.Io.Writer, value: Value, depth: usize, comptime w
             var buffer: [Timestamp.max_text]u8 = undefined;
             try yaml_format.writeQuotedString(writer, try time.format(&buffer));
         },
+        .uuid => |id| try yaml_format.writeQuotedString(writer, &id.text()),
         .native => return error.NativeValue,
         .bytes => |bytes| {
             _ = try document.deeper(depth, error.YamlNestingTooDeep);
@@ -604,6 +613,7 @@ fn writeTomlInline(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!
         .float => |n| try toml_format.writeFloat(writer, n),
         .string => |s| try toml_format.writeBasicString(writer, s.bytes),
         .timestamp => |time| try toml_format.writeTimestamp(writer, time),
+        .uuid => |id| try toml_format.writeBasicString(writer, &id.text()),
         .native => |native| switch (native.kind) {
             .toml => try toml_format.writeLocal(writer, native.bytes),
             else => return error.NativeValue,
@@ -648,6 +658,7 @@ fn writeCbor(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!void {
             try writer.writeByte(0xc0);
             try cbor_format.encodeText(writer, text, false);
         },
+        .uuid => |id| try cbor_format.writeUuid(writer, id),
         .native => |native| switch (native.kind) {
             .cbor => try cbor_format.writeNativeItem(writer, native.bytes, depth),
             else => return error.NativeValue,
@@ -681,6 +692,10 @@ fn writeMsgpack(writer: *std.Io.Writer, value: Value, depth: usize) anyerror!voi
         .float => |n| try msgpack_format.writeFloat(writer, n),
         .string => |s| try msgpack_format.writeText(writer, s.bytes, false),
         .timestamp => |time| try msgpack_format.writeTimestamp(writer, time),
+        .uuid => |id| {
+            try msgpack_format.writeBinHeader(writer, id.bytes.len);
+            try writer.writeAll(&id.bytes);
+        },
         .native => |native| switch (native.kind) {
             // The timestamp's type has a variant of its own.
             .msgpack => |kind| if (kind == -1) return error.InvalidNative else try msgpack_format.writeExt(writer, kind, native.bytes),
@@ -729,6 +744,7 @@ fn writeZonValue(serializer: *std.zon.Serializer, value: Value, depth: usize) an
             var buffer: [Timestamp.max_text]u8 = undefined;
             try zon_format.writeText(serializer, try time.format(&buffer));
         },
+        .uuid => |id| try zon_format.writeText(serializer, &id.text()),
         .native => return error.NativeValue,
         .bytes => |token| {
             _ = try document.deeper(depth, error.ZonNestingTooDeep);
@@ -828,6 +844,7 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
             try bson_format.appendElementHeader(buffer, .datetime, slot);
             try buffer.appendSlice(allocator, &bytes);
         },
+        .uuid => |id| try bson_format.appendBinary(buffer, slot, bson_format.uuid_subtype, &id.bytes),
         .native => |native| switch (native.kind) {
             .bson => |kind| {
                 if (hasVariant(kind, native.bytes)) return error.InvalidNative;
@@ -835,13 +852,8 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
             },
             else => return error.NativeValue,
         },
-        .bytes => |data| {
-            try bson_format.appendElementHeader(buffer, .binary, slot);
-            try bson_format.appendInt32Payload(buffer, data.bytes.len);
-            // Subtype 0: bytes of no particular kind.
-            try buffer.append(allocator, 0x00);
-            try buffer.appendSlice(allocator, data.bytes);
-        },
+        // Subtype 0: bytes of no particular kind.
+        .bytes => |data| try bson_format.appendBinary(buffer, slot, 0x00, data.bytes),
         .array => {
             try bson_format.appendElementHeader(buffer, .array, slot);
             try appendBsonContainer(buffer, value, depth);
@@ -854,12 +866,12 @@ fn appendBsonElement(buffer: *std.ArrayListUnmanaged(u8), slot: bson_format.Elem
 }
 
 /// Whether a `Value` has a variant of its own for a BSON element of type `kind` with the payload `data`, so that it is no
-/// native item: a double, a string, a document, an array, a boolean, a datetime, a null, an integer, or a binary of subtype 0
-/// or 2.
+/// native item: a double, a string, a document, an array, a boolean, a datetime, a null, an integer, or a binary of subtype 0,
+/// 2 or 4.
 fn hasVariant(kind: u8, data: []const u8) bool {
     return switch (kind) {
         0x01, 0x02, 0x03, 0x04, 0x08, 0x09, 0x0a, 0x10, 0x12 => true,
-        0x05 => data.len > 4 and (data[4] == 0x00 or data[4] == 0x02),
+        0x05 => data.len > 4 and (data[4] == 0x00 or data[4] == 0x02 or data[4] == bson_format.uuid_subtype),
         else => false,
     };
 }
@@ -874,7 +886,7 @@ fn isTomlArrayOfTables(value: Value) bool {
 
 fn isYamlInline(value: Value) bool {
     return switch (value) {
-        .null, .bool, .integer, .float, .string, .bytes, .timestamp, .native => true,
+        .null, .bool, .integer, .float, .string, .bytes, .timestamp, .uuid, .native => true,
         .array => |items| items.len == 0,
         .object => |entries| entries.len == 0,
     };

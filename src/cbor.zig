@@ -15,8 +15,9 @@
 //!   * nesting is bounded at `max_nesting`, so a hostile input cannot exhaust the stack;
 //!   * a length cannot claim more items than the rest of the input holds;
 //!   * a tag other than 55799 (self-described CBOR, RFC 8949 §3.4.6) is `error.UnexpectedTag` when
-//!     a typed value would be read through it, except the tags that a type reads: 0 and 1 at a `Timestamp`, and 64 at a byte
-//!     field. A skipped value, a `Raw` and a dynamic `Value` may carry any tag, unless `ReadConfig.allowed_tags` restricts tags.
+//!     a typed value would be read through it, except the tags that a type reads: 0 and 1 at a `Timestamp`, 37 and 64 at a
+//!     `Uuid`, and 64 at a byte field. A skipped value, a `Raw` and a dynamic `Value` may carry any tag, unless
+//!     `ReadConfig.allowed_tags` restricts tags.
 //!
 //! Output is deterministic whatever the input form was: reading never changes how a value is written.
 
@@ -25,6 +26,7 @@ const Allocator = std.mem.Allocator;
 const typed = @import("typed.zig");
 const meta = @import("meta.zig");
 const Timestamp = @import("timestamp.zig").Timestamp;
+const Uuid = @import("uuid.zig").Uuid;
 const value_mod = @import("value.zig");
 const bulk = @import("bulk.zig");
 const sizing = @import("sizing.zig");
@@ -48,6 +50,8 @@ pub const max_nesting = meta.max_nesting;
 const self_described_tag = 55799;
 /// RFC 8746: the byte string under it is an array of `uint8`, which cbor-x writes for a JavaScript `Uint8Array`.
 const uint8_array_tag = 64;
+/// The tag of a UUID, around its 16 bytes (the IANA registry of CBOR tags).
+const uuid_tag = 37;
 
 /// One CBOR data item kept as its bytes; see `typed.RawOf`.
 pub const Raw = typed.RawOf(.cbor);
@@ -78,7 +82,7 @@ pub const ReadConfig = struct {
     /// `error.UnexpectedTag`, wherever it is: in a skipped value, a map key, a `Raw` item, a `cbor.PullReader`
     /// event or a typed field. An empty list refuses every tag, 55799 included. The list only narrows: a number in it is
     /// accepted only where a tag is accepted without the list (a skipped value, a key, a `Raw` item, a dynamic `Value`, tags 0
-    /// and 1 at a `Timestamp` and 64 at a byte field), and in strict mode no tag is.
+    /// and 1 at a `Timestamp`, 37 and 64 at a `Uuid` and 64 at a byte field), and in strict mode no tag is.
     allowed_tags: ?[]const u64 = null,
     /// The only kinds of map key a read accepts; `null` accepts every kind. A key of another kind is
     /// `error.UnexpectedType`, whatever the schema declares: with `.text` alone an integer key is refused even
@@ -347,6 +351,11 @@ pub fn CborSerializer(comptime Config: type, comptime deterministic: bool) type 
             if (!deterministic) try self.writer.writeByte(0xc0);
             try writeMajorValue(self.writer, 3, text.len);
             try self.writer.writeAll(text);
+        }
+
+        /// A UUID as tag 37 and its bytes, and in a deterministic write as the bytes alone: that encoding has no tag.
+        pub fn emitUuid(self: *Self, value: Uuid) !void {
+            if (deterministic) try self.emitBytesInline(&value.bytes) else try writeUuid(self.writer, value);
         }
 
         pub fn emitString(self: *Self, value: []const u8) !void {
@@ -709,8 +718,8 @@ pub fn CborDeserializer(comptime Config: type) type {
             return false;
         }
 
-        /// The next item, which is tagged, for a dynamic read: tag 0 or 1 as a time, any other as the bytes it is written in,
-        /// checked as a skipped item is.
+        /// The next item, which is tagged, for a dynamic read: tag 0 or 1 as a time, 37 as a UUID, any other as the bytes it is
+        /// written in, checked as a skipped item is.
         pub fn readDynamicNative(self: *Self, allocator: Allocator) !value_mod.Value {
             // A tag 55799 ahead of the item's own is read through, by the checks of every head.
             var header = try self.peekTag();
@@ -720,6 +729,7 @@ pub fn CborDeserializer(comptime Config: type) type {
             }
             const start = self.index;
             if (header.value == 0 or header.value == 1) return .{ .timestamp = try self.readTimestamp(allocator) };
+            if (header.value == uuid_tag) return .{ .uuid = try self.readUuid(allocator) };
             try self.skipItem(self.stack_len);
             return .{ .native = .{ .bytes = try allocator.dupe(u8, self.input[start..self.index]), .allocated = true, .kind = .cbor } };
         }
@@ -751,6 +761,30 @@ pub fn CborDeserializer(comptime Config: type) type {
             return switch (try self.shortAfter(header, buffer.len, &buffer)) {
                 .text => |text| Timestamp.parse(text),
                 .long => error.InvalidTimestamp,
+            };
+        }
+
+        /// A UUID: the 16 bytes under tag 37, under the tag 64 of a `Uint8Array` or alone, or a text. A strict read takes the bytes alone.
+        pub fn readUuid(self: *Self, allocator: Allocator) !Uuid {
+            _ = allocator;
+            var header = try self.nextHead();
+            while (header.major == 6 and header.value == self_described_tag) header = try self.nextHead();
+            if (header.major == 6) {
+                if (header.value != uuid_tag and header.value != uint8_array_tag) return error.UnexpectedTag;
+                header = try self.readHeader();
+                if (header.major != 2) return error.UnexpectedType;
+            }
+            if (header.major == 2) {
+                var buffer: [16]u8 = undefined;
+                const token = self.finishString(typed.FixedPlace{ .dest = &buffer }, header) catch |err|
+                    return if (err == error.LengthMismatch) error.InvalidUuid else err;
+                return Uuid.fromBytes(token.bytes);
+            }
+            if (header.major != 3 or self.isStrict()) return error.UnexpectedType;
+            var buffer: [Uuid.text_len]u8 = undefined;
+            return switch (try self.shortAfter(header, buffer.len, &buffer)) {
+                .text => |text| Uuid.parse(text),
+                .long => error.InvalidUuid,
             };
         }
 
@@ -818,22 +852,22 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// The head of a byte field (`typed.ByteItem`): a byte string, also under tag 64 (RFC 8746), or a list of integers or a
         /// null. `max` is the field's `max_len`, to which a byte string is held as it is read, as by `readStringMax`. A strict
         /// read takes a byte string alone.
-        pub inline fn readByteItem(self: *Self, allocator: Allocator, comptime max: usize) !typed.ByteItem {
-            if (comptime max == std.math.maxInt(usize)) return self.byteItem(allocator);
+        pub inline fn readByteItem(self: *Self, memory: anytype, comptime max: usize) !typed.ByteItem {
+            if (comptime max == std.math.maxInt(usize)) return self.byteItem(memory);
             const saved = self.max_string_len;
             defer self.max_string_len = saved;
             if (max < saved) self.max_string_len = max;
-            return self.byteItem(allocator) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
+            return self.byteItem(memory) catch |err| if (err == error.StringTooLong and max < saved) error.LengthOutOfBounds else err;
         }
 
-        inline fn byteItem(self: *Self, allocator: Allocator) !typed.ByteItem {
+        inline fn byteItem(self: *Self, memory: anytype) !typed.ByteItem {
             const header = try self.nextHead();
-            if (header.major == 2) return .{ .bytes = try self.finishString(allocator, header) };
-            return self.otherByteItem(allocator, header);
+            if (header.major == 2) return .{ .bytes = try self.finishString(memory, header) };
+            return self.otherByteItem(memory, header);
         }
 
         /// A byte field whose head is no byte string.
-        fn otherByteItem(self: *Self, allocator: Allocator, first: Header) !typed.ByteItem {
+        fn otherByteItem(self: *Self, memory: anytype, first: Header) !typed.ByteItem {
             var header = first;
             while (header.major == 6) {
                 if (header.value == uint8_array_tag) {
@@ -844,7 +878,7 @@ pub fn CborDeserializer(comptime Config: type) type {
                 if (header.value != self_described_tag) return error.UnexpectedTag;
                 header = try self.nextHead();
             }
-            if (header.major == 2) return .{ .bytes = try self.finishString(allocator, header) };
+            if (header.major == 2) return .{ .bytes = try self.finishString(memory, header) };
             if (header.major == 4 and !self.isStrict()) return .{ .list = try self.openArray(header) };
             try self.checkEmptyNull(header);
             return .none;
@@ -1302,15 +1336,15 @@ pub fn CborDeserializer(comptime Config: type) type {
         /// checked first, then copied once into an allocation of exactly their length. Each chunk of an
         /// indefinite string is a definite string of the same type (RFC 8949 §3.2.3), and a text
         /// chunk is valid UTF-8 on its own, so a code point cannot straddle two chunks.
-        fn finishString(self: *Self, allocator: Allocator, header: Header) !StringToken {
+        fn finishString(self: *Self, memory: anytype, header: Header) !StringToken {
             if (!header.indefinite) return .{ .bytes = try self.takeString(header), .allocated = false };
 
             const start = self.index;
             const total = try self.measureChunks(header.major);
             const end = self.index;
             self.index = start;
-            const joined = try allocator.alloc(u8, total);
-            errdefer allocator.free(joined);
+            const joined = try memory.alloc(u8, total);
+            errdefer memory.free(joined);
             var at: usize = 0;
             // The chunks are checked; only their heads are read again, up to the break at `end - 1`.
             while (self.index < end - 1) {
@@ -1944,12 +1978,17 @@ pub fn verifyItem(input: []const u8, deterministic: bool, refuse_zero: bool, dep
     try verifyAs(input, depth, deterministic, refuse_zero, .write);
 }
 
+/// Writes a UUID as tag 37 around its bytes.
+pub fn writeUuid(writer: *std.Io.Writer, value: Uuid) !void {
+    try writer.writeAll(&(.{ 0xd8, uuid_tag, 0x40 | 16 } ++ value.bytes));
+}
+
 /// Writes the bytes of a dynamic `Value`'s CBOR item, with `depth` containers open around it: one well-formed item that starts
-/// with a tag, and not with one of a time, for which a `Value` has a variant of its own, nor 55799 (`error.InvalidNative`).
+/// with a tag, and not with one of a time or a UUID, for which a `Value` has variants of their own, nor 55799 (`error.InvalidNative`).
 pub fn writeNativeItem(writer: *std.Io.Writer, bytes: []const u8, depth: usize) !void {
     var index: usize = 0;
     const header = parseHeader(bytes, &index) catch return error.InvalidNative;
-    if (header.major != 6 or header.value <= 1 or header.value == self_described_tag) return error.InvalidNative;
+    if (header.major != 6 or header.value <= 1 or header.value == uuid_tag or header.value == self_described_tag) return error.InvalidNative;
     verifyItem(bytes, false, false, depth) catch |err| return switch (err) {
         error.CborNestingTooDeep => err,
         else => error.InvalidNative,
