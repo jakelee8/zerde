@@ -1647,6 +1647,7 @@
   "c95eca262848c272": ["test-cbor_deterministic_tests", "raw items are checked in full: keys in order, chunks, depth, escapes, extras"],
   "c9621a8e913b80d4": ["test-keys_tests", "a key no field declares is refused as it is read, and allocates nothing"],
   "c96c0ecc731b8bc1": ["test-cbor_profile_tests", "allowed_simple_values admits exactly the kinds it lists, and never refuses a float"],
+  "c97caba48a795a2b": ["test-compile-fail-root_bson_typed_into", null],
   "c9a8bf96cb5a8ee6": ["test-ownership_tests", "a default is an owned copy, which free releases, in every format that names its fields"],
   "c9cc9ac3729555b0": ["test-bounds_tests", "bounds are enforced on text, bytes, arrays, optionals, raw items and integers"],
   "c9d14c77ecf74bbe": ["test-yaml_tests", "a YAML !!binary scalar is base64 that byte fields take"],
