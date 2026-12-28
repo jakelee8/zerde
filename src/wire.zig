@@ -1419,7 +1419,8 @@ fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limi
 /// arguments and analyzes its declaration once, with a branch count of its own. It keeps the result of a call too, but counts
 /// its branches again at each use, so a walk by calls alone counts 2 to the power of its depth for a type that recurses through
 /// two members, and does not compile. A walk asks here for each value of a value that holds several (the fields of a struct,
-/// the payloads of a union, the key and the value of a sorted map); where a value holds one, a call adds nothing to the count.
+/// the payloads of a union); where a value holds one that holds others (a sorted map too, whose key holds none), a call adds
+/// nothing to the count.
 fn Once(comptime function: anytype, comptime args: anytype) type {
     return struct {
         const value = @call(.auto, function, args);
@@ -1445,7 +1446,7 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
         },
         .sorted_map => blk: {
             var entry: Cost = .{};
-            for (reflect.children(T, bounds, cfg)) |child| entry = entry.plus(Once(rebuildOwned, .{ child.type, child.bounds, cfg, limits, inner }).value);
+            for (reflect.children(T, bounds, cfg)) |child| entry = entry.plus(rebuildOwned(child.type, child.bounds, cfg, limits, inner));
             break :blk rebuiltList(T.Entry, bounds, entry, limits);
         },
         .array => blk: {
@@ -1628,7 +1629,7 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
                     if (child.role == .key) adjusted.in_stream = false;
                     break :kept adjusted;
                 };
-                entry = entry.plus(Once(typedOwned, .{ child.type, child.bounds, cfg, child_limits, inner }).value);
+                entry = entry.plus(typedOwned(child.type, child.bounds, cfg, child_limits, inner));
             }
             break :blk readList(Wire(T.Entry), bounds, entry, limits);
         },

@@ -1967,7 +1967,7 @@ MUTANTS = [
     ('wire.zig', 'break :blk rebuildOwned(item.type, item.bounds, cfg, limits, inner).times(@typeInfo(T).array.len);', 'break :blk rebuildOwned(item.type, item.bounds, cfg, limits, inner);'),
     ('wire.zig', 'break :blk rebuildOwned(target.type, target.bounds, cfg, limits, inner);', '_ = target;\n            break :blk .{};'),
     ('wire.zig', 'break :blk rebuiltList(T.Entry, bounds, entry, limits);', 'break :blk .{};'),
-    ('wire.zig', 'entry = entry.plus(Once(rebuildOwned, .{ child.type, child.bounds,', 'entry = entry.plus(Once(rebuildOwned, .{ child.type, .{},'),
+    ('wire.zig', 'entry = entry.plus(rebuildOwned(child.type, child.bounds,', 'entry = entry.plus(rebuildOwned(child.type, .{},'),
     ('wire.zig', 'total = total.plus(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);', 'total = total.most(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);'),
     ('wire.zig', 'most = most.most(Once(rebuildOwned, .{ payload.type,', 'most = most.plus(Once(rebuildOwned, .{ payload.type,'),
     ('wire.zig', 'own.literals.pool = element.literals.fixed +| element.literals.pool;\n', '\n'),
@@ -2068,10 +2068,8 @@ MUTANTS = [
     ('wire.zig', 'if (size >= std.math.maxInt(usize))', 'if (size > std.math.maxInt(usize))'),
     ('wire.zig', 'if (output +| scratch >= std.math.maxInt(usize))', 'if (output +| scratch > std.math.maxInt(usize))'),
     ('wire.zig', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(typedOwned(payload.type, payload.bounds, cfg, limits, inner));'),
-    ('wire.zig', 'entry = entry.plus(Once(typedOwned, .{ child.type, child.bounds, cfg, child_limits, inner }).value);', 'entry = entry.plus(typedOwned(child.type, child.bounds, cfg, child_limits, inner));'),
     ('wire.zig', 'total = total.plus(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);', 'total = total.plus(rebuildOwned(field.type, field.bounds, cfg, limits, inner));'),
     ('wire.zig', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(rebuildOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);', 'for (reflect.children(T, bounds, cfg)) |payload| most = most.most(rebuildOwned(payload.type, payload.bounds, cfg, limits, inner));'),
-    ('wire.zig', 'for (reflect.children(T, bounds, cfg)) |child| entry = entry.plus(Once(rebuildOwned, .{ child.type, child.bounds, cfg, limits, inner }).value);', 'for (reflect.children(T, bounds, cfg)) |child| entry = entry.plus(rebuildOwned(child.type, child.bounds, cfg, limits, inner));'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the compile-time UTF-8 check of a name
