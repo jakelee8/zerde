@@ -234,20 +234,20 @@ A misspelled option is a compile error, and so is an option that the kind of a t
 
 ## Performance
 
-How many times faster than another Zig library, on the mixed nested documents of this repository (about 4 KB, 1 MB and 100 MB as JSON). Below 1.0, `zerde` is the slower one.
+How many times faster than another Zig library, on the mixed nested documents of this repository (about 4 KB, 1 MB and 25 MB as JSON). Below 1.0, `zerde` is the slower one.
 
-| Format | Compared with | Read | Write | Source |
+| Format | Compared with | Read | Write | History |
 | --- | --- | ---: | ---: | --- |
-| JSON | `std.json` | 1.8 | 1.6 to 1.8 | [JSON.md](bench/JSON.md) |
-| CBOR | `zbor` | 5.7 to 5.9 | 1.9 to 2.1 | [CBOR.md](bench/CBOR.md) |
-| MessagePack | `msgpack.zig` | 0.9 to 1.1 | 1.1 to 1.2 | [MSGPACK.md](bench/MSGPACK.md) |
-| Binary | `bufzilla` | 4.3 to 4.8 | 2.6 to 3.1 | [BIN.md](bench/BIN.md) |
-| TOML | `zig-toml` | 1.9 to 3.6 | 0.9 to 2.5 | [TOML.md](bench/TOML.md) |
-| ZON | `std.zon` | 1.0 to 1.1 | 1.0 | [ZON.md](bench/ZON.md) |
-| YAML | `zig-yaml` | 1.8 to 2.2 | 4.9 to 7.8 | [YAML.md](bench/YAML.md) |
-| BSON | `zig-bson` | 10.3 to 17.5 | 7.4 to 8.8 | [BSON.md](bench/BSON.md) |
+| JSON | `std.json` | 1.9 | 1.9 | [JSON.md](bench/JSON.md) |
+| CBOR | `zbor` | 5.8 to 6.1 | 1.8 to 1.9 | [CBOR.md](bench/CBOR.md) |
+| MessagePack | `msgpack.zig` | 0.9 to 1.0 | 1.1 to 1.2 | [MSGPACK.md](bench/MSGPACK.md) |
+| Binary | `bufzilla` | 4.2 to 4.7 | 2.6 to 2.9 | [BIN.md](bench/BIN.md) |
+| TOML | `zig-toml` | 1.9 to 3.5 | 1.3 to 3.9 | [TOML.md](bench/TOML.md) |
+| ZON | `std.zon` | 0.9 to 1.0 | 1.1 to 1.2 | [ZON.md](bench/ZON.md) |
+| YAML | `zig-yaml` | 1.6 to 2.2 | 6.4 to 11.1 | [YAML.md](bench/YAML.md) |
+| BSON | `zig-bson` | 10.4 to 18.3 | 7.5 to 9.5 | [BSON.md](bench/BSON.md) |
 
-Measured on 2026-12-22 at `3e20163` on an AMD Ryzen 9 9900X (Linux under WSL2) with Zig 0.17.1. The rules of the comparison are in [bench/README.md](bench/README.md).
+Measured on 2026-12-28 at `b097446` on an AMD Ryzen 9 9900X (Linux under WSL2) with Zig 0.17.1. Each figure compares the fastest iteration of three runs of `zerde-bench FORMAT`, by the method of the entry `2026-12-28 - b097446` in [TOML.md](bench/TOML.md). CBOR and BSON have no such entry, because no `zerde` row of them moved by more than 2% against `75ae4ff`. The rules of the comparison are in [bench/README.md](bench/README.md).
 
 ## Origin
 

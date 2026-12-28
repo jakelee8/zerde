@@ -28,6 +28,33 @@ For each format it records:
 The large scenario sizes differ by format because each writer emits its own
 canonical representation.
 
+## 2026-12-28 - b097446
+
+Changes since previous run: a TOML array takes the room of several items when the next one is a scalar, so a parse resizes its lists some hundred times and not some hundred thousand times. A YAML read keeps no list of the lines of the input, so a parse allocates 16% to 21% less, and an aliased one 18% to 33% less. A write into a growing buffer reserves by the pieces that the writer hands over, so the size of the last buffer moved for TOML and ZON, and the bytes that are written did not.
+
+Base is `75ae4ff`; tip is `b097446`. Command: `zerde-bench memory` on a `zig build -Doptimize=ReleaseFast`, with the large case cut to 100,000 events or logs in place of 450,000. The parse, aliased parse and write rows that moved are listed, and the roundtrips follow from them. Every other row is the same.
+
+| Row | Base: allocations, remaps, allocated, peak | Tip: allocations, remaps, allocated, peak |
+| --- | --- | --- |
+| ZON small write | 1, 6, 4,257 B, 4,257 B | 1, 6, 4,352 B, 4,352 B |
+| ZON medium write | 1, 20, 1,320,404 B, 1,320,404 B | 1, 20, 1,357,353 B, 1,357,353 B |
+| ZON large write | 1, 28, 33,831,291 B, 33,831,291 B | 1, 28, 34,773,654 B, 34,773,654 B |
+| TOML small parse | 205, 77, 24,424 B, 24,308 B | 205, 29, 24,424 B, 24,308 B |
+| TOML small parse aliased | 163, 56, 27,224 B, 23,396 B | 159, 12, 27,096 B, 23,396 B |
+| TOML small write | 1, 6, 4,496 B, 4,496 B | 1, 5, 3,006 B, 3,006 B |
+| TOML medium parse | 32,339, 9,374, 4,938,428 B, 4,938,312 B | 32,339, 232, 4,938,428 B, 4,938,312 B |
+| TOML medium parse aliased | 18,402, 9,302, 5,554,142 B, 4,737,994 B | 18,386, 176, 5,511,710 B, 4,737,994 B |
+| TOML medium write | 1, 19, 916,775 B, 916,775 B | 1, 19, 956,574 B, 956,574 B |
+| TOML large parse | 703,871, 200,966, 115,028,207 B, 115,028,091 B | 703,871, 368, 115,028,207 B, 115,028,091 B |
+| TOML large parse aliased | 401,339, 200,869, 133,443,138 B, 110,705,614 B | 401,323, 287, 133,442,626 B, 110,705,614 B |
+| TOML large write | 1, 27, 23,487,651 B, 23,487,651 B | 1, 26, 16,360,323 B, 16,360,323 B |
+| YAML small parse | 156, 75, 29,327 B, 27,312 B | 155, 69, 24,575 B, 24,575 B |
+| YAML small parse aliased | 124, 55, 33,008 B, 27,312 B | 121, 51, 27,120 B, 23,920 B |
+| YAML medium parse | 36,085, 18,401, 7,974,586 B, 7,525,968 B | 36,084, 18,381, 6,500,170 B, 6,500,170 B |
+| YAML medium parse aliased | 27,569, 18,328, 9,133,208 B, 7,525,968 B | 27,598, 18,278, 6,734,560 B, 6,386,496 B |
+| YAML large parse | 784,846, 401,777, 180,311,713 B, 170,638,224 B | 784,845, 401,749, 142,516,753 B, 142,516,753 B |
+| YAML large parse aliased | 602,516, 401,581, 222,250,096 B, 170,638,224 B | 602,550, 401,518, 148,657,984 B, 140,099,072 B |
+
 ## 2026-12-22 - 3e20163
 
 Changes since previous run: TOML and YAML reads build a document tree of one design (`src/document.zig`), and YAML sequence items are written with the padding that lines them up. Base is `faf2ac7`; tip is `3e20163`. Command: `taskset -c 21 zerde-bench memory` on a `zig build install -Doptimize=ReleaseFast` binary, one run each. Environment: `Linux x86_64` (WSL2), Zig `0.17.1`.

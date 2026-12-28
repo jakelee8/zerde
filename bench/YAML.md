@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces a canonical YAML parse input of about `118.01 MiB`, with write outputs of about `126.45 MiB` for `zerde` and `118.01 MiB` for `zig-yaml`.
 
+## 2026-12-28 - b097446
+
+Changes since previous run: the reader takes what other YAML writers put out, and it keeps the open collections on stacks of its own in place of recursion. A parse takes 3% to 7% longer. The entry `5c78f7e` saw more processor cycles for the commits that brought the stacks, and its cause is not known. The writer finds the bytes to quote with a scan, and asks of the first character of a string whether it can be another scalar (`61dd8cb`), so a write takes 23% to 27% less. The control takes 2% to 3% less in most rows.
+
+Base is `75ae4ff`; tip is `b097446`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench yaml`, base and tip in turn, at a load average between 1 and 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 logs in place of 450,000. Compare the figures only with each other. The `zig-yaml` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 10,420 | 11,170 | 1.07 |
+| small | parse zig-yaml | 18,791 | 18,400 | 0.98 |
+| small | write zerde | 3,550 | 2,591 | 0.73 |
+| small | write zig-yaml | 28,811 | 28,640 | 0.99 |
+| small | roundtrip zerde | 14,700 | 14,280 | 0.97 |
+| small | roundtrip zig-yaml | 48,561 | 47,801 | 0.98 |
+| medium | parse zerde | 3,312,889 | 3,515,874 | 1.06 |
+| medium | parse zig-yaml | 7,511,496 | 7,369,044 | 0.98 |
+| medium | write zerde | 932,910 | 715,335 | 0.77 |
+| medium | write zig-yaml | 4,690,748 | 4,581,965 | 0.98 |
+| medium | roundtrip zerde | 4,336,020 | 4,309,699 | 0.99 |
+| medium | roundtrip zig-yaml | 12,930,660 | 12,709,475 | 0.98 |
+| large | parse zerde | 85,555,653 | 88,221,344 | 1.03 |
+| large | parse zig-yaml | 200,647,580 | 195,030,742 | 0.97 |
+| large | write zerde | 20,799,793 | 16,016,834 | 0.77 |
+| large | write zig-yaml | 119,550,191 | 116,080,644 | 0.97 |
+| large | roundtrip zerde | 106,003,098 | 104,404,762 | 0.98 |
+| large | roundtrip zig-yaml | 312,639,784 | 305,904,743 | 0.98 |
+
 ## 2026-12-25 - 5c78f7e
 
 Changes since previous run: the parser keeps the open collections on stacks of its own in place of recursion, so a read of 128 containers takes 40 KiB of stack where it took 476 KiB, and a float is converted one time. A parse of the benchmark's documents, which `zig-yaml` writes as block mappings in sequences, counts about 0.5% more instructions, and writes count the same.

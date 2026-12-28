@@ -28,6 +28,33 @@ Current scenarios:
 
 The current large case produces about `28.87 MiB` for `zerde.bin` and about `77.79 MiB` for `bufzilla`.
 
+## 2026-12-28 - b097446
+
+Changes since previous run: each read takes limits, and a read and a write of a type that the format cannot hold do not compile. A write of the medium and the large document takes 5% to 6% longer. The whole benchmark executes 0.05% more instructions, so the write does no more work, and the cause is not known. The write of the control takes 5% less for the same two documents, although its code did not change. Parses are level.
+
+Base is `75ae4ff`; tip is `b097446`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench bin`, base and tip in turn, at a load average between 1 and 4. For this entry the harness in `bench/bin.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `bufzilla` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 570 | 570 | 1.00 |
+| small | parse bufzilla | 2,380 | 2,390 | 1.00 |
+| small | write zerde | 470 | 470 | 1.00 |
+| small | write bufzilla | 1,220 | 1,210 | 0.99 |
+| small | roundtrip zerde | 1,030 | 1,040 | 1.01 |
+| small | roundtrip bufzilla | 3,700 | 3,690 | 1.00 |
+| medium | parse zerde | 170,963 | 172,164 | 1.01 |
+| medium | parse bufzilla | 811,157 | 806,017 | 0.99 |
+| medium | write zerde | 131,713 | 139,853 | 1.06 |
+| medium | write bufzilla | 430,699 | 408,998 | 0.95 |
+| medium | roundtrip zerde | 304,166 | 314,456 | 1.03 |
+| medium | roundtrip bufzilla | 1,246,436 | 1,217,426 | 0.98 |
+| large | parse zerde | 3,866,000 | 3,883,191 | 1.00 |
+| large | parse bufzilla | 18,350,142 | 18,181,760 | 0.99 |
+| large | write zerde | 3,057,694 | 3,214,687 | 1.05 |
+| large | write bufzilla | 9,688,332 | 9,199,721 | 0.95 |
+| large | roundtrip zerde | 6,922,694 | 7,141,269 | 1.03 |
+| large | roundtrip bufzilla | 28,031,983 | 27,416,562 | 0.98 |
+
 ## 2026-12-22 - 3e20163
 
 Changes since previous run: text is checked as UTF-8 on read and write, a list grows with the input, and pointers count as containers. The rows are within noise.

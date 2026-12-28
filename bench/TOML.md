@@ -37,6 +37,33 @@ The current large case produces a canonical parse input of about `68.89 MiB`, wi
 
 Runs before `8ba2955` used the older write-only harness, so the new parse numbers are not comparable to those entries.
 
+## 2026-12-28 - b097446
+
+Changes since previous run: the writer finds escapes with a scan and puts integers, floats and constant texts straight into the buffer of the program's writer, so a write takes 29% to 32% less. A float is read one time, from its text to the type that the read asks for, and an array takes the room of several items when the next one is a scalar, so a parse takes 4% to 5% less. The parse and the write of the control are within 2%.
+
+Base is `75ae4ff`; tip is `b097446`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench toml`, base and tip in turn, at a load average between 1 and 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `zig-toml` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 7,300 | 6,980 | 0.96 |
+| small | parse zig-toml | 24,661 | 24,360 | 0.99 |
+| small | write zerde | 2,530 | 1,800 | 0.71 |
+| small | write zig-toml | 6,950 | 6,950 | 1.00 |
+| small | roundtrip zerde | 9,990 | 8,930 | 0.89 |
+| small | roundtrip zig-toml | 31,961 | 32,830 | 1.03 |
+| medium | parse zerde | 1,580,423 | 1,515,222 | 0.96 |
+| medium | parse zig-toml | 2,944,391 | 2,944,852 | 1.00 |
+| medium | write zerde | 514,051 | 349,928 | 0.68 |
+| medium | write zig-toml | 469,880 | 473,119 | 1.01 |
+| medium | roundtrip zerde | 2,108,094 | 1,877,740 | 0.89 |
+| medium | roundtrip zig-toml | 3,470,392 | 3,493,213 | 1.01 |
+| large | parse zerde | 37,229,486 | 35,644,083 | 0.96 |
+| large | parse zig-toml | 76,032,213 | 76,135,985 | 1.00 |
+| large | write zerde | 11,616,042 | 7,855,824 | 0.68 |
+| large | write zig-toml | 10,460,169 | 10,412,778 | 1.00 |
+| large | roundtrip zerde | 49,009,160 | 43,888,824 | 0.90 |
+| large | roundtrip zig-toml | 86,868,499 | 86,595,523 | 1.00 |
+
 ## 2026-12-25 - 45cfaca
 
 Changes since previous run: a float is converted one time, from its text to the type that the read asks for. A parse of the two smaller documents counts 3% to 4% fewer instructions than by `48f165a`, and writes count the same.
