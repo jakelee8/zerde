@@ -466,10 +466,11 @@ fn putTime(dest: *Timestamp, value: Instant) Error!void {
 /// bounds the recursion of a span that names its own container). It does not apply `min_len`, `min`, `max`, a struct's `check` or a
 /// `Raw` validator, so the output is not made readable under `read_cfg`.
 pub fn Limited(comptime Format: type, comptime serde_cfg: anytype, comptime read_cfg: anytype) type {
+    const held = limitsOf(Format, read_cfg);
     return struct {
         pub const format = Format;
         pub const serde = serde_cfg;
-        pub const limits = limitsOf(Format, read_cfg);
+        pub const limits = held;
     };
 }
 
@@ -950,7 +951,10 @@ fn optionalOf(comptime cfg: anytype, comptime name: []const u8) ?u64 {
     return if (meta.namesLimit(@TypeOf(cfg), name)) @as(u64, meta.limitOf(cfg, name)) else null;
 }
 
+/// The limits of a read of `Format`. Every entry point that takes a format asks here first, so this is where another format is
+/// refused: a wire read and write take CBOR or JSON.
 fn limitsOf(comptime Format: type, comptime format_cfg: anytype) Limits {
+    if (Format != cbor and Format != json) @compileError("a wire layout is read and written in zerde.cbor or zerde.json, not in " ++ @typeName(Format));
     comptime meta.checkOptions(Format.ReadConfig, format_cfg, &.{});
     const has_mode = meta.hasField(@TypeOf(format_cfg), "mode");
     if (has_mode and Format != cbor) @compileError("`mode` is a CBOR read setting; the format here is " ++ @typeName(Format));

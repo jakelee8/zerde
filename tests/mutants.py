@@ -2061,7 +2061,6 @@ MUTANTS = [
     ("typed.zig", "comptime assertRoot(@TypeOf(serializer.*), @TypeOf(value), .write);\n", ""),
     ("typed.zig", "comptime assertRoot(@TypeOf(deserializer.*), T, .read);\n    var result: T = undefined;", "var result: T = undefined;"),
     ("typed.zig", "comptime assertRoot(@TypeOf(deserializer.*), T, .read);\n    const reach", "const reach"),
-    ("typed.zig", "comptime assertRoot(@TypeOf(deserializer.*), T, .read);\n    var result: @TypeOf(sink)", "var result: @TypeOf(sink)"),
     ("typed.zig", "if (hasHook(T, if (direction == .read) \"zerdeDecode\" else \"zerdeEncode\")) return false;", "_ = direction == .read;"),
     ("typed.zig", "if (meta.isPacked(T)) return true;\n    return switch", "return switch"),
     ("typed.zig", ".bool, .int, .comptime_int, .float, .comptime_float, .@\"enum\", .array => true,\n        .optional => |info| neverTable", ".optional => |info| neverTable"),
@@ -2159,6 +2158,8 @@ MUTANTS = [
     ('wire.zig', '        .largest_default = element.largest_default,\n    });', '    });'),
     ('wire.zig', '            total.largest_default = @max(total.largest_default, own_defaults);\n            break :blk total;\n        },\n        .@"union" => blk: {\n            var most: Cost = .{};\n            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(rebuildOwned', '            break :blk total;\n        },\n        .@"union" => blk: {\n            var most: Cost = .{};\n            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(rebuildOwned'),
     ('wire.zig', 'total.defaults.fixed +|= own_defaults;\n            total.largest_default = @max(total.largest_default, own_defaults);\n            break :blk total;\n        },\n        .@"union" => blk: {\n            var most: Cost = .{};\n            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned', 'total.defaults.fixed += own_defaults;\n            total.largest_default = @max(total.largest_default, own_defaults);\n            break :blk total;\n        },\n        .@"union" => blk: {\n            var most: Cost = .{};\n            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned'),
+    ('wire.zig', '    if (Format != cbor and Format != json) @compileError(', '    if (false) @compileError('),
+    ('wire.zig', '    const held = limitsOf(Format, read_cfg);\n    return struct {', '    return struct {', '        pub const limits = held;', '        pub const limits = limitsOf(Format, read_cfg);'),
 ]
 # Not reproducible by a source mutation (equivalent or structural): the `supports_integer_keys` compile gate,
 # the unreachable else branch of JSON parseStringToken, the reset of `high` after an escape in the

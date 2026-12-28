@@ -6,6 +6,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 
 ### Breaking
 
+- `wire.decode`, `wire.encode`, `wire.sizes`, `wire.encodeArenaSize` and `wire.Limited` take `zerde.cbor` or `zerde.json` only, and another format is a compile error that says so. MessagePack, BSON and the binary format compiled, with nothing said about what they did.
 - A read or write that a format can never do, where the declared type shows it, is a compile error (see [What a format cannot hold](docs/formats.md#what-a-format-cannot-hold)). Each compiled before and failed at run time, or wrote text that no read takes:
   - a root of a TOML or BSON document that is never a table (`error.TomlInvalidTopLevelType`, `error.BsonRootMustBeDocument`, `error.UnexpectedType`);
   - an `f80` or `f128` in CBOR, MessagePack, BSON or the binary format, in a write (`error.UnsupportedType`) and in a read, which in CBOR, MessagePack and BSON took a narrower number;
