@@ -247,7 +247,7 @@ test "a resumable read and write size their buffers by a union's names on the wi
         pub const serde = .{ .deny_unknown_fields = true };
     };
     const value: T = .{ .list = &.{ .{ .maxRetryCount = 3 }, .{ .other = 4 }, .plainVariantName } };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 256, .max_input_bytes = 1024 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 256, .max_input_bytes = 1024 } };
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
@@ -367,7 +367,7 @@ test "a resumable read holds a Raw item to max_string_len, as it holds a string,
     var input: [86]u8 = undefined;
     input[0..5].* = "\xa1\x61r\x98\x51".*;
     @memset(input[5..], 0x01);
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64 } };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64 } };
     const whole = try zerde.parseSliceWith(zerde.cbor, Held, allocator, &input, .{}, cfg);
     defer zerde.free(allocator, whole);
     var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -422,7 +422,7 @@ fn feedMoving(slots: anytype, args: anytype, frame: []const u8, step: usize) !*@
 }
 
 test "a decoder that moves in memory between two calls reads what one that stays reads" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 512, .max_items = 256 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 512, .max_items = 256 } };
     const frame = try support.deterministicBytes(Moved, .{}, moved_value);
     defer allocator.free(frame);
     for ([_]usize{ 1, 3, 7, 64 }) |step| {

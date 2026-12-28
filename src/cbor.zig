@@ -3437,51 +3437,6 @@ pub fn checkKeyKindHeader(mask: u16, header: Header) !void {
     if (!kindAllowed(mask, keyKindOf(header))) return error.UnexpectedType;
 }
 
-test "serialize and parse struct to cbor" {
-    const Example = struct {
-        firstName: []const u8,
-        active: bool,
-        kind: enum {
-            admin,
-            member,
-        },
-        note: ?[]const u8,
-        samples: [3]u16,
-        metadata: struct {
-            accountId: u64,
-        },
-
-        pub const serde = .{
-            .rename_all = .snake_case,
-        };
-    };
-
-    const expected = Example{
-        .firstName = "Ada",
-        .active = true,
-        .kind = .admin,
-        .note = null,
-        .samples = .{ 3, 5, 8 },
-        .metadata = .{
-            .accountId = 42,
-        },
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    try serializeWith(&out.writer, expected, .{
-        .rename_all = .snake_case,
-    }, .{});
-
-    const decoded = try parseSliceWith(Example, std.testing.allocator, out.written(), .{
-        .rename_all = .snake_case,
-    }, .{});
-    defer typed.free(std.testing.allocator, decoded);
-
-    try std.testing.expectEqualDeep(expected, decoded);
-}
-
 test "parseSliceAliased reuses cbor string bytes from input" {
     const Example = struct {
         message: []const u8,
@@ -3541,117 +3496,6 @@ test "parseSlice keeps cbor strings owned at the typed edge" {
     try std.testing.expect(ptr < begin or ptr >= end);
 }
 
-test "parse definite cbor map with snake_case fields" {
-    const Example = struct {
-        firstName: []const u8,
-        port: u16,
-
-        pub const serde = .{
-            .rename_all = .snake_case,
-        };
-    };
-
-    const input = [_]u8{
-        0xa2,
-        0x6a,
-        'f',
-        'i',
-        'r',
-        's',
-        't',
-        '_',
-        'n',
-        'a',
-        'm',
-        'e',
-        0x63,
-        'A',
-        'd',
-        'a',
-        0x64,
-        'p',
-        'o',
-        'r',
-        't',
-        0x19,
-        0x1f,
-        0x90,
-    };
-
-    const decoded = try parseSliceWith(Example, std.testing.allocator, &input, .{
-        .rename_all = .snake_case,
-    }, .{});
-    defer typed.free(std.testing.allocator, decoded);
-
-    try std.testing.expectEqualStrings("Ada", decoded.firstName);
-    try std.testing.expectEqual(@as(u16, 8080), decoded.port);
-}
-
-test "parse cbor byte string into fixed byte array" {
-    const Example = struct {
-        payload: [3]u8,
-    };
-
-    const input = [_]u8{
-        0xa1,
-        0x67,
-        'p',
-        'a',
-        'y',
-        'l',
-        'o',
-        'a',
-        'd',
-        0x43,
-        0x01,
-        0x02,
-        0x03,
-    };
-
-    const decoded = try parseSlice(Example, std.testing.allocator, &input);
-    try std.testing.expectEqualDeep([_]u8{ 0x01, 0x02, 0x03 }, decoded.payload);
-}
-
-test "parse indefinite cbor map and array" {
-    const Example = struct {
-        name: []const u8,
-        samples: []const u16,
-    };
-
-    const input = [_]u8{
-        0xbf,
-        0x64,
-        'n',
-        'a',
-        'm',
-        'e',
-        0x63,
-        'A',
-        'd',
-        'a',
-        0x67,
-        's',
-        'a',
-        'm',
-        'p',
-        'l',
-        'e',
-        's',
-        0x9f,
-        0x01,
-        0x02,
-        0x03,
-        0xff,
-        0xff,
-    };
-
-    const decoded = try parseSlice(Example, std.testing.allocator, &input);
-    defer typed.free(std.testing.allocator, decoded);
-
-    try std.testing.expectEqualStrings("Ada", decoded.name);
-    try std.testing.expectEqualSlices(u16, &.{ 1, 2, 3 }, decoded.samples);
-}
-
 test "reader deserialize reads from a fixed CBOR input" {
     const Example = struct {
         name: []const u8,
@@ -3693,13 +3537,6 @@ test "simple value 23 is not treated as cbor null" {
     try std.testing.expectError(error.UnexpectedToken, deserializer.peekKind());
 }
 
-test "indefinite length is rejected for invalid major types" {
-    try std.testing.expectError(
-        error.InvalidAdditionalInfo,
-        parseSlice(u8, std.testing.allocator, &.{0x1f}),
-    );
-}
-
 test "a fixed byte array is written as a byte string and read back" {
     const Example = struct {
         digest: [3]u8,
@@ -3715,47 +3552,6 @@ test "a fixed byte array is written as a byte string and read back" {
     try std.testing.expectEqualDeep([_]u8{ 0xff, 0x00, 0x80 }, decoded.digest);
 }
 
-test "deterministic writes a definite map with length-first keys" {
-    const Example = struct {
-        zeta: u8,
-        id: u8,
-        alpha: u8,
-        beta: u8,
-    };
-
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try serializeWith(&out.writer, Example{ .zeta = 1, .id = 2, .alpha = 3, .beta = 4 }, .{}, .{ .deterministic = true });
-
-    // Four pairs (0xa4); "id" before "beta" before "zeta" (length 4, bytewise) before "alpha".
-    try std.testing.expectEqualSlices(u8, &.{
-        0xa4,
-        0x62,
-        'i',
-        'd',
-        0x02,
-        0x64,
-        'b',
-        'e',
-        't',
-        'a',
-        0x04,
-        0x64,
-        'z',
-        'e',
-        't',
-        'a',
-        0x01,
-        0x65,
-        'a',
-        'l',
-        'p',
-        'h',
-        'a',
-        0x03,
-    }, out.written());
-}
-
 test "deterministic orders by wire name and counts omitted fields out" {
     const Example = struct {
         long_name: u8,
@@ -3769,36 +3565,6 @@ test "deterministic orders by wire name and counts omitted fields out" {
     try serializeWith(&out.writer, Example{ .long_name = 7, .b = null }, .{ .omit_null_fields = true }, WriteConfig{ .deterministic = true });
 
     try std.testing.expectEqualSlices(u8, &.{ 0xa1, 0x68, 'l', 'o', 'n', 'g', 'N', 'a', 'm', 'e', 0x07 }, out.written());
-}
-
-test "deterministic output does not depend on declaration order" {
-    const Forward = struct { a: u8, bb: u8, ccc: u8 };
-    const Backward = struct { ccc: u8, bb: u8, a: u8 };
-
-    var forward: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer forward.deinit();
-    var backward: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer backward.deinit();
-    try serializeWith(&forward.writer, Forward{ .a = 1, .bb = 2, .ccc = 3 }, .{}, .{ .deterministic = true });
-    try serializeWith(&backward.writer, Backward{ .ccc = 3, .bb = 2, .a = 1 }, .{}, .{ .deterministic = true });
-    try std.testing.expectEqualSlices(u8, forward.written(), backward.written());
-}
-
-test "deterministic writes each float in its shortest exact width" {
-    const cases = [_]struct { value: f64, bytes: []const u8 }{
-        .{ .value = 1.5, .bytes = &.{ 0xf9, 0x3e, 0x00 } },
-        .{ .value = -0.0, .bytes = &.{ 0xf9, 0x80, 0x00 } },
-        .{ .value = std.math.inf(f64), .bytes = &.{ 0xf9, 0x7c, 0x00 } },
-        .{ .value = std.math.nan(f64), .bytes = &.{ 0xf9, 0x7e, 0x00 } },
-        .{ .value = 100000.0, .bytes = &.{ 0xfa, 0x47, 0xc3, 0x50, 0x00 } },
-        .{ .value = 1.1, .bytes = &.{ 0xfb, 0x3f, 0xf1, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a } },
-    };
-    for (cases) |case| {
-        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-        defer out.deinit();
-        try serializeWith(&out.writer, case.value, .{}, .{ .deterministic = true });
-        try std.testing.expectEqualSlices(u8, case.bytes, out.written());
-    }
 }
 
 test "the default write keeps indefinite maps in declaration order" {

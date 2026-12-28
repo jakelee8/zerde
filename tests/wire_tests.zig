@@ -122,7 +122,7 @@ test "a message decodes into its wire layout, in CBOR and in JSON, and encodes b
         const len = out.written().len;
         @memcpy(region.bytes[0..len], out.written());
         var arena = std.heap.FixedBufferAllocator.init(region.bytes[len..]);
-        const read_cfg = if (Format == zerde.cbor) .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } } else wire_read_cfg;
+        const read_cfg = if (Format == zerde.cbor) zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } } else wire_read_cfg;
         const w = try support.decodeArena(Format, WireMsg, &arena, region.base(), region.bytes[0..len], .{}, read_cfg);
         const mem = region.memory();
         try expectSampleDecoded(mem, w);
@@ -274,7 +274,7 @@ test "a strict decode of a list of unions allocates the wire array and nothing e
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], &input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 16, .max_string_len = 64 } };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 16, .max_string_len = 64 } };
     const w = try support.decodeArena(zerde.cbor, WireList, &arena, region.base(), region.bytes[0..input.len], .{}, cfg);
     try std.testing.expectEqual(@as(u32, 3), w.effects.len);
     // The three elements, at their wire size: no typed array before them (a typed `WireEffect` is larger than its
@@ -294,7 +294,7 @@ test "a decode into regions of exactly the sizes, with no allocator" {
         defer out.deinit();
         const write_cfg = if (Format == zerde.cbor) .{ .deterministic = true } else .{};
         try zerde.serializeWith(Format, &out.writer, msg, .{}, write_cfg);
-        const read_cfg = if (Format == zerde.cbor) .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } } else wire_read_cfg;
+        const read_cfg = if (Format == zerde.cbor) zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 64, .max_items = 256 } } else wire_read_cfg;
         const sizes = comptime wire.sizes(.{ .whole = Format }, WireMsg, .{}, read_cfg);
         // A strict CBOR read and a JSON read without a `Raw` keep no scratch.
         try std.testing.expectEqual(@as(usize, 0), sizes.scratch);
@@ -448,7 +448,7 @@ const Tagged = struct {
 
 test "a literal's type has the layout of a text, and every wire read and write takes it" {
     const value: Tagged = .{ .name = "abc", .codes = &.{ "de", "fg" } };
-    const cfg = .{ .mode = zerde.cbor.Mode.strict };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
@@ -509,7 +509,7 @@ const Codes = struct {
 test "the arena bounds count the arrays that a rebuild makes for literals" {
     const long = "0123456789012345678901234567890123456789";
     const value: Codes = .{ .list = &.{ "ab", "cd", "ef" }, .fixed = .{ "gh", "ij", "kl" }, .either = .{ .code = long }, .checked = .{ .code = "012345678901234567890123456789" } };
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64 } };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64 } };
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try zerde.serializeWith(zerde.cbor, &out.writer, value, .{}, .{ .deterministic = true });
@@ -540,7 +540,7 @@ test "a list of literals without a bound draws on the items for its spans and it
 
 test "the sizes of literals, worked out by hand" {
     const Long = *const [200:0]u8;
-    const cfg = .{ .mode = zerde.cbor.Mode.strict };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     // A rebuild makes three arrays of 41 bytes, and the larger of the union's two.
     const Arrays = struct { fixed: [3]*const [40:0]u8, either: union(enum) { short: *const [2:0]u8, long: *const [50:0]u8 } };
     try std.testing.expectEqual(@as(usize, 3 * 41 + 51), wire.encodeArenaSize(zerde.cbor, Arrays, .{}, cfg));

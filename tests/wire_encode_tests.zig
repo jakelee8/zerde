@@ -45,7 +45,7 @@ test "the output region holds the rebuild a check needs, and no less than the re
     try std.testing.expect(@sizeOf(wire.Wire(CheckedLine)) * 2 == @sizeOf(CheckedLine));
     const rows = checkedRows(64);
     const value: CheckedRows = .{ .rows = &rows };
-    const cbor_read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
+    const cbor_read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     const json_read = .{ .limits = .{ .max_string_len = 8, .max_items = 500 } };
     inline for (.{ zerde.cbor, zerde.json }) |Format| {
         const read = if (Format == zerde.cbor) cbor_read else json_read;
@@ -80,7 +80,7 @@ test "the output region holds the rebuild a check needs, and no less than the re
 
 test "the resumable regions hold the rebuild a check needs, at every cut of the input" {
     const rows = checkedRows(64);
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     const sizes = comptime wire.sizes(.resumable, CheckedRows, .{}, read);
     const input = try deterministicBytes(CheckedRows, .{}, .{ .rows = &rows });
     defer allocator.free(input);
@@ -124,7 +124,7 @@ const CheckedRaw = struct {
 };
 
 test "a check that reads only a Raw and a sorted map's keys works where the strings stay in the stream" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 50, .max_input_bytes = 200 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 50, .max_input_bytes = 200 } };
     const entries = [_]zerde.SortedMap(u8).Entry{ .{ .key = "a", .value = 1 }, .{ .key = "bb", .value = 2 } };
     const input = try deterministicBytes(CheckedRaw, .{}, .{ .raw = .{ .bytes = &.{ 0x82, 0x01, 0x02 } }, .labels = .{ .entries = &entries }, .count = 3 });
     defer allocator.free(input);
@@ -185,7 +185,7 @@ fn CheckedBelow(comptime C: type) [6]type {
 }
 
 test "the rebuild of a check is counted wherever the struct that declares it is" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     // 64 typed rows of 24 bytes, in an allocation that may need up to 7 bytes of padding.
     const rebuild = 64 * @sizeOf(CheckedLine) + @alignOf(CheckedLine) - 1;
     const checked = comptime CheckedBelow(CheckedRows);
@@ -248,7 +248,7 @@ const RebuildPlain = struct {
 };
 
 test "the rebuild of a check follows the typed layout of everything below the struct: lists in lists, arrays, optionals, unions and maps" {
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 500 } };
     const with = comptime wire.sizes(.{ .whole = zerde.cbor }, RebuildChecked, .{}, read);
     const without = comptime wire.sizes(.{ .whole = zerde.cbor }, RebuildPlain, .{}, read);
     // A list of text is a list of 16-byte slices that is rebuilt (3 of them); a list of u32 is not (it aliases).
@@ -269,7 +269,7 @@ test "the rebuild of a check follows the typed layout of everything below the st
         rows: []const CheckedLine,
         pub const serde = .{ .deny_unknown_fields = true };
     };
-    const small = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 10 } };
+    const small: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 10 } };
     try std.testing.expectEqual(
         10 * (@sizeOf(CheckedLine) + @alignOf(CheckedLine)),
         comptime wire.sizes(.{ .whole = zerde.cbor }, Unbounded, .{}, small).output - wire.sizes(.{ .whole = zerde.cbor }, UnboundedPlain, .{}, small).output,
@@ -287,7 +287,7 @@ test "the rebuild of a check follows the typed layout of everything below the st
         kids: []const @This(),
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .kids = .{ .max_len = 2 } } };
     };
-    const shallow = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 5 } };
+    const shallow: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 5 } };
     const level = 2 * @sizeOf(Tree) + @alignOf(Tree) - 1;
     try std.testing.expectEqual(
         level + 2 * (level + 2 * level),
@@ -506,7 +506,7 @@ test "a sorted map is one level for the sizes too: what is below it within max_d
         m: zerde.SortedMap(DepthLeaf),
         pub const serde = Checked.serde;
     };
-    const read = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 3 } };
+    const read: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_string_len = 8, .max_items = 100, .max_depth = 3 } };
     try std.testing.expectEqual(
         3 * @sizeOf([]const u8) + @alignOf([]const u8) - 1,
         comptime wire.sizes(.{ .whole = zerde.cbor }, Checked, .{}, read).output - wire.sizes(.{ .whole = zerde.cbor }, Plain, .{}, read).output,

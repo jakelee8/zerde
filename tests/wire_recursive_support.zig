@@ -125,9 +125,9 @@ pub fn encoded(arena: std.mem.Allocator, value: anytype) ![]const u8 {
 }
 
 /// Every read of `input` gets buffers of exactly the sizes of `T` under `limits`, and so does the write of what it read.
-pub fn expectFits(comptime T: type, comptime limits: anytype, input: []const u8) !void {
+pub fn expectFits(comptime T: type, comptime limits: zerde.Limits, input: []const u8) !void {
     const lenient = .{ .limits = limits };
-    const strict = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
     inline for (.{ strict, lenient }) |cfg| {
         const sizes = comptime wire.sizes(.{ .whole = zerde.cbor }, T, .{}, cfg);
         const region = try allocator.alignedAlloc(u8, .@"16", input.len + sizes.total());
@@ -161,7 +161,7 @@ pub fn expectFits(comptime T: type, comptime limits: anytype, input: []const u8)
 /// chain as deep as `depth` allows with the rest at the top, and such a chain with a list at each level. One node more is over
 /// `max_items`, and one level more is over `max_depth`.
 pub fn expectLargest(comptime T: type, comptime depth: usize, comptime nodes: usize) !void {
-    const limits = .{ .max_depth = depth, .max_items = comptime itemsOf(T, nodes), .max_string_len = 8 };
+    const limits: zerde.Limits = .{ .max_depth = depth, .max_items = comptime itemsOf(T, nodes), .max_string_len = 8 };
     var state = std.heap.ArenaAllocator.init(allocator);
     defer state.deinit();
     const arena = state.allocator();
@@ -177,7 +177,7 @@ pub fn expectLargest(comptime T: type, comptime depth: usize, comptime nodes: us
         const input = try encoded(arena, value);
         try expectFits(T, limits, input);
     }
-    const strict = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
     const over = try encoded(arena, try node(T, arena, 0, try leaves(Kid(T), arena, nodes)));
     try expectRefused(T, error.TooManyItems, over, strict);
     // A write refuses more than 128 containers itself, so the default has no value past it to read.

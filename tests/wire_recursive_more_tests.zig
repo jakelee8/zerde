@@ -39,7 +39,7 @@ fn Forked(comptime levels: usize) type {
 
 test "a type that holds another twice at each of many levels has sizes and resumable reads and writes" {
     const Top = Forked(24);
-    const cfg = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 10 } };
+    const cfg: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 10 } };
     var state = std.heap.ArenaAllocator.init(allocator);
     defer state.deinit();
     const input = try encoded(state.allocator(), Top{ .x = &.{}, .y = &.{} });

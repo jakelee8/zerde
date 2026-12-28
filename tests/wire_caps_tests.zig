@@ -104,9 +104,9 @@ test "the defaults and the texts of a recursive type are charged for no more str
     var state = std.heap.ArenaAllocator.init(allocator);
     defer state.deinit();
     const arena = state.allocator();
-    const limits = .{ .max_items = node_items * nodes };
+    const limits: zerde.Limits = .{ .max_items = node_items * nodes };
     const lenient = .{ .limits = limits };
-    const strict = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
 
     // A wire node is three spans.
     const lists = (24 + 4) * limits.max_items;
@@ -116,7 +116,7 @@ test "the defaults and the texts of a recursive type are charged for no more str
     try std.testing.expectEqual(@as(usize, lists + texts + defaults + 256), (comptime wire.sizes(.resumable, Node, .{}, strict)).output);
     try std.testing.expectEqual(@as(usize, lists + defaults + 256), (comptime wire.sizes(.stream, Node, .{}, strict)).output);
     // All the texts together come from the input.
-    const short = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = node_items * nodes, .max_input_bytes = 1000 } };
+    const short: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = node_items * nodes, .max_input_bytes = 1000 } };
     try std.testing.expectEqual(@as(usize, lists + 1000 + defaults + 256), (comptime wire.sizes(.resumable, Node, .{}, short)).output);
 
     const bare = try tree(Bare, arena, nodes, .{ .name = "\n\n\n\n\n\n\n\n", .kids = &.{} });
@@ -134,7 +134,7 @@ test "a resumable read holds its input to the default max_input_bytes, and so do
         all: []const []const u8,
         pub const serde = .{ .deny_unknown_fields = true, .fields = .{ .all = .{ .max_len = 20, .elem = .{ .max_len = 1 << 20 } } } };
     };
-    const strict = .{ .mode = zerde.cbor.Mode.strict };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict };
     const held = 16 * 1024 * 1024;
     try std.testing.expectEqual(@as(usize, (20 * 8 + 3) + held + 256), (comptime wire.sizes(.resumable, Texts, .{}, strict)).output);
     var state = std.heap.ArenaAllocator.init(allocator);
@@ -152,8 +152,8 @@ test "the rebuild of a check in a recursive type is charged by the items, its li
     var state = std.heap.ArenaAllocator.init(allocator);
     defer state.deinit();
     const arena = state.allocator();
-    const limits = .{ .max_items = node_items * nodes };
-    const strict = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
+    const limits: zerde.Limits = .{ .max_items = node_items * nodes };
+    const strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .limits = limits };
 
     // The read: three spans for each node, and one byte for the default. The check: the typed node, its default, and its literal,
     // of which the root holds one more.

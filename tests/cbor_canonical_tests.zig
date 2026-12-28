@@ -209,66 +209,66 @@ test "canonicalizeInto allocates nothing, and says when its scratch or its outpu
 test "limits: depth, items and string length" {
     // Depth: a map holding an array holding an array is three levels.
     const three = [_]u8{ 0xa1, 0x61, 'x', 0x81, 0x81, 0x00 };
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &three, .{}, .{ .limits = .{ .max_depth = 3 } });
-    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(Probe, allocator, &three, .{}, .{ .limits = .{ .max_depth = 2 } }));
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &three, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_depth = 3 } });
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(Probe, allocator, &three, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_depth = 2 } }));
     // Typed containers count the same way.
-    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith([]const []const u16, allocator, &.{ 0x81, 0x80 }, .{}, .{ .limits = .{ .max_depth = 1 } }));
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith([]const []const u16, allocator, &.{ 0x81, 0x80 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_depth = 1 } }));
     // The most the fixed stack holds is allowed: 127 arrays in a map is 128 containers, 128 is not.
     const fits = try nestedCbor(127, 0x81);
     defer allocator.free(fits);
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, fits, .{}, .{ .limits = .{ .max_depth = 128 } });
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, fits, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_depth = 128 } });
     const over = try nestedCbor(128, 0x81);
     defer allocator.free(over);
-    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(Probe, allocator, over, .{}, .{ .limits = .{ .max_depth = 128 } }));
+    try std.testing.expectError(error.CborNestingTooDeep, zerde.cbor.parseSliceWith(Probe, allocator, over, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_depth = 128 } }));
 
     // Items: the map, its key and its value are three.
     const two_pairs = [_]u8{ 0xa2, 0x61, 'x', 0x00, 0x61, 'y', 0x00 };
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &two_pairs, .{}, .{ .limits = .{ .max_items = 5 } });
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &two_pairs, .{}, .{ .limits = .{ .max_items = 4 } }));
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &two_pairs, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 5 } });
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &two_pairs, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 4 } }));
     // A skipped array's elements count, and a typed array's.
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0x83, 0x01, 0x02, 0x03 }, .{}, .{ .limits = .{ .max_items = 5 } }));
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith([]const u16, allocator, &.{ 0x83, 0x01, 0x02, 0x03 }, .{}, .{ .limits = .{ .max_items = 3 } }));
-    const sixteen = try zerde.cbor.parseSliceWith([]const u16, allocator, &.{ 0x83, 0x01, 0x02, 0x03 }, .{}, .{ .limits = .{ .max_items = 4 } });
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0x83, 0x01, 0x02, 0x03 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 5 } }));
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith([]const u16, allocator, &.{ 0x83, 0x01, 0x02, 0x03 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 3 } }));
+    const sixteen = try zerde.cbor.parseSliceWith([]const u16, allocator, &.{ 0x83, 0x01, 0x02, 0x03 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 4 } });
     allocator.free(sixteen);
 
     // String length: text and bytes, definite and in chunks, and a skipped string.
     const Text = struct { s: []const u8 };
     const hi = [_]u8{ 0xa1, 0x61, 's', 0x62, 'h', 'i' };
-    const text = try zerde.cbor.parseSliceWith(Text, allocator, &hi, .{}, .{ .limits = .{ .max_string_len = 2 } });
+    const text = try zerde.cbor.parseSliceWith(Text, allocator, &hi, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 2 } });
     allocator.free(text.s);
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Text, allocator, &hi, .{}, .{ .limits = .{ .max_string_len = 1 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &.{ 0x43, 1, 2, 3 }, .{}, .{ .limits = .{ .max_string_len = 2 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith([]const u8, allocator, &.{ 0x7f, 0x62, 'h', 'i', 0x62, 'h', 'i', 0xff }, .{}, .{ .limits = .{ .max_string_len = 3 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0x43, 1, 2, 3 }, .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Text, allocator, &hi, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 1 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(zerde.ByteString, allocator, &.{ 0x43, 1, 2, 3 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith([]const u8, allocator, &.{ 0x7f, 0x62, 'h', 'i', 0x62, 'h', 'i', 0xff }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 3 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0x43, 1, 2, 3 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
     // A key is a string too.
-    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x63, 'a', 'b', 'c', 0x00 }, .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x63, 'a', 'b', 'c', 0x00 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
 }
 
 test "JSON limits: depth, items and string length" {
     const Text = struct { s: []const u8 };
     // Depth: the object and two arrays.
     const three = "{\"x\":[[0]]}";
-    _ = try zerde.json.parseSliceWith(Probe, allocator, three, .{}, .{ .limits = .{ .max_depth = 3 } });
-    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceWith(Probe, allocator, three, .{}, .{ .limits = .{ .max_depth = 2 } }));
-    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceWith([]const []const u16, allocator, "[[]]", .{}, .{ .limits = .{ .max_depth = 1 } }));
+    _ = try zerde.json.parseSliceWith(Probe, allocator, three, .{}, zerde.json.ReadConfig{ .limits = .{ .max_depth = 3 } });
+    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceWith(Probe, allocator, three, .{}, zerde.json.ReadConfig{ .limits = .{ .max_depth = 2 } }));
+    try std.testing.expectError(error.JsonNestingTooDeep, zerde.json.parseSliceWith([]const []const u16, allocator, "[[]]", .{}, zerde.json.ReadConfig{ .limits = .{ .max_depth = 1 } }));
 
     // Items: the object, two keys and two values are five.
     const pairs = "{\"x\":0,\"y\":0}";
-    _ = try zerde.json.parseSliceWith(Probe, allocator, pairs, .{}, .{ .limits = .{ .max_items = 5 } });
-    try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith(Probe, allocator, pairs, .{}, .{ .limits = .{ .max_items = 4 } }));
+    _ = try zerde.json.parseSliceWith(Probe, allocator, pairs, .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 5 } });
+    try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith(Probe, allocator, pairs, .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 4 } }));
     // A skipped number, string and literal each count.
-    try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith(Probe, allocator, "{\"x\":[1,\"a\",null,true,false]}", .{}, .{ .limits = .{ .max_items = 6 } }));
-    try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith([]const u16, allocator, "[1,2,3]", .{}, .{ .limits = .{ .max_items = 3 } }));
-    const three_items = try zerde.json.parseSliceWith([]const u16, allocator, "[1,2,3]", .{}, .{ .limits = .{ .max_items = 4 } });
+    try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith(Probe, allocator, "{\"x\":[1,\"a\",null,true,false]}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 6 } }));
+    try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith([]const u16, allocator, "[1,2,3]", .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 3 } }));
+    const three_items = try zerde.json.parseSliceWith([]const u16, allocator, "[1,2,3]", .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 4 } });
     allocator.free(three_items);
 
     // String length counts decoded bytes: "\u00e9" is two bytes, and an escape is one.
-    const fits = try zerde.json.parseSliceWith(Text, allocator, "{\"s\":\"h\\u00e9\"}", .{}, .{ .limits = .{ .max_string_len = 3 } });
+    const fits = try zerde.json.parseSliceWith(Text, allocator, "{\"s\":\"h\\u00e9\"}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 3 } });
     allocator.free(fits.s);
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Text, allocator, "{\"s\":\"h\\u00e9\"}", .{}, .{ .limits = .{ .max_string_len = 2 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Text, allocator, "{\"s\":\"abc\"}", .{}, .{ .limits = .{ .max_string_len = 2 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Probe, allocator, "{\"x\":\"abc\"}", .{}, .{ .limits = .{ .max_string_len = 2 } }));
-    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Probe, allocator, "{\"abc\":1}", .{}, .{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Text, allocator, "{\"s\":\"h\\u00e9\"}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Text, allocator, "{\"s\":\"abc\"}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Probe, allocator, "{\"x\":\"abc\"}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
+    try std.testing.expectError(error.StringTooLong, zerde.json.parseSliceWith(Probe, allocator, "{\"abc\":1}", .{}, zerde.json.ReadConfig{ .limits = .{ .max_string_len = 2 } }));
 }
 
 test "strict checks the order of the keys of a union, and the items limit counts keys exactly" {
@@ -280,15 +280,15 @@ test "strict checks the order of the keys of a union, and the items limit counts
     try expectStrict(f64, error.NonDeterministicEncoding, &.{ 0xfb, 0x7f, 0xf0, 0, 0, 0, 0, 0, 0 });
     try expectStrict(f64, error.NonDeterministicEncoding, &.{ 0xfb, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0 });
     // An array key is one item and its elements: a map, [1], 0 is four items, however it is reached.
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x81, 0x01, 0x00 }, .{}, .{ .limits = .{ .max_items = 4 } });
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x81, 0x01, 0x00 }, .{}, .{ .limits = .{ .max_items = 3 } }));
-    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xa1, 0x81, 0x01, 0x00 }, .{}, .{ .limits = .{ .max_items = 6 } });
-    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xa1, 0x81, 0x01, 0x00 }, .{}, .{ .limits = .{ .max_items = 5 } }));
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x81, 0x01, 0x00 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 4 } });
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x81, 0x01, 0x00 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 3 } }));
+    _ = try zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xa1, 0x81, 0x01, 0x00 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 6 } });
+    try std.testing.expectError(error.TooManyItems, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0xa1, 0x81, 0x01, 0x00 }, .{}, zerde.cbor.ReadConfig{ .limits = .{ .max_items = 5 } }));
     // Every JSON value kind counts once: an object, a key, an array and one element is four.
     inline for (.{ "1", "\"a\"", "null", "true", "false", "[]", "{}" }) |element| {
         const text = "{\"x\":[" ++ element ++ "]}";
-        _ = try zerde.json.parseSliceWith(Probe, allocator, text, .{}, .{ .limits = .{ .max_items = 4 } });
-        try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith(Probe, allocator, text, .{}, .{ .limits = .{ .max_items = 3 } }));
+        _ = try zerde.json.parseSliceWith(Probe, allocator, text, .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 4 } });
+        try std.testing.expectError(error.TooManyItems, zerde.json.parseSliceWith(Probe, allocator, text, .{}, zerde.json.ReadConfig{ .limits = .{ .max_items = 3 } }));
     }
 }
 
@@ -331,8 +331,8 @@ test "refuse_negative_zero refuses -0.0 in every width, wherever it is, and the 
         try std.testing.expect(read.v == 0 and std.math.signbit(read.v));
     }
     // In the strict mode of a deterministic read, where the half float is the one form of it.
-    try std.testing.expectError(error.NegativeZero, zerde.cbor.parseSliceWith(Real, allocator, &.{ 0xa1, 0x61, 'v', 0xf9, 0x80, 0x00 }, .{}, .{ .mode = .strict, .refuse_negative_zero = true }));
-    _ = try zerde.cbor.parseSliceWith(Real, allocator, &.{ 0xa1, 0x61, 'v', 0xf9, 0x80, 0x00 }, .{}, .{ .mode = .strict });
+    try std.testing.expectError(error.NegativeZero, zerde.cbor.parseSliceWith(Real, allocator, &.{ 0xa1, 0x61, 'v', 0xf9, 0x80, 0x00 }, .{}, zerde.cbor.ReadConfig{ .mode = .strict, .refuse_negative_zero = true }));
+    _ = try zerde.cbor.parseSliceWith(Real, allocator, &.{ 0xa1, 0x61, 'v', 0xf9, 0x80, 0x00 }, .{}, zerde.cbor.ReadConfig{ .mode = .strict });
     // In a skipped value, in a skipped key, inside a skipped array, and in a `Raw` item.
     try std.testing.expectError(error.NegativeZero, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0x61, 'x', 0x81, 0xf9, 0x80, 0x00 }, .{}, refuse));
     try std.testing.expectError(error.NegativeZero, zerde.cbor.parseSliceWith(Probe, allocator, &.{ 0xa1, 0xf9, 0x80, 0x00, 0x01 }, .{}, refuse));
@@ -370,7 +370,7 @@ test "a resumable read honours refuse_negative_zero in a field and inside a Raw,
     // Keys in encoded order: "f", "t", "raw".
     const field = [_]u8{ 0xa3, 0x61, 'f', 0xf9, 0x80, 0x00, 0x61, 't', 0x61, 'x', 0x63, 'r', 'a', 'w', 0x01 };
     const inside_raw = [_]u8{ 0xa3, 0x61, 'f', 0xf9, 0x3c, 0x00, 0x61, 't', 0x61, 'x', 0x63, 'r', 'a', 'w', 0x81, 0xf9, 0x80, 0x00 };
-    const refuse = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
+    const refuse: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
     for ([_][]const u8{ &field, &inside_raw }) |input| {
         try expectRefusedInChunks(Holder, .{}, refuse, error.NegativeZero, input);
         var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -519,7 +519,7 @@ test "canonicalizeWith and canonicalizeIntoWith write -0.0 as +0, keys in the or
 
 test "a public body with -0 is stored as +0: a lenient read that does not refuse, then a write that normalizes, from JSON or CBOR alike" {
     const store = .{ .deterministic = true, .normalize_negative_zero = true };
-    const refuse_strict = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
+    const refuse_strict: zerde.cbor.ReadConfig = .{ .mode = zerde.cbor.Mode.strict, .refuse_negative_zero = true };
     // The JSON body and the CBOR bodies (each width of -0.0) are the same value, with its sign, to the lenient read.
     const from_json = try zerde.json.parseSlice(Real, allocator, "{\"v\":-0}");
     try std.testing.expect(from_json.v == 0 and std.math.signbit(from_json.v));

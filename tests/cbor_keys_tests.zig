@@ -762,16 +762,16 @@ test "a merge walk releases what it read when a later field fails, in a list and
     // The second item lacks `tail`; the first was read and the list was allocated.
     const input = [_]u8{ 0xa1, 0x65, 'i', 't', 'e', 'm', 's', 0x82, 0xa2, 0x00, 0x01, 0x04, 0x02, 0xa1, 0x00, 0x01 };
     try std.testing.expectError(error.MissingField, zerde.cbor.parseSliceWith(Many, allocator, &input, .{}, strict));
-    try std.testing.expectError(error.MissingField, zerde.cbor.parseSliceWith(Many, allocator, &input, .{}, .{ .mode = zerde.cbor.Mode.strict }));
+    try std.testing.expectError(error.MissingField, zerde.cbor.parseSliceWith(Many, allocator, &input, .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict }));
     // Through the wire sink, whose arena is put back.
     var region: Region = .{};
     @memcpy(region.bytes[0..input.len], &input);
     var arena = std.heap.FixedBufferAllocator.init(region.bytes[1024..]);
-    try std.testing.expectError(error.MissingField, support.decodeArena(zerde.cbor, Many, &arena, region.base(), region.bytes[0..input.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } }));
+    try std.testing.expectError(error.MissingField, support.decodeArena(zerde.cbor, Many, &arena, region.base(), region.bytes[0..input.len], .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } }));
     try std.testing.expectEqual(@as(usize, 0), arena.end_index);
     const ok = [_]u8{ 0xa1, 0x65, 'i', 't', 'e', 'm', 's', 0x81, 0xa3, 0x00, 0x01, 0x01, 0x60, 0x04, 0x02 };
     @memcpy(region.bytes[0..ok.len], &ok);
-    const decoded = try support.decodeArena(zerde.cbor, Many, &arena, region.base(), region.bytes[0..ok.len], .{}, .{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } });
+    const decoded = try support.decodeArena(zerde.cbor, Many, &arena, region.base(), region.bytes[0..ok.len], .{}, zerde.cbor.ReadConfig{ .mode = zerde.cbor.Mode.strict, .limits = .{ .max_items = 64, .max_string_len = 64 } });
     try std.testing.expectEqual(@as(u32, 1), decoded.items.len);
 }
 
