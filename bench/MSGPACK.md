@@ -28,6 +28,33 @@ Current scenarios:
 
 This run uses the baseline library's MessagePack output as the shared parse input so both libraries consume the same enum representation.
 
+## 2026-12-28 - b097446
+
+Changes since previous run: a list of integers is read into a byte field, native items and times are read, and a struct skips a key that is no text. A parse takes 4% to 5% less, for a cause that was not looked for. The parse of the control takes 8% to 14% less, although its code did not change, so the place of code in the binary can account for a difference of that size. Writes are level.
+
+Base is `75ae4ff`; tip is `b097446`. Environment: `Linux x86_64` (WSL2, 24 cores, AMD Ryzen 9 9900X, shared), Zig `0.17.1`. Each figure is the fastest single iteration of three runs of `taskset -c 21 zerde-bench msgpack`, base and tip in turn, at a load average between 1 and 4. For this entry the harness in `bench/common.zig` was changed to take the minimum in place of the mean, the iterations were cut to 20,000, 60 and 4, and the large case has 100,000 events in place of 450,000. Compare the figures only with each other. The `msgpack.zig` rows are the control.
+
+| Scenario | Row | Base ns/op | Tip ns/op | Tip / base |
+| --- | --- | ---: | ---: | ---: |
+| small | parse zerde | 2,020 | 1,940 | 0.96 |
+| small | parse msgpack.zig | 2,210 | 2,030 | 0.92 |
+| small | write zerde | 730 | 730 | 1.00 |
+| small | write msgpack.zig | 840 | 840 | 1.00 |
+| small | roundtrip zerde | 2,860 | 2,780 | 0.97 |
+| small | roundtrip msgpack.zig | 3,160 | 2,940 | 0.93 |
+| medium | parse zerde | 670,914 | 640,353 | 0.95 |
+| medium | parse msgpack.zig | 692,135 | 594,793 | 0.86 |
+| medium | write zerde | 239,665 | 238,235 | 0.99 |
+| medium | write msgpack.zig | 258,665 | 268,816 | 1.04 |
+| medium | roundtrip zerde | 915,279 | 886,519 | 0.97 |
+| medium | roundtrip msgpack.zig | 959,030 | 871,178 | 0.91 |
+| large | parse zerde | 14,973,712 | 14,311,308 | 0.96 |
+| large | parse msgpack.zig | 15,636,647 | 13,526,501 | 0.87 |
+| large | write zerde | 5,416,323 | 5,353,311 | 0.99 |
+| large | write msgpack.zig | 5,928,313 | 5,997,595 | 1.01 |
+| large | roundtrip zerde | 20,494,067 | 19,750,351 | 0.96 |
+| large | roundtrip msgpack.zig | 21,538,869 | 19,753,472 | 0.92 |
+
 ## 2026-12-22 - 3e20163
 
 Changes since previous run: text is checked as UTF-8 on read and write, a list grows with the input, and a count above the bytes left is refused. Reads kept their time. A write takes 4% to 10% longer. A build without the UTF-8 check of written text took back 3 to 4 points of that, and `trusted_text` skips the check.

@@ -3,6 +3,39 @@
 `zig build bench-wire -Doptimize=ReleaseFast` decodes a commit of effects with `zerde.wire.decode`, in strict CBOR and in JSON (bytes as base64, the text with its escapes). The commit has a put for every 24 lines of `bench/common.zig`, `vendor/zig-bson/src/root.zig` and `bench/BIN.md`, and a delete after each seventh put. The corpus is this repository's own text, so its size follows the files: compare rows by bytes and effects, not by totals alone. The last rows write a commit that the program holds as a typed value into the layout: through deterministic CBOR (`serializeWith`, then `wire.decode`), and by `wire.toWire`, both when a region holds the strings and keys (they are named) and when only the output is one (they are copied). "Output used" is `used` when the decode is done, "peak" is the furthest byte written, and "bound" is the `output` of `wire.sizes`.
 Time is ns for one decode, over 200 decodes, in two runs back to back under `flock` at load about 2. The corpus changes when the files it reads change, so each section compares only its own before and after, measured in the same session on the same input.
 
+## 2026-12-28 - b097446
+
+A JSON write of the whole commit takes a third of the time that it took, because base64 and escaped text go into the buffer of the program's writer a run at a time, as a windowed write put them already. The base called the writer once for each three bytes of base64. `json render whole` has two causes: the harness allocates from `std.heap.smp_allocator` (`935e175`), and the same change of the writer. The rows of `toWire` have no base. The others are level.
+
+Base is `75ae4ff`; tip is `b097446`, each on the corpus of its own commit, 317,122 and 319,182 bytes of CBOR with 203 and 204 effects. The figures are the lowest of three runs of `taskset -c 21 zerde-bench wire`, base and tip in turn, at a load average between 1 and 4.
+
+| Row | Base ns | Tip ns | Tip / base |
+| --- | ---: | ---: | ---: |
+| cbor strict | 18,239 | 18,141 | 0.99 |
+| json | 116,442 | 117,860 | 1.01 |
+| json escaped | 119,612 | 121,336 | 1.01 |
+| cbor write whole | 6,538 | 6,544 | 1.00 |
+| cbor window 4096 B | 8,308 | 8,443 | 1.02 |
+| cbor window 16384 B | 8,185 | 8,011 | 0.98 |
+| cbor window 65536 B | 8,554 | 8,408 | 0.98 |
+| json write whole | 293,872 | 91,620 | 0.31 |
+| json window 4096 B | 92,934 | 92,247 | 0.99 |
+| json window 16384 B | 92,378 | 92,050 | 1.00 |
+| json window 65536 B | 92,975 | 91,501 | 0.98 |
+| cbor decode whole | 18,196 | 18,456 | 1.01 |
+| cbor decode chunks 4096 B | 26,391 | 26,688 | 1.01 |
+| cbor decode chunks 16384 B | 25,275 | 25,509 | 1.01 |
+| cbor decode chunks 65536 B | 25,097 | 25,253 | 1.01 |
+| cbor stream chunks 4096 B | 24,615 | 24,811 | 1.01 |
+| cbor stream chunks 65536 B | 22,589 | 22,605 | 1.00 |
+| json render whole | 6,242,580 | 429,830 | 0.07 |
+| json render window 4096 B | 118,082 | 123,059 | 1.04 |
+| json render window 16384 B | 118,895 | 121,226 | 1.02 |
+| json render window 65536 B | 118,248 | 118,671 | 1.00 |
+| wire through cbor | | 24,945 | |
+| wire toWire names in place | | 2,331 | |
+| wire toWire copies | | 5,161 | |
+
 ## 2026-12-25 - 935e175
 
 The "render whole" row allocates from `std.heap.smp_allocator`. It allocated from the page allocator for each commit, so most of its time was system calls, and its ratio to the windowed render said nothing about the two renders. The host was too busy to record times.
