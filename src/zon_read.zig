@@ -692,6 +692,8 @@ pub fn ZonDeserializer(comptime Config: type) type {
             }
         }
 
+        /// The bytes of a string literal, in one pass into a buffer that is cut to size. `buildBytes` gives the same bytes in two
+        /// passes, which make the parse of a document of texts 3% to 4% longer (`zig build bench-zon`).
         fn parseStringToken(self: *Self, ast_node: Ast.Node.Index) !StringToken {
             const ast = self.ast.?;
             var out: std.Io.Writer.Allocating = .init(self.allocator);
