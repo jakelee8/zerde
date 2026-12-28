@@ -234,7 +234,7 @@ Version 0.1.0 is a release of the original project. The entries under "Unrelease
 - A YAML read takes the same small stack at any depth. A read of 128 nested block mappings took some 480 KiB in a release build.
 - MessagePack writes a signed integer from 2^63 to 2^64-1 (an `i128` field), which was `error.IntegerOverflow`.
 - A ZON integer field takes a whole float literal (`2.0`, `1e2`, `0x1p4`) exactly from its text; `1e100` for an `i64` is `error.IntegerOverflow` where it was a panic.
-- A JSON integer field takes `1.0`, `1e2` and `12300e-2` by the digits of the text, for any integer width (a `u256` takes `1e50`). An enum's number tag follows it; a tag beyond 128 bits is `error.IntegerOverflow`.
+- A JSON integer field takes `1.0`, `1e2` and `12300e-2` by the digits of the text, for any integer width (a `u256` takes `1e50`). An enum's number tag follows it; a number beyond the range of `i128`, or of the tag type where that reaches further, is `error.IntegerOverflow`.
 - JSON: `-0` read into an unsigned integer is 0. It was `error.IntegerOverflow`.
 - A fixed-length array of elements that own memory (`[2][]const u8`) leaked the elements already read when a later one failed. A slice whose allocation failed leaked the same way.
 - `parseSliceAliasedWith` ignored every read option except `max_input_bytes`.
