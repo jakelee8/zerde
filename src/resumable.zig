@@ -62,7 +62,7 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
 
         /// The smallest window `fill` can make progress in: the largest token the schema writes, which is a
         /// number or a head and the longest field name, escaped.
-        pub const min_window: usize = typed.atomic_room + 6 * longestKey(T, serde_cfg, .write, &.{}) + 7;
+        pub const min_window: usize = typed.atomic_room + 6 * longestKey(T, serde_cfg, .write) + 7;
 
         pub fn init() Self {
             return .{ .serializer = Format.serializer(@as(*std.Io.Writer, undefined), format_cfg) };
@@ -88,33 +88,36 @@ pub fn Writer(comptime Format: type, comptime T: type, comptime serde_cfg: anyty
 }
 
 /// The length of the longest field name or variant name that writing (`hooks` is `.write`) or reading (`.read`) a `T` can
-/// meet, looking through every type it reaches. `path` holds the types around this one: a type that recurses adds no name on
-/// its second visit.
-fn longestKey(comptime T: type, comptime cfg: anytype, comptime hooks: reflect.Hooks, comptime path: []const type) usize {
-    @setEvalBranchQuota(1_000_000);
-    inline for (path) |Seen| if (Seen == T) return 0;
-    const inner = path ++ &[_]type{T};
-    return comptime blk: {
-        // A time's text is collected where a name is.
-        if (T == Timestamp) break :blk Timestamp.max_text;
+/// meet, looking through every type it reaches.
+fn longestKey(comptime T: type, comptime cfg: anytype, comptime hooks: reflect.Hooks) usize {
+    comptime {
+        @setEvalBranchQuota(10_000_000);
         var longest: usize = 0;
-        switch (@typeInfo(T)) {
-            // A struct by position puts out no name, and a resumable read takes none. The keys of a sorted map are data.
-            .@"struct" => if (!meta.isOneValue(T) and !typed.isSortedMap(T) and meta.structRepr(T) != .array) {
-                longest = typed.longestFieldName(T, cfg);
-            },
-            // An untagged union has no names on the wire.
-            .@"union" => |info| if (meta.unionRepr(T) != .untagged) {
-                longest = typed.longestVariantName(T, info, cfg);
-            },
-            .@"enum" => |info| for (info.field_names) |name| {
-                longest = @max(longest, name.len);
-            },
-            else => {},
-        }
-        for (reflect.inside(T, hooks)) |value| longest = @max(longest, longestKey(value.type, cfg, hooks, inner));
-        break :blk longest;
-    };
+        for (meta.reachable(T, hooks)) |Reached| longest = @max(longest, ownKey(Reached, cfg));
+        return longest;
+    }
+}
+
+/// The longest name that a value of `T` itself puts out or takes, not counting the values inside it.
+fn ownKey(comptime T: type, comptime cfg: anytype) usize {
+    // A time's text is collected where a name is.
+    if (T == Timestamp) return Timestamp.max_text;
+    var longest: usize = 0;
+    switch (@typeInfo(T)) {
+        // A struct by position puts out no name, and a resumable read takes none. The keys of a sorted map are data.
+        .@"struct" => if (!meta.isOneValue(T) and !typed.isSortedMap(T) and meta.structRepr(T) != .array) {
+            longest = typed.longestFieldName(T, cfg);
+        },
+        // An untagged union has no names on the wire.
+        .@"union" => |info| if (meta.unionRepr(T) != .untagged) {
+            longest = typed.longestVariantName(T, info, cfg);
+        },
+        .@"enum" => |info| for (info.field_names) |name| {
+            longest = @max(longest, name.len);
+        },
+        else => {},
+    }
+    return longest;
 }
 
 /// The deepest nesting a read of `cfg` allows, which fixes the size of its state.
@@ -147,56 +150,52 @@ fn wrapFrames(comptime T: type) usize {
 }
 
 /// The most frames one step from a container to the next below it can take, anywhere in the type `T` reaches, looking through
-/// every type it reaches (`path` holds the types around this one; a type that recurses adds no step on its second visit): the
-/// frames of the value inside (`wrapFrames`), and one more for a struct field that is a nested optional or an optional that
-/// must be absent rather than null, which has a frame of its own.
-fn mostFrames(comptime T: type, comptime cfg: anytype, comptime path: []const type) usize {
-    @setEvalBranchQuota(1_000_000);
-    inline for (path) |Seen| if (Seen == T) return 0;
-    const inner = path ++ &[_]type{T};
-    return comptime blk: {
+/// every type it reaches.
+fn mostFrames(comptime T: type, comptime cfg: anytype) usize {
+    comptime {
+        @setEvalBranchQuota(10_000_000);
         var most: usize = 0;
-        switch (@typeInfo(T)) {
-            .optional => |info| most = mostFrames(info.child, cfg, inner),
-            .array => |info| if (info.child != u8) {
-                most = @max(wrapFrames(info.child), mostFrames(info.child, cfg, inner));
-            },
-            .pointer => |info| switch (info.size) {
-                .one => most = mostFrames(info.child, cfg, inner),
-                .slice => if (info.child != u8) {
-                    most = @max(wrapFrames(info.child), mostFrames(info.child, cfg, inner));
-                },
-                else => {},
-            },
-            // For an untagged union, `wrapFrames` of the union already holds its payload's frames, so a step from a container
-            // above it counts them there and the union adds only the steps below its payloads.
-            .@"union" => |info| for (info.field_types) |PayloadType| {
-                if (PayloadType == void) continue;
-                const step = if (meta.unionRepr(T) == .untagged) 0 else wrapFrames(PayloadType);
-                most = @max(most, @max(step, mostFrames(PayloadType, cfg, inner)));
-            },
-            .@"struct" => |info| {
-                if (meta.isOneValue(T)) break :blk 0;
-                if (typed.isSortedMap(T)) {
-                    break :blk @max(wrapFrames(T.Value), mostFrames(T.Value, cfg, inner));
-                }
-                for (info.field_names, info.field_types) |name, FieldType| {
-                    const nested = typed.isNestedOptional(FieldType);
-                    const absent = @typeInfo(FieldType) == .optional and meta.effectiveOptionalPolicy(T, name, cfg) == .absent;
-                    const own: usize = if (nested or absent) 1 else 0;
-                    most = @max(most, @max(own + wrapFrames(FieldType), mostFrames(FieldType, cfg, inner)));
-                }
-            },
-            else => {},
-        }
-        break :blk most;
-    };
+        for (meta.reachable(T, .read)) |Reached| most = @max(most, ownFrames(Reached, cfg));
+        return most;
+    }
+}
+
+/// The most frames of one step from a value of `T` to a value inside it: the frames of that value (`wrapFrames`), and one more
+/// for a struct field that is a nested optional or an optional that must be absent rather than null, which has a frame of its
+/// own.
+fn ownFrames(comptime T: type, comptime cfg: anytype) usize {
+    var most: usize = 0;
+    switch (@typeInfo(T)) {
+        .array => |info| if (info.child != u8) {
+            most = wrapFrames(info.child);
+        },
+        .pointer => |info| if (info.size == .slice and info.child != u8) {
+            most = wrapFrames(info.child);
+        },
+        // For an untagged union, `wrapFrames` of the union already holds its payload's frames, so a step from a container
+        // above it counts them there and the union adds only the steps below its payloads.
+        .@"union" => |info| if (meta.unionRepr(T) != .untagged) {
+            for (info.field_types) |PayloadType| most = @max(most, wrapFrames(PayloadType));
+        },
+        .@"struct" => |info| {
+            if (meta.isOneValue(T)) return 0;
+            if (typed.isSortedMap(T)) return wrapFrames(T.Value);
+            for (info.field_names, info.field_types) |name, FieldType| {
+                const nested = typed.isNestedOptional(FieldType);
+                const absent = @typeInfo(FieldType) == .optional and meta.effectiveOptionalPolicy(T, name, cfg) == .absent;
+                const own: usize = if (nested or absent) 1 else 0;
+                most = @max(most, own + wrapFrames(FieldType));
+            }
+        },
+        else => {},
+    }
+    return most;
 }
 
 /// How many frames a read of `T` needs at `depth` open containers: the root's, and for each container after it the most one
 /// step takes. The walk indexes its frames and does not check, so this is a bound that holds for every input the depth allows.
 fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) usize {
-    return wrapFrames(T) + depth * mostFrames(T, cfg, &.{});
+    return wrapFrames(T) + depth * mostFrames(T, cfg);
 }
 
 /// A resumable read of a `T` into `Sink`'s layout (`typed.TypedSink` for the Zig value, `wire.WireSink` for the fixed
@@ -213,7 +212,7 @@ fn frameCount(comptime T: type, comptime cfg: anytype, comptime depth: usize) us
 pub fn Reading(comptime Sink: type, comptime T: type, comptime serde_cfg: anytype, comptime cbor_cfg: anytype, comptime strings: Strings) type {
     const ReaderType = chunk.Reader(@TypeOf(cbor_cfg));
     const depth = depthOf(cbor_cfg);
-    const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, .read, &.{}), depth, strings);
+    const StateType = typed_resume.State(frameCount(T, serde_cfg, depth), longestKey(T, serde_cfg, .read), depth, strings);
     const Read = struct {
         reader: ReaderType,
         state: StateType = .{},

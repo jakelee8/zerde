@@ -601,7 +601,7 @@ pub fn isOneValue(comptime T: type) bool {
 }
 
 /// Every type a walk of `T` in the direction of `hooks` can come to, `T` first (`reflect.inside`).
-fn reachable(comptime T: type, comptime hooks: reflect.Hooks) []const type {
+pub fn reachable(comptime T: type, comptime hooks: reflect.Hooks) []const type {
     var types: []const type = &.{T};
     var at: usize = 0;
     while (at < types.len) : (at += 1) {

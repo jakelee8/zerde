@@ -822,8 +822,8 @@ pub fn encodeArenaSize(comptime Format: type, comptime T: type, comptime serde_c
     @setEvalBranchQuota(2_000_000);
     const limits = comptime limitsOf(Format, read_cfg);
     const cost = comptime rebuildOwned(T, .{}, serde_cfg, limits, 0);
-    const size = comptime listsOf(cost, limits, true) + amountOf(cost.literals, limits);
-    if (size > std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
+    const size = comptime listsOf(cost, limits, true) +| amountOf(cost.literals, limits);
+    if (size >= std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return @intCast(size);
 }
 
@@ -984,11 +984,11 @@ const Amount = struct {
     pool: u64 = 0,
 
     fn plus(a: Amount, b: Amount) Amount {
-        return .{ .fixed = a.fixed + b.fixed, .pool = @max(a.pool, b.pool) };
+        return .{ .fixed = a.fixed +| b.fixed, .pool = @max(a.pool, b.pool) };
     }
 
     fn times(a: Amount, n: u64) Amount {
-        return .{ .fixed = a.fixed * n, .pool = a.pool };
+        return .{ .fixed = a.fixed *| n, .pool = a.pool };
     }
 
     fn most(a: Amount, b: Amount) Amount {
@@ -997,7 +997,7 @@ const Amount = struct {
 
     /// With every item of the budget at most `items` of it.
     fn total(a: Amount, comptime items: u64) u64 {
-        return a.fixed + a.pool * items;
+        return a.fixed +| a.pool *| items;
     }
 };
 
@@ -1012,6 +1012,9 @@ const Amount = struct {
 /// - `defaults`: the copies of the declared defaults of fields the input does not name, which no
 ///   limit of the input's text bounds;
 /// - the largest list in the schema, for a bound of the lists that does not depend on the fields.
+///
+/// The sums and products saturate: a recursive type multiplies the `max_len` of its lists once for each level, past any
+/// integer, where `max_items` or `max_input_bytes` may still bound the read.
 const Cost = struct {
     lists: Amount = .{},
     text: Amount = .{},
@@ -1075,7 +1078,7 @@ fn growthPerItem(budget: u64, size: u64, alignment: u64) u64 {
 /// exact size for one a strict CBOR read allocates once, since it states its length up front.
 fn listBytes(n: u64, size: u64, alignment: u64, strict: bool) u64 {
     if (!strict) return growth(n, size, alignment);
-    return if (n == 0) 0 else n * size + alignment - 1;
+    return if (n == 0) 0 else n *| size +| (alignment - 1);
 }
 
 /// `growthPerItem` for `listBytes`: a list of `k` items takes `k * size + alignment - 1` of `k + 1`.
@@ -1244,8 +1247,8 @@ fn computeSizes(comptime Format: type, comptime T: type, comptime serde_cfg: any
     const check = comptime checkBytes(T, serde_cfg, limits, 0);
     // A validator's block is taken from the reader's memory, which is `scratch`; a resumable read has none, and takes it from the end of `output`.
     const scratch = cost.scratch + if (limits.copy) 0 else cost.validate;
-    const output = lists + text + defaults + check + (if (limits.copy) cost.validate else 0) + slack;
-    if (output + scratch > std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
+    const output = lists +| text +| defaults +| check +| (if (limits.copy) cost.validate else 0) +| slack;
+    if (output +| scratch >= std.math.maxInt(usize)) @compileError("the arena bound does not fit this target's usize: " ++ @typeName(T));
     return .{ .output = @intCast(output), .scratch = @intCast(scratch) };
 }
 
@@ -1255,7 +1258,7 @@ fn listsOf(comptime cost: Cost, comptime limits: Limits, comptime strict: bool) 
     var lists = if (cost.lists.pool == 0) cost.lists.fixed else cost.lists.total(bound("limits.max_items", limits.max_items, "the items of the input"));
     if (limits.max_items) |budget| if (cost.list_size != 0) {
         const per_item = listPerItem(budget, cost.list_size, cost.list_align, strict);
-        lists = @min(lists, per_item * budget);
+        lists = @min(lists, per_item *| budget);
     };
     return lists;
 }
@@ -1412,11 +1415,24 @@ fn assertDefaults(comptime T: type, comptime cfg: anytype, comptime limits: Limi
     }
 }
 
+/// `function` of `args`, computed one time, however many paths of types lead to it. The compiler keeps one type for each set of
+/// arguments and analyzes its declaration once, with a branch count of its own. It keeps the result of a call too, but counts
+/// its branches again at each use, so a walk by calls alone counts 2 to the power of its depth for a type that recurses through
+/// two members, and does not compile. A walk asks here for each value of a value that holds several (the fields of a struct,
+/// the payloads of a union); where a value holds one that holds others (a sorted map too, whose key holds none), a call adds
+/// nothing to the count.
+fn Once(comptime function: anytype, comptime args: anytype) type {
+    return struct {
+        const value = @call(.auto, function, args);
+    };
+}
+
 /// What `fromWire` allocates to rebuild one value of `T` from its wire layout (`WireSink.check` does it for a struct with a
 /// `check`): `typedOwned`'s list algebra over the typed element sizes. A list of non-scalar elements is allocated once, at the exact
 /// size of its elements as the typed layer holds them, which can be twice their wire size; text, bytes, `Raw` and a scalar list
 /// alias the memory the spans name and cost nothing. A list of packed structs is not a scalar list, so it costs its elements.
 fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) Cost {
+    @setEvalBranchQuota(1_000_000);
     if (depth > limits.max_depth) return .{};
     const inner = depth + reflect.levels(T);
     return switch (comptime reflect.kindOf(T)) {
@@ -1445,14 +1461,14 @@ fn rebuildOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: an
         .@"struct" => blk: {
             var total: Cost = .{};
             for (reflect.children(T, bounds, cfg)) |field| {
-                total = total.plus(rebuildOwned(field.type, field.bounds, cfg, limits, inner));
+                total = total.plus(Once(rebuildOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);
                 if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, true, @typeName(T) ++ "." ++ field.name, 0);
             }
             break :blk total;
         },
         .@"union" => blk: {
             var most: Cost = .{};
-            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(rebuildOwned(payload.type, payload.bounds, cfg, limits, inner));
+            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(rebuildOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);
             break :blk most;
         },
     };
@@ -1466,9 +1482,9 @@ fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime eleme
         return own.plus(element.times(n));
     }
     const items = bound("limits.max_items", limits.max_items, "the items of the input");
-    own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) + element.lists.fixed;
-    own.defaults.pool = element.defaults.fixed + element.defaults.pool;
-    own.literals.pool = element.literals.fixed + element.literals.pool;
+    own.lists.pool = listPerItem(items, @sizeOf(Elem), @alignOf(Elem), true) +| element.lists.fixed;
+    own.defaults.pool = element.defaults.fixed +| element.defaults.pool;
+    own.literals.pool = element.literals.fixed +| element.literals.pool;
     return own.plus(.{ .lists = .{ .pool = element.lists.pool }, .list_size = element.list_size, .list_align = element.list_align });
 }
 
@@ -1477,13 +1493,14 @@ fn rebuiltList(comptime Elem: type, comptime bounds: meta.Bounds, comptime eleme
 /// the largest one is what a region must hold beyond the read's own bytes. The checked struct's own bounds and the limits that reach it
 /// apply, and nothing above it does: what it costs is the same wherever it is.
 fn checkBytes(comptime T: type, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) u64 {
+    @setEvalBranchQuota(1_000_000);
     if (depth > limits.max_depth) return 0;
     var most: u64 = 0;
     if (comptime reflect.kindOf(T) == .@"struct" and @hasDecl(T, "check")) {
         const cost = rebuildOwned(T, .{}, cfg, limits, depth);
-        most = listsOf(cost, limits, true) + amountOf(cost.defaults, limits) + amountOf(cost.literals, limits);
+        most = listsOf(cost, limits, true) +| amountOf(cost.defaults, limits) +| amountOf(cost.literals, limits);
     }
-    for (reflect.children(T, .{}, cfg)) |child| most = @max(most, checkBytes(child.type, cfg, limits, depth + reflect.levels(T)));
+    for (reflect.children(T, .{}, cfg)) |child| most = @max(most, Once(checkBytes, .{ child.type, cfg, limits, depth + reflect.levels(T) }).value);
     return most;
 }
 
@@ -1561,6 +1578,7 @@ fn ownBound(comptime bounds: meta.Bounds) ?u64 {
 
 /// What the typed read allocates for one value of `T`, beyond the storage `T` itself takes.
 fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anytype, comptime limits: Limits, comptime depth: u64) Cost {
+    @setEvalBranchQuota(1_000_000);
     // A read refuses nesting deeper than `max_depth`, so a type that recurses through a list is
     // charged down to it and no further.
     if (depth > limits.max_depth) return .{};
@@ -1629,14 +1647,14 @@ fn typedOwned(comptime T: type, comptime bounds: meta.Bounds, comptime cfg: anyt
             if (meta.extrasField(T) != null) @compileError("a struct with extras has no arena bound: " ++ @typeName(T));
             var total: Cost = .{};
             for (reflect.children(T, bounds, cfg)) |field| {
-                total = total.plus(typedOwned(field.type, field.bounds, cfg, limits, inner));
+                total = total.plus(Once(typedOwned, .{ field.type, field.bounds, cfg, limits, inner }).value);
                 if (placedDefault(T, field.name, limits)) |value| total.defaults.fixed += placedBytes(field.type, value, false, @typeName(T) ++ "." ++ field.name, 0);
             }
             break :blk total;
         },
         .@"union" => blk: {
             var most: Cost = .{};
-            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(typedOwned(payload.type, payload.bounds, cfg, limits, inner));
+            for (reflect.children(T, bounds, cfg)) |payload| most = most.most(Once(typedOwned, .{ payload.type, payload.bounds, cfg, limits, inner }).value);
             break :blk most;
         },
     };
@@ -1652,9 +1670,9 @@ fn readList(comptime Item: type, comptime bounds: meta.Bounds, comptime element:
     // From the shared budget: each item costs its share of the array and what its own
     // element costs, and one item's worth of what a list nested in it costs.
     const items = bound("limits.max_items", limits.max_items, "the items of the input");
-    own.lists.pool = listPerItem(items, @sizeOf(Item), @alignOf(Item), limits.strict) + element.lists.fixed;
+    own.lists.pool = listPerItem(items, @sizeOf(Item), @alignOf(Item), limits.strict) +| element.lists.fixed;
     own.text.pool = element.text.fixed;
-    own.defaults.pool = element.defaults.fixed + element.defaults.pool;
+    own.defaults.pool = element.defaults.fixed +| element.defaults.pool;
     return own.plus(.{
         .lists = .{ .pool = element.lists.pool },
         .text = .{ .pool = element.text.pool },
